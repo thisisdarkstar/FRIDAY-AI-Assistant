@@ -1,1 +1,21 @@
-smolagents[litellm]
+smolagents[litellm]==1.24.0
+faster-whisper==1.2.1
+# First upgrade pip, setuptools, and wheel:
+# python -m pip install --upgrade pip setuptools wheel
+
+# PyTorch with CUDA 12.1 support:
+# pip install torch==2.4.1+cu121 torchvision==0.19.1+cu121 torchaudio==2.4.1+cu121 --index-url https://download.pytorch.org/whl/cu121
+
+# torch==2.4.1+cu121
+# torchvision==0.19.1+cu121
+# torchaudio==2.4.1+cu121
+numpy>=1.21.0,<1.25.0
+soundfile>=0.12.1,<0.14.0
+tqdm>=4.65.0,<4.68.0
+sounddevice>=0.4.6,<0.6.0
+pyaudio>=0.2.11,<0.2.15
+huggingface_hub[hf_xet]>=0.20.0,<0.36.0
+openai>=1.100.0,<1.110.0
+python-dotenv>=1.0.0,<1.2.0
+requests>=2.31.0,<2.33.0
+webrtcvad>=2.0.10,<2.1.0

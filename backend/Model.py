@@ -1,3 +1,22 @@
+"""
+AI Decision Model Module
+
+This module implements an intelligent query classification system that uses
+language models to determine user intent and route commands to appropriate
+handlers. It serves as the decision engine for the AI assistant.
+
+Features:
+- Intent classification with multiple categories
+- Command parsing and normalization
+- Few-shot learning for improved accuracy
+- Robust error handling and fallbacks
+- Persistent logging and chat history
+- Support for multi-command queries
+
+Author: AI Assistant
+Version: 1.0
+"""
+
 from __future__ import annotations
 from typing import List, TypedDict
 from pathlib import Path
@@ -8,90 +27,123 @@ from openai import OpenAI
 from dotenv import load_dotenv
 from backend.utils.prompts import preamble, FEWSHOTS
 
+# =============================================================================
+# LOGGING CONFIGURATION
+# =============================================================================
+
 # Ensure logs directory exists
 logs_dir = Path("backend") / "logs"
 logs_dir.mkdir(exist_ok=True, parents=True)
 log_file = logs_dir / "model.log"
 
-# Clear existing log handlers
+# Clear existing log handlers to prevent duplicate logging
 for handler in logging.root.handlers[:]:
     logging.root.removeHandler(handler)
 
-# Create formatter
+# Create standardized log formatter
 formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
-# Create file handler
+# Create file handler for model-specific logging
 file_handler = logging.FileHandler(log_file, encoding='utf-8')
 file_handler.setFormatter(formatter)
 
-# Configure root logger
+# Configure root logger with our handler
 root_logger = logging.getLogger()
 root_logger.setLevel(logging.INFO)
 root_logger.addHandler(file_handler)
 
-# Configure our specific logger
+# Configure module-specific logger
 logger = logging.getLogger(__name__)
 logger.info(f"Logging to {log_file.absolute()}")
 
-# Load environment variables
+# =============================================================================
+# ENVIRONMENT AND TYPE DEFINITIONS
+# =============================================================================
+
+# Load environment variables from .env file
 load_dotenv()
 
-# Type definitions
+# Type definitions for better code clarity and IDE support
 class ChatMessage(TypedDict):
-    role: str
-    content: str
+    """Type definition for OpenAI chat message format."""
+    role: str  # 'system', 'user', or 'assistant'
+    content: str  # Message content
 
 class ChatLogEntry(TypedDict):
-    timestamp: str
-    user: str
-    assistant: str
+    """Type definition for chat history entries."""
+    timestamp: str  # ISO format timestamp
+    user: str  # User's message
+    assistant: str  # Assistant's response
 
-# Configuration
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
+
+# Application configuration with environment variable fallbacks
 CONFIG = {
-    "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
-    "endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),
-    "api_key": os.getenv("LLM_API_KEY", "lm-studio"),
-    "chat_log_path": Path(os.getenv("CHAT_LOG_PATH", "backend/logs/ChatLog.json")),
-    "log_enabled": True,
-    "request_timeout": 30.0,
-    "max_retries": 3,
-    "retry_delay": 1.0,
+    "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),  # Default model for classification
+    "endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),  # LM Studio endpoint
+    "api_key": os.getenv("LLM_API_KEY", "lm-studio"),  # Default API key
+    "chat_log_path": Path(os.getenv("CHAT_LOG_PATH", "backend/logs/ChatLog.json")),  # Chat history file
+    "log_enabled": True,  # Enable/disable chat logging
+    "request_timeout": 30.0,  # API request timeout in seconds
+    "max_retries": 3,  # Maximum retry attempts for API calls
+    "retry_delay": 1.0,  # Delay between retries in seconds
 }
 
-# Initialize OpenAI client
+# =============================================================================
+# OPENAI CLIENT INITIALIZATION
+# =============================================================================
+
+# Initialize OpenAI-compatible client for LM Studio or similar services
 client = OpenAI(
     base_url=CONFIG["endpoint"],
     api_key=CONFIG["api_key"],
     timeout=CONFIG["request_timeout"]
 )
 
-# Constants
+# =============================================================================
+# CONSTANTS AND MAPPINGS
+# =============================================================================
+
+# Valid intent types that the classifier can recognize
 KNOWN_TYPES = {
-    "general",
-    "realtime",
-    "open",
-    "close",
-    "play",
-    "generate image",
-    "system",
-    "content",
-    "google search",
-    "youtube search",
-    "reminder",
-    "click",
-    "double click",
+    "general",  # General conversation and queries
+    "realtime",  # Real-time information (weather, news, etc.)
+    "open",  # Open applications or files
+    "close",  # Close applications or windows
+    "play",  # Play media content
+    "generate image",  # Image generation requests
+    "system",  # System commands (volume, brightness, etc.)
+    "content",  # Content creation or explanation
+    "google search",  # Web search queries
+    "youtube search",  # YouTube-specific searches
+    "reminder",  # Reminder and scheduling
+    "click",  # Mouse click actions
+    "double click",  # Double-click actions
 }
 
 # Canonical mappings for response normalization
+# Maps common variations to standardized forms
 CANONICAL_MAP = {
-    "content python": "general explain python",
-    "system mute system volume": "system mute",
-    "system exit": "system exit",
+    "content python": "general explain python",  # Normalize Python content requests
+    "system mute system volume": "system mute",  # Simplify volume mute command
+    "system exit": "system exit",  # Standardize exit command
 }
 
 
+# =============================================================================
+# CHAT HISTORY MANAGEMENT FUNCTIONS
+# =============================================================================
+
 def load_chat_log() -> List[ChatLogEntry]:
-    """Load chat history from JSON file with error handling."""
+    """
+    Load chat history from JSON file with comprehensive error handling.
+    
+    Returns:
+        List[ChatLogEntry]: List of chat entries with timestamp, user, and assistant messages.
+                         Returns empty list if file doesn't exist or is corrupted.
+    """
     try:
         CONFIG["chat_log_path"].parent.mkdir(parents=True, exist_ok=True)
         
@@ -112,7 +164,12 @@ def load_chat_log() -> List[ChatLogEntry]:
 
 
 def save_chat_log(log: List[ChatLogEntry]) -> None:
-    """Save chat history to JSON file with error handling."""
+    """
+    Save chat history to JSON file with error handling and conditional logging.
+    
+    Args:
+        log: List of chat entries to save, each containing timestamp, user, and assistant messages.
+    """
     if not CONFIG["log_enabled"]:
         return
         
@@ -124,15 +181,24 @@ def save_chat_log(log: List[ChatLogEntry]) -> None:
         logger.error(f"Error saving chat log: {e}")
 
 
+# =============================================================================
+# RESPONSE NORMALIZATION
+# =============================================================================
+
 def normalize_response(responses: List[str]) -> List[str]:
     """
-    Normalize/clean up LLM output for stricter tests and edge-case tolerance.
+    Normalize and clean up LLM output for stricter tests and edge-case tolerance.
+    
+    This function processes raw LLM responses to ensure consistency:
+    - Strips whitespace and converts to lowercase
+    - Maps variations to canonical forms using CANONICAL_MAP
+    - Filters out non-string responses
     
     Args:
         responses: List of response strings to normalize
         
     Returns:
-        List of normalized response strings
+        List[str]: List of normalized response strings
     """
     if not responses:
         return []
@@ -149,19 +215,31 @@ def normalize_response(responses: List[str]) -> List[str]:
     return cleaned
 
 
+# =============================================================================
+# INTENT CLASSIFICATION ENGINE
+# =============================================================================
+
 def classify_query(prompt: str) -> List[str]:
     """
-    Classify a query using LLM as decision agent (returns intent tags).
+    Classify a user query using LLM as decision agent to determine intent tags.
+    
+    This function implements a multi-layered classification approach:
+    1. Fast path for common system commands (keyword matching)
+    2. Special handling for YouTube searches
+    3. Multi-command parsing for complex queries
+    4. Real-time query detection
+    5. LLM-based classification for complex cases
     
     Args:
         prompt: User input to classify
         
     Returns:
-        List of valid intent tags
+        List[str]: List of valid intent tags that match the user's intent
         
     Raises:
         RuntimeError: If there's an error communicating with the LLM API
     """
+    # Input validation
     if not prompt or not isinstance(prompt, str):
         logger.warning("Empty or invalid prompt provided to classify_query")
         return ["general"]
@@ -169,7 +247,9 @@ def classify_query(prompt: str) -> List[str]:
     # Pre-process the prompt for better classification
     prompt_lower = prompt.lower().strip()
     
-    # Check for common system commands first (fast path)
+    # =====================================================================
+    # FAST PATH: Common system commands (keyword matching for speed)
+    # =====================================================================
     system_commands = {
         'mute': 'system mute',
         'unmute': 'system unmute',
@@ -187,17 +267,22 @@ def classify_query(prompt: str) -> List[str]:
         'lock': 'system lock',
     }
     
+    # Check for direct system command matches first (performance optimization)
     for cmd, response in system_commands.items():
         if cmd in prompt_lower:
             logger.debug(f"Matched system command: {cmd}")
             return [response]
     
-    # Handle YouTube searches first
+    # =====================================================================
+    # SPECIAL HANDLING: YouTube searches
+    # =====================================================================
     if 'youtube' in prompt_lower and ('search' in prompt_lower or 'find' in prompt_lower):
         query = prompt_lower.replace('search', '').replace('find', '').replace('youtube', '').strip()
         return [f'youtube search {query}']
 
-    # Handle multiple commands (comma or 'and' separated)
+    # =====================================================================
+    # MULTI-COMMAND PARSING: Handle comma or 'and' separated commands
+    # =====================================================================
     if ',' in prompt_lower or ' and ' in prompt_lower:
         # Normalize the input by replacing ' and ' with comma and then split by comma
         normalized = prompt_lower.replace(' and ', ',').split(',')
@@ -225,7 +310,9 @@ def classify_query(prompt: str) -> List[str]:
             
             return result if result else ['general']
 
-    # Handle single open/close commands
+    # =====================================================================
+    # SINGLE COMMAND HANDLING: Open/close commands
+    # =====================================================================
     if prompt_lower.startswith(('open ', 'launch ')):
         app = prompt_lower.replace('open', '').replace('launch', '').strip()
         return [f'open {app}'] if app else ['general']
@@ -233,7 +320,9 @@ def classify_query(prompt: str) -> List[str]:
         app = prompt_lower.replace('close', '').strip()
         return [f'close {app}'] if app else ['general']
 
-    # Check for common real-time queries
+    # =====================================================================
+    # REAL-TIME QUERY DETECTION
+    # =====================================================================
     realtime_indicators = [
         'who is', 'who are', 'current', 'today', 'now', 'latest', 'right now',
         'recent', 'newest', 'happening now', 'live', 'aqi', 'temperature',
@@ -243,19 +332,23 @@ def classify_query(prompt: str) -> List[str]:
     if any(indicator in prompt_lower for indicator in realtime_indicators):
         return [f'realtime {prompt_lower}']
     
-    # Use LLM for more complex classification
+    # =====================================================================
+    # LLM-BASED CLASSIFICATION: Complex queries requiring semantic understanding
+    # =====================================================================
     try:
+        # Construct messages with system prompt, few-shot examples, and user query
         messages: List[ChatMessage] = [
             {"role": "system", "content": preamble},
-            *FEWSHOTS,
+            *FEWSHOTS,  # Few-shot examples for better classification
             {"role": "user", "content": prompt}
         ]
         
+        # Call the language model for classification
         result = client.chat.completions.create(
             model=CONFIG["model_name"],
             messages=messages,
             temperature=0.1,  # Lower temperature for more consistent results
-            max_tokens=50,
+            max_tokens=50,  # Short response needed for classification
         )
         
         content = result.choices[0].message.content
@@ -273,7 +366,7 @@ def classify_query(prompt: str) -> List[str]:
             # Map to canonical form if exists
             s = CANONICAL_MAP.get(s, s)
             
-            # Only keep known intents
+            # Only keep known intents for validation
             if any(s.startswith(known) for known in KNOWN_TYPES):
                 output.append(s)
         
@@ -288,16 +381,31 @@ def classify_query(prompt: str) -> List[str]:
         return ["general"]
 
 
-# Optional: CLI/test mode
+# =============================================================================
+# CLI/TEST MODE
+# =============================================================================
+
 if __name__ == "__main__":
+    """
+    Command-line interface for testing the classification model.
+    
+    This mode allows interactive testing of the classify_query function
+    without running the full application. Useful for debugging and
+    development of the classification logic.
+    
+    Usage:
+        python -m backend.Model
+    """
     print("Decision Model CLI (Ctrl+C to exit)")
     while True:
         try:
+            # Get user input for testing
             user_input = input(">>> ")
             if not user_input.strip():
                 print("[!] Please enter a non-empty query.")
                 continue
             try:
+                # Test classification
                 result = classify_query(user_input)
                 print(result)
             except Exception as e:
