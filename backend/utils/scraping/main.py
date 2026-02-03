@@ -6,11 +6,24 @@ Run this file directly to see the examples in action.
 """
 
 import asyncio
+import sys
+import os
 from pathlib import Path
 
+# Add project root to sys.path to allow imports from backend
+# This handles the case where the script is run directly (not as a module)
+project_root = Path(__file__).parent.parent.parent.parent
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+
 # Import from the package
-from backend.utils.scraping.search import search, search_images, SearchManager, SearchOptions
-from backend.utils.scraping.fetcher import fetch_webpage, download_file
+try:
+    from backend.utils.scraping.search import search, search_images, SearchManager, SearchOptions
+    from backend.utils.scraping.fetcher import fetch_webpage, download_file
+except ImportError:
+    # Fallback for when running from within the package
+    from .search import search, search_images, SearchManager, SearchOptions
+    from .fetcher import fetch_webpage, download_file
 
 async def example_web_search():
     """Example of performing a web search."""
@@ -25,8 +38,8 @@ async def example_web_search():
         print(f"\n{i}. {result.title}")
         print(f"   URL: {result.url}")
         print(f"   Source: {result.source}")
-        if result.description:
-            print(f"   {result.description[:150]}...")
+        if result.snippet:
+            print(f"   {result.snippet[:150]}...")
 
 async def example_image_search():
     """Example of searching for images."""
@@ -40,8 +53,8 @@ async def example_image_search():
     for i, img in enumerate(images, 1):
         print(f"\n{i}. {img.title or 'Untitled Image'}")
         print(f"   Image URL: {img.url}")
-        if img.thumbnail:
-            print(f"   Thumbnail: {img.thumbnail}")
+        if img.image_url:
+            print(f"   Thumbnail: {img.image_url}")
 
 async def example_fetch_webpage():
     """Example of fetching and parsing a web page."""
@@ -66,7 +79,7 @@ async def example_download_file():
     print("\n=== Example 4: File Download ===")
     
     # Create a downloads directory if it doesn't exist
-    download_dir = Path("downloads")
+    download_dir = Path(__file__).parent / "downloads"
     download_dir.mkdir(exist_ok=True)
     
     # Example PDF URL (a sample PDF from the internet)
@@ -119,6 +132,12 @@ async def example_advanced_search():
                 else:
                     print("   Failed to fetch page content")
 
+# Import close_session for cleanup
+try:
+    from backend.utils.scraping import close_session
+except ImportError:
+    from . import close_session  # when running relatively
+
 async def main():
     """Run all examples."""
     try:
@@ -131,9 +150,11 @@ async def main():
         print(f"An error occurred: {str(e)}")
     finally:
         # Cleanup (close any open sessions, etc.)
-        pass
+        await close_session()
 
 if __name__ == "__main__":
+    if sys.platform == 'win32':
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     print("Starting web scraping examples...")
     asyncio.run(main())
     print("\nAll examples completed!")

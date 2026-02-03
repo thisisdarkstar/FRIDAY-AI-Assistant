@@ -5,8 +5,11 @@ import logging
 from pathlib import Path
 
 # Set up the main logs directory (in the project root)
-LOG_DIR = Path(__file__).parent.parent.parent.parent / 'logs'
-LOG_DIR.mkdir(exist_ok=True)
+# Set up the logs directory in backend/logs
+# Path(__file__) is backend/utils/scraping/logger.py
+# Parent x 3 is backend/
+LOG_DIR = Path(__file__).parent.parent.parent / 'logs'
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 # Main log file path
 LOG_FILE = LOG_DIR / 'scraping.log'

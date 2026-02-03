@@ -23,6 +23,8 @@ class WebPage:
     content: str
     status_code: int
     headers: dict
+    description: Optional[str] = None
+    content_type: Optional[str] = None
     images: List[Dict[str, str]] = None
     links: List[Dict[str, str]] = None
     metadata: Dict[str, Any] = None

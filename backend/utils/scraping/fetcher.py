@@ -1,59 +1,25 @@
 """
-Web page and file fetching functionality.
+Web page and file fetching functionality with async support.
 """
 import os
-import requests
+import aiohttp
+import logging
 from pathlib import Path
 from typing import Optional, Dict, Union
 from urllib.parse import urlparse, urljoin
 from datetime import datetime
 
 from bs4 import BeautifulSoup
-from tqdm import tqdm
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from tqdm.asyncio import tqdm
 
 from .models import WebPage
-from .logger import get_logger
+from .utils import fetch_with_retry, get_session
 
-logger = get_logger(__name__)
+logger = logging.getLogger(__name__)
 
-# Default headers to mimic a browser
-DEFAULT_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.5',
-    'Accept-Encoding': 'gzip, deflate, br',
-    'Connection': 'keep-alive',
-    'Upgrade-Insecure-Requests': '1',
-    'DNT': '1',
-}
-
-def create_session(retries: int = 3, backoff_factor: float = 0.5) -> requests.Session:
+async def fetch_webpage(url: str, timeout: int = 30, headers: Optional[Dict[str, str]] = None) -> Optional[WebPage]:
     """
-    Create a requests session with retry logic.
-    
-    Args:
-        retries: Number of retries for failed requests
-        backoff_factor: Backoff factor for retries
-        
-    Returns:
-        Configured requests.Session instance
-    """
-    session = requests.Session()
-    retry = Retry(
-        total=retries,
-        backoff_factor=backoff_factor,
-        status_forcelist=[500, 502, 503, 504],
-    )
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount('http://', adapter)
-    session.mount('https://', adapter)
-    return session
-
-def fetch_webpage(url: str, timeout: int = 30, headers: Optional[Dict[str, str]] = None) -> Optional[WebPage]:
-    """
-    Fetch a web page and extract relevant information with improved error handling.
+    Fetch a web page and extract relevant information asynchronously.
     
     Args:
         url: URL of the web page to fetch
@@ -63,15 +29,21 @@ def fetch_webpage(url: str, timeout: int = 30, headers: Optional[Dict[str, str]]
     Returns:
         WebPage object with page content and metadata, or None if fetch failed
     """
-    session = create_session()
-    headers = headers or DEFAULT_HEADERS
-    
     try:
-        response = session.get(url, headers=headers, timeout=timeout)
-        response.raise_for_status()
+        response = await fetch_with_retry(
+            url, 
+            timeout=aiohttp.ClientTimeout(total=timeout), 
+            headers=headers
+        )
+        
+        if not response:
+            return None
+        
+        # Read content (ensure text is read)
+        html_content = await response.text()
         
         # Parse the HTML content
-        soup = BeautifulSoup(response.text, 'html.parser')
+        soup = BeautifulSoup(html_content, 'html.parser')
         
         # Extract title
         title = soup.title.string if soup.title else ''
@@ -83,13 +55,12 @@ def fetch_webpage(url: str, timeout: int = 30, headers: Optional[Dict[str, str]]
         if meta_desc and meta_desc.get('content'):
             description = meta_desc['content'].strip()
             
-        # Extract main content (simplified - consider using libraries like trafilatura for better content extraction)
+        # Extract main content
         main_content = ''
         main_tag = soup.find('main') or soup.find('article') or soup.find('div', class_='content')
         if main_tag:
             main_content = main_tag.get_text(' ', strip=True)
         else:
-            # Fallback to body if no main content found
             body = soup.find('body')
             if body:
                 main_content = body.get_text(' ', strip=True)
@@ -99,23 +70,24 @@ def fetch_webpage(url: str, timeout: int = 30, headers: Optional[Dict[str, str]]
         for a in soup.find_all('a', href=True):
             href = a['href']
             full_url = urljoin(url, href)
-            links.append(full_url)
+            links.append({'url': full_url, 'text': a.get_text(strip=True)})
         
         return WebPage(
             url=url,
             title=title,
-            description=description,
             content=main_content,
-            links=links,
-            status_code=response.status_code,
-            content_type=response.headers.get('content-type', '')
+            status_code=response.status,
+            headers=dict(response.headers),
+            description=description,
+            content_type=response.headers.get('content-type', ''),
+            links=links
         )
         
-    except requests.exceptions.RequestException as e:
+    except Exception as e:
         logger.error(f"Failed to fetch {url}: {str(e)}")
         return None
 
-def download_file(
+async def download_file(
     url: str, 
     save_dir: Union[str, Path] = None, 
     filename: str = None, 
@@ -124,7 +96,7 @@ def download_file(
     headers: Optional[Dict[str, str]] = None
 ) -> Optional[Path]:
     """
-    Download a file from a URL to the specified directory with improved error handling.
+    Download a file from a URL to the specified directory asynchronously.
     
     Args:
         url: URL of the file to download
@@ -137,9 +109,6 @@ def download_file(
     Returns:
         Path to the downloaded file, or None if download failed
     """
-    session = create_session()
-    headers = headers or DEFAULT_HEADERS
-    
     try:
         # Ensure save directory exists
         save_dir = Path(save_dir or '.').resolve()
@@ -152,39 +121,47 @@ def download_file(
         
         filepath = save_dir / filename
         
-        # Stream the download to handle large files
-        with session.get(url, stream=True, timeout=timeout, headers=headers) as response:
-            response.raise_for_status()
+        # Fetch with retry but get response object back
+        response = await fetch_with_retry(
+            url, 
+            timeout=aiohttp.ClientTimeout(total=timeout), 
+            headers=headers
+        )
+        
+        if not response:
+            return None
             
-            # Get total file size for progress bar
-            total_size = int(response.headers.get('content-length', 0))
+        # Get total file size for progress bar
+        total_size = int(response.headers.get('content-length', 0))
+        
+        # Initialize progress bar
+        progress_bar = tqdm(
+            total=total_size, 
+            unit='iB', 
+            unit_scale=True,
+            desc=f"Downloading {filename}",
+            leave=False
+        )
+        
+        # Save file in chunks
+        with open(filepath, 'wb') as f:
+            while True:
+                chunk = await response.content.read(chunk_size)
+                if not chunk:
+                    break
+                f.write(chunk)
+                progress_bar.update(len(chunk))
+        
+        progress_bar.close()
+        
+        # Verify download if size is known
+        if total_size != 0 and progress_bar.n != total_size:
+            logger.error(f"Download incomplete: {progress_bar.n} bytes downloaded, expected {total_size}")
+            filepath.unlink(missing_ok=True)
+            return None
             
-            # Initialize progress bar
-            progress_bar = tqdm(
-                total=total_size, 
-                unit='iB', 
-                unit_scale=True,
-                desc=f"Downloading {filename}",
-                leave=False
-            )
-            
-            # Save file in chunks
-            with open(filepath, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=chunk_size):
-                    if chunk:  # filter out keep-alive chunks
-                        size = f.write(chunk)
-                        progress_bar.update(size)
-            
-            progress_bar.close()
-            
-            # Verify download if size is known
-            if total_size != 0 and progress_bar.n != total_size:
-                logger.error(f"Download incomplete: {progress_bar.n} bytes downloaded, expected {total_size}")
-                filepath.unlink(missing_ok=True)
-                return None
-                
-            logger.info(f"Successfully downloaded {filepath}")
-            return filepath
+        logger.info(f"Successfully downloaded {filepath}")
+        return filepath
             
     except Exception as e:
         logger.error(f"Failed to download {url}: {str(e)}")
@@ -193,14 +170,14 @@ def download_file(
             filepath.unlink(missing_ok=True)
         return None
 
-def download_image(
+async def download_image(
     url: str, 
     save_dir: Union[str, Path] = None, 
     filename: str = None, 
     **kwargs
 ) -> Optional[Path]:
     """
-    Download an image from a URL with proper image handling.
+    Download an image from a URL with proper image handling asynchronously.
     
     Args:
         url: URL of the image to download
@@ -227,4 +204,4 @@ def download_image(
     if save_dir is None:
         save_dir = Path(__file__).parent / 'downloads' / 'images'
     
-    return download_file(url, save_dir=save_dir, filename=filename, **kwargs)
+    return await download_file(url, save_dir=save_dir, filename=filename, **kwargs)

@@ -265,6 +265,9 @@ def classify_query(prompt: str) -> List[str]:
         'shutdown': 'system shutdown',
         'restart': 'system restart',
         'lock': 'system lock',
+        'lock pc': 'system lock',
+        'lock screen': 'system lock',
+        'sleep': 'system sleep',
     }
     
     # Check for direct system command matches first (performance optimization)
@@ -313,8 +316,8 @@ def classify_query(prompt: str) -> List[str]:
     # =====================================================================
     # SINGLE COMMAND HANDLING: Open/close commands
     # =====================================================================
-    if prompt_lower.startswith(('open ', 'launch ')):
-        app = prompt_lower.replace('open', '').replace('launch', '').strip()
+    if prompt_lower.startswith(('open ', 'launch ', 'start ')):
+        app = prompt_lower.replace('open', '').replace('launch', '').replace('start', '').strip()
         return [f'open {app}'] if app else ['general']
     elif prompt_lower.startswith('close '):
         app = prompt_lower.replace('close', '').strip()
@@ -347,31 +350,49 @@ def classify_query(prompt: str) -> List[str]:
         result = client.chat.completions.create(
             model=CONFIG["model_name"],
             messages=messages,
-            temperature=0.1,  # Lower temperature for more consistent results
-            max_tokens=50,  # Short response needed for classification
+            temperature=0.0,  # Zero temp for maximum determinism
+            max_tokens=25,    # Extremely short constraint to prevent hallucination
+            stream=False 
         )
         
-        content = result.choices[0].message.content
+        content = result.choices[0].message.content.strip()
+        logger.info(f"LLM Classification: {content}")
+        
         if not content:
-            logger.warning("Empty response from LLM")
             return ["general"]
             
         # Parse and clean the response
         output = []
-        for s in content.split(','):
+        
+        # Split by comma or newline to handle potential multiple intents
+        parts = content.replace('\n', ',').split(',')
+        
+        for s in parts:
             s = s.strip().lower()
-            if not s:
-                continue
-                
-            # Map to canonical form if exists
-            s = CANONICAL_MAP.get(s, s)
+            if not s: continue
             
-            # Only keep known intents for validation
-            if any(s.startswith(known) for known in KNOWN_TYPES):
-                output.append(s)
+            # Remove any non-alphanumeric prefix if model adds them (e.g. "1. open...")
+            # Simple heuristic: split by space and take the first likely category
+            
+            # Check for standard formatted response "category query"
+            matched_intent = None
+            for intent in KNOWN_TYPES:
+                if s.startswith(intent):
+                    matched_intent = s
+                    break
+            
+            if matched_intent:
+                # Map to canonical form if exists
+                matched_intent = CANONICAL_MAP.get(matched_intent, matched_intent)
+                output.append(matched_intent)
+            else:
+                 # Fallback: if keywords found in strict mapping logic fails
+                 pass
         
         if not output:
-            logger.warning(f"No valid intents found in response: {content}")
+            # If strict parsing failed, fallback to general if it looks like a question
+            if "?" in prompt:
+                 return [f"general {prompt_lower}"]
             return ["general"]
             
         return output

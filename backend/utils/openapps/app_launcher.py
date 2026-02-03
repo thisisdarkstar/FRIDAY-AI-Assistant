@@ -21,18 +21,16 @@ log_dir.mkdir(exist_ok=True)
 logger = logging.getLogger('AppLauncher')
 logger.setLevel(logging.INFO)
 
-# Remove all handlers
-for handler in logger.handlers[:]:
-    logger.removeHandler(handler)
-
-# Add file handler with UTF-8 encoding
-file_handler = logging.FileHandler(
-    log_dir / 'app_launcher.log',
-    encoding='utf-8',
-    mode='a'
-)
-file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
-logger.addHandler(file_handler)
+# Only add handler if not already configured
+if not logger.handlers:
+    # Add file handler with UTF-8 encoding
+    file_handler = logging.FileHandler(
+        log_dir / 'app_launcher.log',
+        encoding='utf-8',
+        mode='a'
+    )
+    file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+    logger.addHandler(file_handler)
 
 @dataclass
 class AppPaths:
@@ -71,14 +69,32 @@ class AppLauncher:
         return Path(exe_path) if exe_path else None
 
     def find_in_program_files(self, app_name: str) -> Optional[Path]:
-        """Search for application in Program Files directories."""
+        """Search for application in Program Files directories with depth limit."""
         app_name = app_name.lower()
+        # Limit search depth to avoid performance issues (2-3 levels is usually enough for App/Bin folders)
+        MAX_SEARCH_DEPTH = 3
+        
         for base in self.paths.program_files:
             try:
-                if base.is_dir():
-                    for path in base.rglob("*.exe"):
-                        if app_name in path.stem.lower():
-                            return path
+                if not base.exists():
+                    continue
+                
+                # Pre-calculate base path part count for depth calculation
+                base_parts_len = len(base.parts)
+                
+                for root, dirs, files in os.walk(base):
+                    # Check depth
+                    current_path = Path(root)
+                    depth = len(current_path.parts) - base_parts_len
+                    
+                    if depth > MAX_SEARCH_DEPTH:
+                        dirs[:] = []  # Don't recurse further
+                        continue
+                        
+                    for file in files:
+                        if file.lower().endswith('.exe'):
+                            if app_name in file.lower():
+                                return current_path / file
             except (PermissionError, OSError) as e:
                 self.log_action(app_name, f"Access error in {base}: {e}", 'warning')
         return None
@@ -101,7 +117,7 @@ class AppLauncher:
         try:
             result = subprocess.run(
                 ["powershell", "-Command", "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json"],
-                capture_output=True, text=True, check=True, shell=True
+                capture_output=True, text=True, check=True
             )
             
             import json
@@ -136,11 +152,12 @@ class AppLauncher:
             bool: True if the application was launched successfully, False otherwise
         """
         # Try different methods to find and launch the app
+        # Order prioritized by speed and likelihood of user intent
         methods = [
             ("PATH", self.find_in_path, None),
-            ("Program Files", self.find_in_program_files, None),
             ("Start Menu", self.find_in_start_menu, None),
-            ("UWP App", None, self.find_uwp_app)
+            ("UWP App", None, self.find_uwp_app),
+            ("Program Files", self.find_in_program_files, None)
         ]
 
         for method_name, path_finder, uwp_finder in methods:
@@ -154,7 +171,8 @@ class AppLauncher:
                 elif uwp_finder:
                     app_id = uwp_finder(app_name)
                     if app_id:
-                        os.system(f'start shell:AppsFolder\\{app_id}')
+                        # Use explorer.exe to launch UWP apps safely
+                        subprocess.run(["explorer.exe", f"shell:AppsFolder\\{app_id}"], check=False)
                         self.log_action(app_name, f"✅ Launched UWP app: {app_id}")
                         return True
             except Exception as e:

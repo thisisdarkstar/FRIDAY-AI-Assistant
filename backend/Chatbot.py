@@ -1,272 +1,372 @@
 """
 Friday AI Chatbot Module
 
-This module implements a conversational AI assistant named "Friday" that provides
-intelligent responses to user queries using OpenAI-compatible language models.
+This module implements a robust, object-oriented interface for the Friday AI Assistant.
+It is designed to be easily imported and reused across the application while providing
+a full-featured standalone CLI mode.
 
 Features:
-- Persistent chat history logging
-- Context-aware conversations with memory window
-- Error handling and retry mechanisms
-- Configurable model parameters
-- Streaming response output
+- Encapsulated `FridayBot` class for state management
+- Real streaming response support (Generator based)
+- Automatic history persistence and context window management
+- Robust error handling and configuration
+- "Module-safe" logging (doesn't hijack root logger on import)
 
-Author: AI Assistant
-Version: 1.0
+Usage:
+    # As a module
+    from backend.Chatbot import FridayBot
+    bot = FridayBot()
+    response = bot.chat("Hello!")
+
+    # As a script
+    python -m backend.Chatbot
 """
 
 import os
 import json
 import logging
-from typing import List, Dict
+import threading
+import itertools
+import time
+import sys
+from typing import List, Dict, Optional, Generator, Union
 from pathlib import Path
 from datetime import datetime
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None # Handle missing dependency gracefully
+
 from openai import OpenAI, APIError, APITimeoutError
-from dotenv import load_dotenv
-from backend.utils.prompts import FRIDAY_PERSONA
+
+# Import Persona
+try:
+    from backend.utils.prompts import FRIDAY_PERSONA
+except ImportError:
+    FRIDAY_PERSONA = "You are Friday, a highly intelligent and helpful AI assistant."
 
 # =============================================================================
-# LOGGING CONFIGURATION
+# LOGGING SETUP
 # =============================================================================
 
-# Create logs directory if it doesn't exist
-log_dir = Path('backend/logs')
-log_dir.mkdir(parents=True, exist_ok=True)
-log_file = log_dir / 'Chatbot_history.json'
+def setup_module_logging():
+    """Confingure logging specifically for this module's standalone execution."""
+    log_dir = Path(__file__).parent / 'logs'
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / 'Chatbot_history.json' # Using .json extension but it's a log file? Keeping original naming.
+    
+    # Configure specific logger for this module
+    logger = logging.getLogger(__name__)
+    logger.setLevel(logging.INFO)
+    
+    # Avoid adding duplicate handlers if reloaded
+    if not logger.handlers:
+        file_handler = logging.FileHandler(log_file, encoding='utf-8')
+        formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+        
+    return logger, log_file
 
-# Clear any existing handlers to prevent duplicate logging
-for handler in logging.root.handlers[:]:
-    logging.root.removeHandler(handler)
-
-# Configure root logger to only write to our log file
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler(log_file, encoding='utf-8'),
-    ]
-)
-
-# Configure httpx logger to use our handler (suppresses verbose HTTP logs)
-httpx_logger = logging.getLogger('httpx')
-httpx_logger.handlers.clear()
-httpx_logger.addHandler(logging.FileHandler(log_file, encoding='utf-8'))
-httpx_logger.propagate = False
-
-# Get logger for this module
+# Initialize module logger (safe import)
 logger = logging.getLogger(__name__)
 
 # =============================================================================
-# ENVIRONMENT AND CONFIGURATION
+# FRIDAY BOT CLASS
 # =============================================================================
 
-# Load environment variables from .env file
-load_dotenv()
-
-# Application configuration with environment variable fallbacks
-CONFIG = {
-    "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),  # Default model
-    "endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),  # LM Studio endpoint
-    "api_key": os.getenv("LLM_API_KEY", "lm-studio"),  # Default API key
-    "chat_log_path": Path("backend/logs/Chatbot_history.json"),  # Chat history file
-    "memory_window": 10,  # Number of conversation pairs to keep in context
-    "max_tokens": 1500,  # Maximum response length
-    "temperature": 0.5,  # Response creativity (0.0 = deterministic, 1.0 = creative)
-    "request_timeout": 30.0,  # API request timeout in seconds
-}
-
-# =============================================================================
-# OPENAI CLIENT INITIALIZATION
-# =============================================================================
-
-# Initialize OpenAI-compatible client for LM Studio or similar services
-client = OpenAI(
-    base_url=CONFIG["endpoint"],
-    api_key=CONFIG["api_key"],
-    timeout=CONFIG["request_timeout"]
-)
-
-
-# =============================================================================
-# CHAT HISTORY MANAGEMENT FUNCTIONS
-# =============================================================================
-
-def load_chat_log() -> List[Dict[str, str]]:
+class FridayBot:
     """
-    Load chat history from JSON file with comprehensive error handling.
+    The main coordinator for the Friday AI Assistant.
     
-    Returns:
-        List[Dict[str, str]]: List of chat entries with timestamp, user, and assistant messages.
-                              Returns empty list if file doesn't exist or is corrupted.
+    Attributes:
+        client (OpenAI): The API client instance.
+        history (List[Dict]): Full conversation history.
+        config (Dict): Configuration parameters.
     """
-    try:
-        CONFIG["chat_log_path"].parent.mkdir(parents=True, exist_ok=True)
+    
+    DEFAULTS = {
+        "model_name": "qwen2.5-1.5b-instruct",
+        "endpoint": "http://localhost:1234/v1",
+        "api_key": "lm-studio",
+        "memory_window": 10,
+        "max_tokens": 1500,
+        "temperature": 0.5,
+        "timeout": 30.0,
+        "history_file": Path(__file__).parent / "logs/Chatbot_history.json"
+    }
+
+    def __init__(self, config: Optional[Dict] = None):
+        """
+        Initialize the FridayBot instance.
+
+        Args:
+            config (Dict, optional): Configuration overrides. Keys:
+                - model_name (str): The LLM model identifier.
+                - endpoint (str): API base URL.
+                - api_key (str): API Key.
+                - memory_window (int): How many exchange pairs to keep in context.
+                - history_file (Path|str): Path to save chat history.
+        """
+        if load_dotenv:
+            load_dotenv()
+        elif not os.environ.get("LLM_API_KEY"):
+            logger.warning("python-dotenv not found. Environment variables must be set manually.")
         
-        if not CONFIG["chat_log_path"].exists():
-            return []
+        # Merge defaults with env vars and provided config
+        self.config = self.DEFAULTS.copy()
+        
+        # Env var overrides
+        if os.getenv("LLM_MODEL"): self.config["model_name"] = os.getenv("LLM_MODEL")
+        if os.getenv("LLM_ENDPOINT"): self.config["endpoint"] = os.getenv("LLM_ENDPOINT")
+        if os.getenv("LLM_API_KEY"): self.config["api_key"] = os.getenv("LLM_API_KEY")
+        
+        # Argument overrides
+        if config:
+            self.config.update(config)
             
-        content = CONFIG["chat_log_path"].read_text(encoding='utf-8').strip()
-        if not content:
-            return []
-            
-        return json.loads(content)
-    except json.JSONDecodeError as e:
-        logger.error(f"Error decoding chat log: {e}")
-        return []
-    except Exception as e:
-        logger.error(f"Unexpected error loading chat log: {e}")
-        return []
+        # Ensure history file path is a Path object
+        if isinstance(self.config["history_file"], str):
+            self.config["history_file"] = Path(self.config["history_file"])
 
+        self._init_client()
+        self.history: List[Dict] = self.load_history()
+        self.context_messages: List[Dict] = []
+        self._refresh_context()
 
-def save_chat_log(log: List[Dict[str, str]]) -> None:
-    """
-    Save chat history to JSON file with error handling.
-    
-    Args:
-        log: List of chat entries to save, each containing timestamp, user, and assistant messages.
-    """
-    try:
-        CONFIG["chat_log_path"].parent.mkdir(parents=True, exist_ok=True)
-        with CONFIG["chat_log_path"].open('w', encoding='utf-8') as f:
-            json.dump(log, f, indent=4, ensure_ascii=False)
-    except Exception as e:
-        logger.error(f"Error saving chat log: {e}")
-
-
-# =============================================================================
-# AI RESPONSE GENERATION
-# =============================================================================
-
-def get_chat_response(messages: List[Dict[str, str]]) -> str:
-    """
-    Get response from the language model with robust error handling and retry mechanism.
-    
-    Args:
-        messages: List of message dictionaries in OpenAI format (role, content).
-                 Includes system prompt, conversation history, and current user message.
-    
-    Returns:
-        str: AI-generated response. Returns error message if all retries fail.
-    """
-    max_retries = 3
-    for attempt in range(max_retries):
+    def _init_client(self):
+        """Initialize the OpenAI-compatible client."""
         try:
-            response = client.chat.completions.create(
-                model=CONFIG["model_name"],
-                messages=messages,
-                temperature=CONFIG["temperature"],
-                max_tokens=CONFIG["max_tokens"],
+            self.client = OpenAI(
+                base_url=self.config["endpoint"],
+                api_key=self.config["api_key"],
+                timeout=self.config["timeout"]
             )
-            return response.choices[0].message.content.strip()
-            
-        except APITimeoutError:
-            if attempt == max_retries - 1:
-                logger.error("API request timed out after retries")
-                return "I'm having trouble connecting to the AI service. Please try again later."
-            logger.warning(f"API timeout, retrying... (attempt {attempt + 1}/{max_retries})")
-            
-        except APIError as e:
-            logger.error(f"API error: {e}")
-            return "I'm experiencing technical difficulties. Please try again in a moment."
-            
+            # Simple ping/test could be added here if needed
         except Exception as e:
-            logger.error(f"Unexpected error: {e}")
-            return "An unexpected error occurred. Please try again."
+            logger.error(f"Failed to initialize AI Client: {e}")
+            raise RuntimeError(f"Could not initialize AI Client: {e}")
 
+    def load_history(self) -> List[Dict]:
+        """Load persistent chat history from disk."""
+        path = self.config["history_file"]
+        if not path.exists():
+            return []
+        try:
+            content = path.read_text(encoding='utf-8').strip()
+            return json.loads(content) if content else []
+        except (json.JSONDecodeError, OSError) as e:
+            logger.error(f"Error loading chat history from {path}: {e}")
+            return []
+
+    def save_history(self) -> None:
+        """Save current chat history to disk."""
+        path = self.config["history_file"]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('w', encoding='utf-8') as f:
+                json.dump(self.history, f, indent=4, ensure_ascii=False)
+        except OSError as e:
+            logger.error(f"Error saving chat history to {path}: {e}")
+
+    def _refresh_context(self):
+        """Rebuild the context buffer from configuration and history."""
+        self.context_messages = [{"role": "system", "content": FRIDAY_PERSONA}]
+        
+        # Add recent history (last N pairs)
+        window = self.config["memory_window"]
+        recent = self.history[-window:] if window > 0 else []
+        
+        for entry in recent:
+            if "user" in entry and "assistant" in entry:
+                self.context_messages.append({"role": "user", "content": entry["user"]})
+                self.context_messages.append({"role": "assistant", "content": entry["assistant"]})
+
+    def chat(self, user_input: str, stream: bool = True) -> Union[str, Generator[str, None, None]]:
+        """
+        Send a message to Friday and get a response.
+
+        Args:
+            user_input (str): The user's query.
+            stream (bool): If True, returns a generator yielding response chunks.
+                           If False, returns the complete response string.
+
+        Returns:
+            str | Generator: The AI's response.
+        """
+        if not user_input.strip():
+            return ""
+
+        # Prepare request context
+        current_messages = self.context_messages.copy()
+        current_messages.append({"role": "user", "content": user_input})
+
+        try:
+            if stream:
+                return self._stream_response(current_messages, user_input)
+            else:
+                return self._blocking_response(current_messages, user_input)
+                
+        except Exception as e:
+            error_msg = f"I encountered an error: {str(e)}"
+            logger.error(error_msg)
+            return error_msg
+
+    def _blocking_response(self, messages: List[Dict], user_input: str) -> str:
+        """Handle synchronous non-streaming response."""
+        response = self.client.chat.completions.create(
+            model=self.config["model_name"],
+            messages=messages,
+            temperature=self.config["temperature"],
+            max_tokens=self.config["max_tokens"],
+        )
+        answer = response.choices[0].message.content.strip()
+        self._commit_interaction(user_input, answer)
+        return answer
+
+    def _stream_response(self, messages: List[Dict], user_input: str) -> Generator[str, None, None]:
+        """Handle streaming response."""
+        stream = self.client.chat.completions.create(
+            model=self.config["model_name"],
+            messages=messages,
+            temperature=self.config["temperature"],
+            max_tokens=self.config["max_tokens"],
+            stream=True
+        )
+        
+        collected_response = []
+        
+        try:
+            for chunk in stream:
+                if chunk.choices[0].delta.content:
+                    content = chunk.choices[0].delta.content
+                    collected_response.append(content)
+                    yield content
+        except Exception as e:
+            logger.error(f"Stream interruption: {e}")
+            yield " [Connection Interrupted]"
+            
+        full_answer = "".join(collected_response)
+        self._commit_interaction(user_input, full_answer)
+
+    def _commit_interaction(self, user_input: str, assistant_output: str):
+        """Update internal state and persistent storage with the new interaction."""
+        # 1. Update Persistent History
+        entry = {
+            "timestamp": datetime.now().isoformat(),
+            "user": user_input,
+            "assistant": assistant_output
+        }
+        self.history.append(entry)
+        self.save_history()
+
+        # 2. Update Context Window (InMemory)
+        self.context_messages.append({"role": "user", "content": user_input})
+        self.context_messages.append({"role": "assistant", "content": assistant_output})
+        
+        # Enforce Window Size
+        # Keep System Prompt (index 0) + Last N*2 messages
+        max_len = 1 + (self.config["memory_window"] * 2)
+        if len(self.context_messages) > max_len:
+            self.context_messages = [self.context_messages[0]] + self.context_messages[-(max_len-1):]
 
 # =============================================================================
-# MAIN CHAT SESSION
+# CLI UTILITIES
 # =============================================================================
 
-def chat_session() -> None:
-    """
-    Main interactive chat session loop.
+class ConsoleSpinner:
+    """A threaded spinner animation keying specifically on 'Friday: ' prefix."""
+    def __init__(self, message="Thinking..."):
+        self.message = message
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._spin, daemon=True)
+
+    def start(self):
+        self.stop_event.clear()
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        self.thread.join()
+        # Clean current line and prepare for output
+        sys.stdout.write('\r' + ' ' * (len(self.message) + 20) + '\r')
+        sys.stdout.flush()
+
+    def _spin(self):
+        # Braille spinner patterns or simple chars
+        spinner = itertools.cycle(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])
+        while not self.stop_event.is_set():
+            sys.stdout.write(f'\rFriday: {self.message} {next(spinner)}')
+            sys.stdout.flush()
+            time.sleep(0.1)
+
+# =============================================================================
+# CLI ENTRY POINT
+# =============================================================================
+
+def cli_session():
+    """Interactive Command Line Interface for Friday."""
+    # Setup CLI-specific logging
+    setup_module_logging()
     
-    This function manages the entire conversation flow:
-    - Initializes the conversation with Friday's persona
-    - Loads chat history for context continuity
-    - Handles user input and AI responses
-    - Manages conversation memory window
-    - Provides graceful error handling and exit
-    """
-    # Display welcome message
-    print("Friday: Hi! I'm Friday, your personal assistant. How may I help you today?")
-    
-    # Initialize message history with system prompt
-    messages = [{"role": "system", "content": FRIDAY_PERSONA}]
-    
-    # Load previous conversation history
-    history = load_chat_log()
-    
-    # Load recent conversation history as context (within memory window)
-    # This provides continuity between sessions
-    for entry in history[-CONFIG["memory_window"]:]:
-        messages.extend([
-            {"role": "user", "content": entry["user"]},
-            {"role": "assistant", "content": entry["assistant"]}
-        ])
+    print("Initialize Friday AI...")
+    try:
+        bot = FridayBot()
+        print(f"Connected to {bot.config['model_name']} at {bot.config['endpoint']}")
+    except Exception as e:
+        print(f"Error initializing: {e}")
+        return
+
+    print("\nFriday: Hi! I'm Friday. Ready to help. (Ctrl+C to exit)")
     
     try:
-        # Main conversation loop
         while True:
             try:
-                # Get user input with validation
                 user_input = input("\nYou: ").strip()
-                if not user_input:
-                    print("Please enter a message.")
-                    continue
+                if not user_input: continue
+                if user_input.lower() in ['exit', 'quit']: break
                 
-                # Add user message to conversation context
-                messages.append({"role": "user", "content": user_input})
+                # Start spinner animation
+                spinner = ConsoleSpinner()
+                spinner.start()
                 
-                # Generate and display AI response
-                print("\nFriday: ", end="", flush=True)
-                answer = get_chat_response(messages)
+                try:
+                    # Request streaming response
+                    response_generator = bot.chat(user_input, stream=True)
+                    
+                    # Wait for first chunk (this is where it blocks/thinks)
+                    first_chunk = next(response_generator)
+                    
+                    # Stop spinner once we have data
+                    spinner.stop()
+                    
+                    # Print the prefix and first chunk
+                    print("Friday: ", end="", flush=True)
+                    print(first_chunk, end="", flush=True)
+                    
+                    # Stream the rest
+                    for chunk in response_generator:
+                        print(chunk, end="", flush=True)
+                    print() # Newline after response
+                    
+                except StopIteration:
+                    # Generator ended immediately (empty response)
+                    spinner.stop()
+                    print("Friday: ...")
+                except Exception as e:
+                    spinner.stop()
+                    logger.error(f"Stream error: {e}")
+                    print(f"Friday: [Error] {e}")
                 
-                # Stream the response word by word for better user experience
-                for chunk in answer.split(' '):
-                    print(chunk, end=' ', flush=True)
-                print()  # Add newline after response
-                
-                # Update conversation history
-                messages.append({"role": "assistant", "content": answer})
-                history.append({
-                    "timestamp": datetime.now().isoformat(),
-                    "user": user_input,
-                    "assistant": answer,
-                })
-                
-                # Persist conversation history to disk
-                save_chat_log(history)
-                
-                # Enforce message window to prevent context overflow
-                # Keeps only recent messages + system prompt within memory limits
-                if len(messages) > CONFIG["memory_window"] * 2 + 1:  # *2 for user/assistant pairs, +1 for system message
-                    messages = [messages[0]] + messages[-(CONFIG["memory_window"] * 2):]
-            
+            except KeyboardInterrupt:
+                print("\n\nFriday: Goodbye! 👋")
+                break
             except Exception as e:
-                logger.error(f"Error in chat loop: {e}")
-                print("Sorry, I encountered an error. Let's try that again.")
-                continue
+                logger.error(f"Session error: {e}")
+                print(f"\nError: {e}")
                 
-    except KeyboardInterrupt:
-        # Graceful exit on Ctrl+C
-        print("\n\nFriday: Goodbye! Have a great day! 👋")
     except Exception as e:
-        # Handle unexpected critical errors
-        logger.critical(f"Fatal error in chat session: {e}")
-        print("\nA critical error occurred. Please restart the application.")
-
-
-# =============================================================================
-# MODULE ENTRY POINT
-# =============================================================================
+         logger.critical(f"Fatal CLI error: {e}")
 
 if __name__ == "__main__":
-    """
-    Entry point for running the chatbot directly.
-    
-    Usage:
-        python -m backend.Chatbot
-    """
-    chat_session()
+    cli_session()

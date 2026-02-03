@@ -45,6 +45,7 @@ import os
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="webrtcvad")
 import webrtcvad
+import collections
 
 # Configure logging system
 # Creates a dedicated logs directory in the backend folder
@@ -66,10 +67,10 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 # Whisper Model Configuration
-MODEL_SIZE = "small"  # Options: tiny, base, small, medium, large-v3-turbo, turbo
-                        # "small" provides good balance of speed and accuracy for 4GB VRAM
+MODEL_SIZE = "small"  # Optimized for speed. Options: tiny.en, base.en, small.en, medium.en, large-v3
+                        # "base.en" is significantly faster than "small" with good English accuracy
 DEVICE = "cuda"       # Options: "cuda" (GPU), "cpu" (CPU fallback)
-COMPUTE_TYPE = "float16"  # Options: "float16" (GPU), "int8_float16" (memory efficient)
+COMPUTE_TYPE = "float16"  # Options: "float16" (GPU), "int8" (CPU), "int8_float16" (auto)
 
 # Audio Recording Parameters
 SAMPLERATE = 16000    # Whisper's expected sample rate (Hz)
@@ -78,16 +79,17 @@ CHUNK_DURATION = 3    # Transcription chunk duration (seconds)
 CHANNELS = 1          # Mono audio input
 
 # Voice Activity Detection (VAD) Parameters
-VAD_AGGRESSIVENESS = 2  # Range: 0-3 (0=least aggressive, 3=most aggressive)
-SPEECH_THRESHOLD = 0.2 # Minimum ratio of speech frames to consider as speech
-                          # Lower values make it more sensitive to speech
+VAD_AGGRESSIVENESS = 3      # Range: 0-3 (3=most aggressive against noise)
+SILENCE_THRESHOLD_MS = 500  # Silence duration to trigger transcription (milliseconds)
+MIN_RECORDING_MS = 1000     # Minimum recording duration (milliseconds) before transcribing
 
 # =============================================================================
 # DERIVED CONSTANTS
 # =============================================================================
 # These are calculated from the configuration parameters above
+# These are calculated from the configuration parameters above
 FRAMES_PER_BLOCK = int(SAMPLERATE * BLOCK_DURATION)  # Samples per VAD block
-FRAMES_PER_CHUNK = int(SAMPLERATE * CHUNK_DURATION)  # Samples per transcription chunk
+SILENCE_THRESHOLD_FRAMES = int(SILENCE_THRESHOLD_MS / (BLOCK_DURATION * 1000))
 
 # =============================================================================
 # GLOBAL VARIABLES AND INITIALIZATION
@@ -184,135 +186,126 @@ def recorder():
         logger.error(f"Error in audio recorder: {e}")
         transcription_active = False
 
-def is_speech(audio_data):
-    """
-    Detect speech activity in audio data using WebRTC Voice Activity Detection.
-    
-    This function processes audio data to determine if it contains speech,
-    helping to filter out silence and background noise before transcription.
-    It uses the WebRTC VAD algorithm which is optimized for real-time speech detection.
-    
-    Processing Steps:
-        1. Convert floating-point audio to 16-bit PCM format (required by VAD)
-        2. Split audio into 30ms frames (480 samples at 16kHz)
-        3. Apply VAD to each frame
-        4. Calculate the ratio of speech frames to total frames
-        5. Compare against SPEECH_THRESHOLD to make final decision
-    
-    Args:
-        audio_data (numpy.ndarray): Audio data as float32 array, expected to be
-                                  flattened and normalized between -1.0 and 1.0
-                                  
-    Returns:
-        bool: True if speech is detected (ratio >= SPEECH_THRESHOLD),
-              False otherwise
-              
-    Note:
-        The function is designed to be robust against audio processing errors
-        and returns False if any exception occurs during VAD processing.
-    """
-    try:
-        # Convert to 16-bit PCM for VAD
-        audio_int16 = (audio_data * 32767).astype(np.int16)
-        
-        # Split into 30ms frames (480 samples at 16kHz)
-        frame_length = int(SAMPLERATE * 0.03)
-        frames = []
-        
-        for i in range(0, len(audio_int16), frame_length):
-            if i + frame_length <= len(audio_int16):
-                frame = audio_int16[i:i + frame_length]
-                frames.append(frame.tobytes())
-        
-        if not frames:
-            return False
-            
-        # Count speech frames
-        speech_frames = 0
-        for frame in frames:
-            if vad.is_speech(frame, SAMPLERATE):
-                speech_frames += 1
-        
-        # Calculate speech ratio
-        speech_ratio = speech_frames / len(frames)
-        return speech_ratio >= SPEECH_THRESHOLD
-        
-    except Exception as e:
-        logger.error(f"Error in VAD processing: {e}")
-        return False
-
 def transcriber():
     """
-    Main transcription processing function.
+    Main transcription processing function using Dynamic VAD.
     
-    This function runs in the main thread and continuously processes audio
-    data from the audio_queue. It accumulates audio blocks into chunks of
-    CHUNK_DURATION seconds, applies voice activity detection, and transcribes
-    speech-containing chunks using the Whisper model.
+    This function implements an intelligent buffering system that detects 
+    speech segments dynamically. Instead of fixed chunks, it continuously
+    monitors audio for speech and triggers transcription only when a 
+    phrase is complete (detected by silence).
     
-    Processing Pipeline:
-        1. Retrieve audio blocks from the queue (with timeout)
-        2. Accumulate blocks until CHUNK_DURATION is reached
-        3. Concatenate and normalize audio data
-        4. Apply VAD to filter out non-speech audio
-        5. Transcribe speech chunks using Whisper model
-        6. Print transcription results to console
+    Features:
+        - Rolling pre-speech buffer (prevents cutting off start of words)
+        - Dynamic end-of-speech detection (transcribes after silence)
+        - Real-time VAD filtering
     
-    Thread Safety:
-        This function runs in the main thread and communicates with the
-        recorder thread through the audio_queue and audio_buffer.
-        
-    Error Handling:
-        - queue.Empty exceptions are ignored (normal when no audio available)
-        - Other exceptions are logged but don't stop the transcription process
-        - KeyboardInterrupt triggers graceful shutdown
-        
-    Output:
-        Transcription results are printed directly to stdout in real-time.
-        Non-speech audio chunks are skipped to reduce processing overhead.
+    Processing:
+        1. Reads 30ms audio blocks
+        2. Checks VAD (Voice Activity Detection)
+        3. Accumulates speech blocks
+        4. Triggers Whisper transcription after silence threshold
     """
-    global audio_buffer, transcription_active
+    global transcription_active
     
     logger.info("Transcription started. Speak into your microphone...")
+    
+    # Ring buffer to keep recent audio (prevents cutting off start of speech)
+    # Buffering 300ms of audio
+    PRE_BUFFER_DURATION = 0.3 
+    pre_buffer_size = int(PRE_BUFFER_DURATION / BLOCK_DURATION)
+    pre_speech_buffer = collections.deque(maxlen=pre_buffer_size)
+    
+    current_speech_frames = []
+    silence_counter = 0
+    is_speaking = False
     
     try:
         while transcription_active:
             try:
                 # Get audio block from queue with timeout
-                block = audio_queue.get(timeout=1.0)
-                audio_buffer.append(block)
+                # Reduced timeout for faster shutdown response
+                block = audio_queue.get(timeout=0.1)
                 
-                # Check if we have enough audio for transcription
-                total_frames = sum(len(b) for b in audio_buffer)
-                if total_frames >= FRAMES_PER_CHUNK:
-                    # Concatenate and trim to exact chunk size
-                    audio_data = np.concatenate(audio_buffer)[:FRAMES_PER_CHUNK]
-                    audio_buffer = []  # Reset buffer
+                # Check if block contains speech (VAD)
+                # Convert to 16-bit PCM for WebRTC VAD
+                # We need to ensure values are clipped between -1 and 1 before conversion
+                # to avoid wrap-around distortion
+                block_int16 = (np.clip(block, -1, 1) * 32767).astype(np.int16).tobytes()
+                
+                is_speech_frame = False
+                try:
+                    is_speech_frame = vad.is_speech(block_int16, SAMPLERATE)
+                except Exception as e:
+                    # If VAD fails, assume speech to be safe, or silence? 
+                    # Usually fails on bad block size, but we are fixed.
+                    pass
+
+                if is_speech_frame:
+                    if not is_speaking:
+                        # Transition from Silence -> Speech
+                        is_speaking = True
+                        logger.debug("Speech detected...")
+                        # Add the pre-speech buffer to capture the start
+                        current_speech_frames.extend(pre_speech_buffer)
+                        pre_speech_buffer.clear()
                     
-                    # Prepare audio for transcription
-                    audio_data = audio_data.flatten().astype(np.float32)
+                    # We are speaking, add block and reset silence
+                    current_speech_frames.append(block)
+                    silence_counter = 0
                     
-                    # Check if the audio contains speech before transcribing
-                    if is_speech(audio_data):
-                        # Transcribe the audio chunk
-                        segments, _ = model.transcribe(
-                            audio_data,
-                            language="en",
-                            beam_size=1
-                        )
+                else: # Silence frame
+                    if is_speaking:
+                        # We are currently in a speech segment, but this frame is silent
+                        current_speech_frames.append(block)
+                        silence_counter += 1
                         
-                        # Print transcription results
-                        for segment in segments:
-                            if segment.text.strip():
-                                print(f"{segment.text.strip()}")
-                    else:
-                        logger.debug("No speech detected, skipping transcription")
+                        # Check if silence has persisted long enough to end the phrase
+                        if silence_counter > SILENCE_THRESHOLD_FRAMES:
+                            # Phrase complete! Transcribe it.
+                            is_speaking = False
                             
+                            # Only transcribe if we have enough audio (ignore very short blips)
+                            duration_ms = (len(current_speech_frames) * BLOCK_DURATION * 1000)
+                            if duration_ms > MIN_RECORDING_MS / 2: # Reduce checking threshold slightly
+                                
+                                logger.debug(f"Transcribing phrase ({len(current_speech_frames)} blocks)...")
+                                
+                                # Concatenate and prepare audio
+                                audio_data = np.concatenate(current_speech_frames).flatten().astype(np.float32)
+                                
+                                try:
+                                    # Run Whisper inference
+                                    # condition_on_previous_text=False makes it faster and less prone to looping
+                                    segments, info = model.transcribe(
+                                        audio_data,
+                                        language="en",
+                                        beam_size=1, 
+                                        condition_on_previous_text=False,
+                                        initial_prompt=None
+                                    )
+                                    
+                                    for segment in segments:
+                                        text = segment.text.strip()
+                                        if text:
+                                            print(f"{text}")
+                                            
+                                except Exception as e:
+                                    logger.error(f"Whisper inference error: {e}")
+                            
+                            # Reset buffers
+                            current_speech_frames = []
+                            silence_counter = 0
+                            
+                    else:
+                        # We are silent and not in a speech segment
+                        # Add to ring buffer to keep context
+                        pre_speech_buffer.append(block)
+                        
             except queue.Empty:
-                # Continue if no audio data available
                 continue
             except Exception as e:
-                logger.error(f"Error in transcription: {e}")
+                logger.error(f"Error in transcription loop: {e}")
                 
     except KeyboardInterrupt:
         logger.info("Transcription stopped by user.")
@@ -322,39 +315,10 @@ def transcriber():
 def signal_handler(sig, frame):
     """
     Signal handler for graceful shutdown on Ctrl+C (SIGINT).
-    
-    This function is called when the user presses Ctrl+C to stop the
-    transcription. It performs a graceful shutdown by:
-        1. Setting transcription_active to False to stop audio recording
-        2. Waiting briefly for threads to clean up
-        3. Stopping all audio streams
-        4. Logging the shutdown process
-        5. Exiting the application
-    
-    Args:
-        sig (int): Signal number (SIGINT)
-        frame (frame): Current stack frame
-        
-    Note:
-        The function uses a try-except block for sd.stop() to handle cases
-        where the audio stream might already be stopped or invalid.
     """
     global transcription_active
-    logger.info("\nShutting down gracefully...")
+    logger.info("\nSTOP command received. Shutting down...")
     transcription_active = False
-    
-    # Give threads time to cleanup
-    import time
-    time.sleep(0.5)
-    
-    # Force stop all audio streams
-    try:
-        sd.stop()
-    except:
-        pass
-    
-    logger.info("Shutdown complete.")
-    sys.exit(0)
 
 
 def main():
@@ -390,10 +354,11 @@ def main():
     print("Real-time Speech-to-Text Transcription")
     print("=====================================")
     print(f"Model: {MODEL_SIZE} | Device: {DEVICE} | Compute: {COMPUTE_TYPE}")
-    print(f"Audio: {SAMPLERATE}Hz | Chunk: {CHUNK_DURATION}s | VAD: {VAD_AGGRESSIVENESS}")
+    print(f"Audio: {SAMPLERATE}Hz | Buffer Logic: Dynamic VAD")
+    print(f"VAD Aggressiveness: {VAD_AGGRESSIVENESS} | Silence Threshold: {SILENCE_THRESHOLD_MS}ms")
     print("\nInstructions:")
     print("- Speak clearly into your microphone")
-    print("- Transcription will appear in real-time")
+    print("- Transcription will appear after you pause speaking")
     print("- Press Ctrl+C to stop gracefully")
     print(f"- Logs saved to: {log_file}")
     print()

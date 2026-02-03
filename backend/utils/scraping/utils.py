@@ -288,7 +288,8 @@ async def get_session() -> aiohttp.ClientSession:
             limit=100,  # Max simultaneous connections
             limit_per_host=10,  # Max connections per host
             enable_cleanup_closed=True,
-            ssl=ssl.create_default_context()
+            ssl=ssl.create_default_context(),
+            force_close=True # Important for windows event loop closing
         )
         
         # Set default headers
@@ -313,10 +314,15 @@ async def get_session() -> aiohttp.ClientSession:
         yield _SESSION
     except Exception as e:
         logger.error(f"Session error: {e}")
-        if _SESSION and not _SESSION.closed:
-            await _SESSION.close()
-        _SESSION = None
+        # Only close on critical errors, not just any exception
         raise
+
+async def close_session():
+    """Explicitly close the global session."""
+    global _SESSION
+    if _SESSION and not _SESSION.closed:
+        await _SESSION.close()
+    _SESSION = None
 
 async def fetch_with_retry(
     url: str,
@@ -348,7 +354,7 @@ async def fetch_with_retry(
         kwargs['timeout'] = aiohttp.ClientTimeout(total=30)
     
     # Set default headers if not provided
-    headers = kwargs.pop('headers', {})
+    headers = kwargs.pop('headers', None) or {}
     if 'User-Agent' not in headers:
         headers['User-Agent'] = get_random_user_agent()
     
