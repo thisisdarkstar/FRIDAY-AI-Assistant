@@ -298,7 +298,7 @@ if __name__ == "__main__":
     )
     
     start_time = time.time()
-    speak(long_text, gender="male")
+    speak(long_text, gender="female")
     end_time = time.time()
     
     print(f"\nTotal time: {end_time - start_time:.2f}s")
