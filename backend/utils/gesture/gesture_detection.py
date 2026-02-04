@@ -138,18 +138,37 @@ class GestureController:
             return "CLOSED"
         return "UNKNOWN"
 
-    def detect_x_gesture(self, landmarks_list: List) -> bool:
+    def detect_x_gesture(self, landmarks_list: List, handedness_list: List) -> bool:
         """
         Detects if the two index fingers are crossed in an X shape.
         Uses 2D Line Segment Intersection algorithm.
         
         Args:
             landmarks_list: List of hand landmarks from MediaPipe results.
+            handedness_list: List of handedness classification results.
             
         Returns:
             bool: True if X gesture is detected, False otherwise.
         """
         if len(landmarks_list) != 2:
+            return False
+
+        # 1. Check Handedness (Require 1 Left and 1 Right)
+        # This prevents single-hand artifacts being detected as two hands
+        if handedness_list:
+            h1_label = handedness_list[0].classification[0].label
+            h2_label = handedness_list[1].classification[0].label
+            if h1_label == h2_label:
+                return False
+
+        # Helper function for distance
+        def get_len(p1, p2):
+            return math.hypot(p1.x - p2.x, p1.y - p2.y)
+
+        # 2. Check Wrist Distance to ensure hands are distinct (not ghosting)
+        wrist1 = landmarks_list[0].landmark[0]
+        wrist2 = landmarks_list[1].landmark[0]
+        if get_len(wrist1, wrist2) < 0.1:
             return False
             
         # Helper function for distance
@@ -231,7 +250,7 @@ class GestureController:
                 cv2.line(img, (int(p1.x * w), int(p1.y * h)), (int(p2.x * w), int(p2.y * h)), (255, 0, 0), 2)
 
             # 1. Priority: Check for X Gesture (Alt+F4)
-            if self.detect_x_gesture(results.multi_hand_landmarks):
+            if self.detect_x_gesture(results.multi_hand_landmarks, results.multi_handedness):
                 is_x_gesture = True
                 if current_time - self.last_close_time > self.close_cooldown:
                     logger.info("X Gesture Detected -> Alt+F4")
