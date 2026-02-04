@@ -91,7 +91,7 @@ class FridayBot:
         "api_key": "lm-studio",
         "memory_window": 10,
         "max_tokens": 1500,
-        "temperature": 0.5,
+        "temperature": 0.7,
         "timeout": 30.0,
         "history_file": Path(__file__).parent / "logs/Chatbot_history.json"
     }
@@ -221,6 +221,12 @@ class FridayBot:
             max_tokens=self.config["max_tokens"],
         )
         answer = response.choices[0].message.content.strip()
+        
+        # Cleanup prefixes that models sometimes generate
+        for prefix in ["Friday:", "Assistant:", "AI:"]:
+            if answer.startswith(prefix):
+                answer = answer[len(prefix):].strip()
+                
         self._commit_interaction(user_input, answer)
         return answer
 

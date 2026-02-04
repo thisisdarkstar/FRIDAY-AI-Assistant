@@ -6,3 +6,4 @@ logs
 .pytest_cache
 *.pytest_cache
 venv*/*
+backend/data/*

@@ -32,3 +32,5 @@ wikipedia-api
 opencv-python
 mediapipe==0.10.9
 pyautogui
+edge-tts
+pygame
