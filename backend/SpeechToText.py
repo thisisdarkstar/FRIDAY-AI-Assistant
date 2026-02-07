@@ -12,7 +12,6 @@ import numpy as np
 import queue
 import threading
 import sys
-import signal
 import logging
 import os
 import warnings

@@ -34,3 +34,7 @@ mediapipe==0.10.9
 pyautogui
 edge-tts
 pygame
+comtypes
+pycaw
+Pillow
+face_recognition

@@ -70,7 +70,7 @@ FEMALE_VOICES = {
 MALE_SELECTION_KEY = "stefen" 
 
 # Example: "jenny", "ana", "neerja", "swara"
-FEMALE_SELECTION_KEY = "swara"
+FEMALE_SELECTION_KEY = "michelle"
 
 
 # Validation & Assignment
