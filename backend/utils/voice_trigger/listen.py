@@ -24,11 +24,13 @@ if logger.hasHandlers():
     logger.handlers.clear()
 
 # File Handler
-file_handler = logging.FileHandler(log_file)
+file_handler = logging.FileHandler(log_file, encoding='utf-8')
 file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
 logger.addHandler(file_handler)
 
 # Console Handler
+# On Windows, standard streams might not support UTF-8 characters (emojis).
+# We use a StreamHandler that defaults to sys.stderr.
 console_handler = logging.StreamHandler()
 console_handler.setFormatter(logging.Formatter('%(message)s'))
 logger.addHandler(console_handler)
@@ -50,7 +52,7 @@ DEVICE = "cuda" # Default to cuda, falls back if not available
 
 def start_main():
     """Starts the main application."""
-    logger.info(f"\n🚀 Trigger '{TRIGGER_WORD}' detected! Launching main system...")
+    logger.info(f"\n[!] Trigger '{TRIGGER_WORD}' detected! Launching main system...")
     
     main_script_path = os.path.join(project_root, "main.py")
     python_executable = sys.executable
@@ -84,11 +86,11 @@ def listen_and_trigger():
             
             # Simple keyword check
             if TRIGGER_WORD in text.lower():
-                logger.info(f"✅ Trigger detected!")
+                logger.info(f"[+] Trigger detected!")
                 triggered = True
                 stt.stop() # Signals the storage loop to exit
 
-    logger.info(f"\n🎙️  Listening for trigger word: '{TRIGGER_WORD}'...")
+    logger.info(f"\n[*] Listening for trigger word: '{TRIGGER_WORD}'...")
     logger.info("Press Ctrl+C to exit.")
 
     try:
@@ -100,7 +102,7 @@ def listen_and_trigger():
             start_main()
             
     except KeyboardInterrupt:
-        logger.info("\n👋 Exiting trigger listener.")
+        logger.info("\n[-] Exiting trigger listener.")
     finally:
         stt.stop()
 
