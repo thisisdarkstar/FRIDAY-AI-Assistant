@@ -19,17 +19,8 @@ warnings.filterwarnings("ignore", category=UserWarning, module="webrtcvad")
 import webrtcvad
 import collections
 
-# Configure logging system
-log_dir = os.path.join(os.path.dirname(__file__), 'logs')
-os.makedirs(log_dir, exist_ok=True)
-log_file = os.path.join(log_dir, 'speech_to_text.log')
-
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    filename=log_file,
-    filemode='a'
-)
+# Use a named logger that inherits from the root logger configured in main.py.
+# Do NOT call basicConfig() here — main.py owns the root logger configuration.
 logger = logging.getLogger(__name__)
 
 class SpeechToText:
@@ -65,8 +56,21 @@ class SpeechToText:
             self.model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
             logger.info(f"Successfully loaded Whisper model: {self.model_size} on {self.device}")
         except Exception as e:
-            logger.error(f"Failed to load Whisper model: {e}")
-            sys.exit(1)
+            logger.warning(f"Failed to load Whisper model on '{self.device}': {e}")
+            # Auto-fallback: if CUDA fails, retry on CPU
+            if self.device != "cpu":
+                logger.info("Retrying Whisper model load on CPU...")
+                try:
+                    self.device = "cpu"
+                    self.compute_type = "int8"  # CPU-friendly
+                    self.model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+                    logger.info(f"Whisper model loaded on CPU (fallback).")
+                    print(f"⚠️  CUDA not available for STT — fallen back to CPU.", flush=True)
+                except Exception as e2:
+                    logger.error(f"CPU fallback also failed: {e2}")
+                    raise RuntimeError(f"Cannot load Whisper model: {e2}") from e2
+            else:
+                raise RuntimeError(f"Cannot load Whisper model: {e}") from e
 
     def _audio_callback(self, indata, frames, time, status):
         if status:
@@ -180,7 +184,7 @@ class SpeechToText:
             for segment in segments:
                 text = segment.text.strip()
                 if text:
-                    print(f"User: {text}")
+                    logger.info(f"Transcribed: {text}")
                     if callback:
                         callback(text)
         except Exception as e:

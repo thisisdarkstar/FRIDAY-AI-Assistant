@@ -184,8 +184,6 @@ def split_into_sentences(text):
     Splits text into sentences to allow for chunked processing.
     Handles standard punctuation (. ! ?) and newlines.
     """
-    # Regex splits by punctuation, keeping the delimiter
-    # Pattern: match . ! ? followed by whitespace or end of string
     chunks = re.split(r'([.!?]+[\s\n]+)', text)
     
     sentences = []
@@ -193,17 +191,48 @@ def split_into_sentences(text):
     
     for chunk in chunks:
         current_sent += chunk
-        # If chunk ends with sentence delimiter, push it
         if re.search(r'[.!?]+[\s\n]*$', chunk):
             if current_sent.strip():
                 sentences.append(current_sent.strip())
             current_sent = ""
             
-    # Append any remaining text
     if current_sent.strip():
         sentences.append(current_sent.strip())
         
     return sentences
+
+
+def clean_for_tts(text: str) -> str:
+    """
+    Strip markdown and other non-speech symbols so the TTS engine
+    pronounces only natural-language words.
+
+    Handles:
+    - **bold**, *italic*, ***bold-italic***
+    - # headings
+    - `inline code` and ```code blocks```
+    - [link text](url)
+    - Bullet list markers (-, *, •)
+    - Leading/trailing whitespace per line
+    """
+    # Remove fenced code blocks first (``` ... ```)
+    text = re.sub(r'```[\s\S]*?```', '', text)
+    # Remove inline code (`...`)
+    text = re.sub(r'`[^`]*`', '', text)
+    # Remove markdown links — keep the display text, drop the URL
+    text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text)
+    # Remove bold/italic markers (*** ** * ___ __ _)
+    text = re.sub(r'(\*{1,3}|_{1,3})', '', text)
+    # Remove heading markers (# ## ###)
+    text = re.sub(r'^#+\s*', '', text, flags=re.MULTILINE)
+    # Remove bullet list markers at the start of a line
+    text = re.sub(r'^\s*[-*•]\s+', '', text, flags=re.MULTILINE)
+    # Remove bare URLs
+    text = re.sub(r'https?://\S+', '', text)
+    # Collapse multiple spaces / blank lines
+    text = re.sub(r'[ \t]{2,}', ' ', text)
+    text = re.sub(r'\n{2,}', '\n', text)
+    return text.strip()
 
 def stop():
     """Stops current playback and clears queues."""
@@ -264,6 +293,11 @@ def speak(text, gender="male", voice=None, block=True):
     """
     _ensure_workers()
     
+    # Strip markdown so the TTS engine never sees **, *, #, -, etc.
+    text = clean_for_tts(text)
+    if not text:
+        return
+
     # Determine voice
     selected_voice = voice
     if not selected_voice:

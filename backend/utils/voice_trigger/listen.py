@@ -1,110 +1,108 @@
+"""
+Voice Trigger Module
+--------------------
+Provides `wait_for_trigger()` which blocks until the configured trigger word
+is heard via the microphone.  This module is intended to be *imported* by
+main.py - it should NOT be run directly to launch main.py.
+"""
+
 import sys
 import os
-import subprocess
 import logging
-import time
 
-# Add the project root to sys.path to allow imports from backend
+# ---------------------------------------------------------------------------
+# Path bootstrap (keeps imports working regardless of CWD)
+# ---------------------------------------------------------------------------
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.abspath(os.path.join(current_dir, "../../../"))
 if project_root not in sys.path:
     sys.path.append(project_root)
 
-# Setup Logging
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
 log_dir = os.path.join(project_root, "backend", "logs")
 os.makedirs(log_dir, exist_ok=True)
 log_file = os.path.join(log_dir, "voice_trigger.log")
 
-# Configure a specific logger for this script
 logger = logging.getLogger("VoiceTrigger")
 logger.setLevel(logging.INFO)
 
-# Clear existing handlers to prevent duplicates if re-imported
-if logger.hasHandlers():
-    logger.handlers.clear()
+if not logger.hasHandlers():
+    # File handler only — no console handler.
+    # The console is owned by main.py's print() calls.
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+    )
+    logger.addHandler(file_handler)
 
-# File Handler
-file_handler = logging.FileHandler(log_file, encoding='utf-8')
-file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-logger.addHandler(file_handler)
-
-# Console Handler
-# On Windows, standard streams might not support UTF-8 characters (emojis).
-# We use a StreamHandler that defaults to sys.stderr.
-console_handler = logging.StreamHandler()
-console_handler.setFormatter(logging.Formatter('%(message)s'))
-logger.addHandler(console_handler)
-
-# Prevent propagation to the root logger (which might be configured by imported modules)
 logger.propagate = False
 
-try:
-    from backend.SpeechToText import SpeechToText
-except ImportError as e:
-    logger.error(f"Error importing SpeechToText: {e}")
-    logger.error(f"Please run this script from the project root or ensure dependencies are installed.")
-    sys.exit(1)
-
+# ---------------------------------------------------------------------------
 # Configuration
+# ---------------------------------------------------------------------------
 TRIGGER_WORD = "friday"
-MODEL_SIZE = "tiny" # Use tiny for faster inference/lower latency
-DEVICE = "cuda" # Default to cuda, falls back if not available
+MODEL_SIZE   = "tiny"   # 'tiny' keeps latency low while waiting for trigger
+DEVICE       = "cuda"   # falls back gracefully if CUDA is unavailable
 
-def start_main():
-    """Starts the main application."""
-    logger.info(f"\n[!] Trigger '{TRIGGER_WORD}' detected! Launching main system...")
-    
-    main_script_path = os.path.join(project_root, "main.py")
-    python_executable = sys.executable
-    
-    try:
-        # Run main.py using subprocess
-        subprocess.run([python_executable, main_script_path], check=True)
-    except subprocess.CalledProcessError as e:
-        logger.error(f"Error running main.py: {e}")
-    except KeyboardInterrupt:
-        logger.info("\nMain process interrupted.")
 
-def listen_and_trigger():
-    logger.info(f"Initializing Trigger Detection (Model: {MODEL_SIZE})...")
-    logger.info(f"Using Python: {sys.executable}")
-    
-    # Initialize SpeechToText
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def wait_for_trigger(trigger_word: str = TRIGGER_WORD,
+                     model_size: str   = MODEL_SIZE,
+                     device: str       = DEVICE):
+    """
+    Block until *trigger_word* is heard, then return the live SpeechToText
+    object so the caller can reuse it for conversation — no second model load.
+
+    Returns
+    -------
+    (stt,  True)   – trigger heard; stt is stopped but still in memory.
+    (None, False)  – Ctrl+C or initialisation error.
+    """
     try:
-        stt = SpeechToText(model_size=MODEL_SIZE, device=DEVICE)
+        from backend.SpeechToText import SpeechToText
+    except ImportError as e:
+        logger.error(f"Failed to import SpeechToText: {e}")
+        return None, False
+
+    logger.info(f"[VoiceTrigger] Initializing model '{model_size}' on '{device}'…")
+
+    try:
+        stt = SpeechToText(model_size=model_size, device=device)
     except Exception as e:
-        logger.error(f"Failed to initialize SpeechToText: {e}")
-        return
+        logger.error(f"[VoiceTrigger] Could not initialise SpeechToText: {e}")
+        return None, False
 
     triggered = False
 
-    def on_speech_detected(text):
+    def _on_speech(text: str):
         nonlocal triggered
-        if text:
-            # Clean logging of what was heard
-            logger.info(f"Heard: {text}")
-            
-            # Simple keyword check
-            if TRIGGER_WORD in text.lower():
-                logger.info(f"[+] Trigger detected!")
-                triggered = True
-                stt.stop() # Signals the storage loop to exit
+        if not text:
+            return
+        logger.info(f"[VoiceTrigger] Heard: {text}")
+        if trigger_word.lower() in text.lower():
+            logger.info(f"[VoiceTrigger] ✅ Trigger word '{trigger_word}' detected!")
+            triggered = True
+            stt.stop()   # unblocks start_listening()
 
-    logger.info(f"\n[*] Listening for trigger word: '{TRIGGER_WORD}'...")
-    logger.info("Press Ctrl+C to exit.")
+    logger.info(f"[VoiceTrigger] Listening for trigger word: '{trigger_word}'")
+    print(f"🎙  Waiting for trigger word: '{trigger_word}' … (speak now, or Ctrl+C to quit)")
+    logger.info("[VoiceTrigger] Press Ctrl+C to exit.")
 
     try:
-        # start_listening blocks until stop() is called or KeyboardInterrupt
-        stt.start_listening(callback=on_speech_detected)
-        
-        if triggered:
-            # Launch main app
-            start_main()
-            
+        stt.start_listening(callback=_on_speech)   # blocks here
     except KeyboardInterrupt:
-        logger.info("\n[-] Exiting trigger listener.")
-    finally:
+        logger.info("\n[VoiceTrigger] Interrupted by user.")
         stt.stop()
+        return None, False
+    finally:
+        stt.stop()   # idempotent — safe even if already stopped
 
-if __name__ == "__main__":
-    listen_and_trigger()
+    if triggered:
+        return stt, True   # hand live model to main.py for reuse
+    return None, False
+
