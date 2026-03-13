@@ -18,6 +18,9 @@ import warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="webrtcvad")
 import webrtcvad
 import collections
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 # Use a named logger that inherits from the root logger configured in main.py.
 # Do NOT call basicConfig() here — main.py owns the root logger configuration.
@@ -28,7 +31,16 @@ class SpeechToText:
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
-        
+
+        # Microphone device — read from MIC_DEVICE_INDEX in .env, or use OS default
+        _mic_env = os.environ.get("MIC_DEVICE_INDEX", "").strip()
+        self.mic_device = int(_mic_env) if _mic_env.lstrip("-").isdigit() else None
+        if self.mic_device is not None:
+            _dev_name = sd.query_devices(self.mic_device)["name"]
+            logger.info(f"Microphone: [{self.mic_device}] {_dev_name}")
+        else:
+            logger.info("Microphone: OS default")
+
         # Audio Parameters
         self.samplerate = 16000
         self.block_duration = 0.03
@@ -85,8 +97,9 @@ class SpeechToText:
         """Continuous audio recording thread."""
         try:
             with sd.InputStream(
-                samplerate=self.samplerate, 
-                channels=self.channels, 
+                device=self.mic_device,
+                samplerate=self.samplerate,
+                channels=self.channels,
                 callback=self._audio_callback,
                 blocksize=self.frames_per_block
             ):
