@@ -1,0 +1,127 @@
+"""
+Tools Module - All system capabilities
+"""
+
+# System tools
+from backend.tools.system import (
+    adjust_volume,
+    adjust_brightness,
+    mute_audio,
+    shutdown_pc,
+    restart_pc,
+    lock_pc,
+    sleep_pc,
+    system_info,
+    get_volume_level,
+    get_brightness_level
+)
+
+# App management
+from backend.tools.apps import (
+    open_app,
+    close_app,
+    open_url,
+    list_installed_apps
+)
+
+# Window management
+from backend.tools.window import (
+    minimize_window,
+    maximize_window,
+    close_window,
+    move_window,
+    resize_window,
+    list_windows,
+    get_active_window
+)
+
+# Clipboard
+from backend.tools.clipboard import (
+    read_clipboard,
+    write_clipboard,
+    get_clipboard_history
+)
+
+# Screenshot
+from backend.tools.screenshot import (
+    take_screenshot,
+    take_region_screenshot
+)
+
+# Automation
+from backend.tools.automation import (
+    mouse_click,
+    mouse_double_click,
+    mouse_right_click,
+    mouse_move,
+    type_text,
+    press_key,
+    press_hotkey
+)
+
+# Files
+from backend.tools.files import (
+    read_file,
+    write_file,
+    delete_file,
+    list_directory,
+    create_directory,
+    file_exists,
+    get_file_info
+)
+
+# Download
+from backend.tools.downloader import (
+    download_file,
+    download_youtube,
+    get_download_path
+)
+
+# Search
+from backend.tools.search import (
+    web_search,
+    youtube_search,
+    wikipedia_search,
+    news_search
+)
+
+# Code tools
+from backend.tools.code import (
+    create_code_file,
+    execute_code,
+    run_python,
+    get_supported_languages
+)
+
+# Registry
+from backend.tools.registry import ToolRegistry, get_registry, register_all_tools
+
+__all__ = [
+    # System
+    "adjust_volume", "adjust_brightness", "mute_audio",
+    "shutdown_pc", "restart_pc", "lock_pc", "sleep_pc", "system_info",
+    "get_volume_level", "get_brightness_level",
+    # Apps
+    "open_app", "close_app", "open_url", "list_installed_apps",
+    # Window
+    "minimize_window", "maximize_window", "close_window",
+    "move_window", "resize_window", "list_windows", "get_active_window",
+    # Clipboard
+    "read_clipboard", "write_clipboard", "get_clipboard_history",
+    # Screenshot
+    "take_screenshot", "take_region_screenshot",
+    # Automation
+    "mouse_click", "mouse_double_click", "mouse_right_click",
+    "mouse_move", "type_text", "press_key", "press_hotkey",
+    # Files
+    "read_file", "write_file", "delete_file", "list_directory",
+    "create_directory", "file_exists", "get_file_info",
+    # Download
+    "download_file", "download_youtube", "get_download_path",
+    # Search
+    "web_search", "youtube_search", "wikipedia_search", "news_search",
+    # Code
+    "create_code_file", "execute_code", "run_python", "get_supported_languages",
+    # Registry
+    "ToolRegistry", "get_registry", "register_all_tools"
+]

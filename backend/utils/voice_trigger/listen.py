@@ -43,8 +43,10 @@ logger.propagate = False
 # Configuration
 # ---------------------------------------------------------------------------
 TRIGGER_WORD = "friday"
-MODEL_SIZE   = "tiny"   # 'tiny' keeps latency low while waiting for trigger
-DEVICE       = "cuda"   # falls back gracefully if CUDA is unavailable
+MODEL_SIZE   = "base"   # 'base' for better accuracy (upgraded from 'tiny')
+DEVICE       = "cpu"     # use cpu for reliability
+COMPUTE_TYPE = "int8"    # use int8 for compatibility
+CONFIDENCE_THRESHOLD = 0.65  # Minimum confidence to accept wake word
 
 
 # ---------------------------------------------------------------------------
@@ -53,50 +55,62 @@ DEVICE       = "cuda"   # falls back gracefully if CUDA is unavailable
 
 def wait_for_trigger(trigger_word: str = TRIGGER_WORD,
                      model_size: str   = MODEL_SIZE,
-                     device: str       = DEVICE):
+                     device: str       = DEVICE,
+                     compute_type: str = COMPUTE_TYPE):
     """
     Block until *trigger_word* is heard, then return the live SpeechToText
     object so the caller can reuse it for conversation — no second model load.
 
     Returns
     -------
-    (stt,  True)   – trigger heard; stt is stopped but still in memory.
-    (None, False)  – Ctrl+C or initialisation error.
+    (stt,  True) – trigger heard; stt is stopped but still in memory.
+    (None, False) – Ctrl+C or initialisation error.
     """
     try:
-        from backend.SpeechToText import SpeechToText
+        from backend.core.stt import SpeechToText
     except ImportError as e:
         logger.error(f"Failed to import SpeechToText: {e}")
         return None, False
 
-    logger.info(f"[VoiceTrigger] Initializing model '{model_size}' on '{device}'…")
+    logger.info(f"[VoiceTrigger] Initializing model '{model_size}' on '{device}' with {compute_type}…")
 
     try:
-        stt = SpeechToText(model_size=model_size, device=device)
+        stt = SpeechToText(model_size=model_size, device=device, compute_type=compute_type)
     except Exception as e:
         logger.error(f"[VoiceTrigger] Could not initialise SpeechToText: {e}")
         return None, False
 
     triggered = False
 
-    def _on_speech(text: str):
+    def _on_speech(text: str, confidence: float = 1.0):
         nonlocal triggered
         if not text:
             return
-        logger.info(f"[VoiceTrigger] Heard: {text}")
+        logger.info(f"[VoiceTrigger] Heard: '{text}' (confidence: {confidence:.2f})")
+        
+        # Check confidence threshold
+        if confidence < CONFIDENCE_THRESHOLD:
+            logger.info(f"[VoiceTrigger] Confidence {confidence:.2f} below threshold {CONFIDENCE_THRESHOLD}")
+            return
+        
+        # Check if trigger word is in the transcribed text
         if trigger_word.lower() in text.lower():
             logger.info(f"[VoiceTrigger] ✅ Trigger word '{trigger_word}' detected!")
             triggered = True
             stt.stop()   # unblocks start_listening()
 
     logger.info(f"[VoiceTrigger] Listening for trigger word: '{trigger_word}'")
-    print(f"🎙  Waiting for trigger word: '{trigger_word}' … (speak now, or Ctrl+C to quit)")
+    print(f"[*] Waiting for trigger word: '{trigger_word}' ... (speak now, or Ctrl+C to quit)")
     logger.info("[VoiceTrigger] Press Ctrl+C to exit.")
 
     try:
         stt.start_listening(callback=_on_speech)   # blocks here
     except KeyboardInterrupt:
         logger.info("\n[VoiceTrigger] Interrupted by user.")
+        stt.stop()
+        return None, False
+    except Exception as e:
+        logger.info(f"[VoiceTrigger] Stopped: {e}")
         stt.stop()
         return None, False
     finally:

@@ -10,54 +10,31 @@ Usage:
 # ==========================================
 
 MALE_VOICES = {
-    # ENGLISH US
-    "guy": "en-US-GuyNeural",             # Natural, conversational
+    # ENGLISH US - Most natural
+    "guy": "en-US-GuyNeural",             # Natural, conversational (BEST)
     "christopher": "en-US-ChristopherNeural", # Calm, professional
     "eric": "en-US-EricNeural",           # Energetic, helpful
-    "stefen": "en-US-SteffanNeural",       # Warm, trustworthy
-    "roger": "en-US-RogerNeural",         
-    "brian": "en-US-BrianNeural",         
-    "andrew": "en-US-AndrewNeural",       
-
+    "stefan": "en-US-SteffanNeural",      # Warm, trustworthy
+    "jason": "en-US-JasonNeural",         # Deep, clear
+    "derick": "en-US-DerrickNeural",      # Friendly
+    
     # ENGLISH UK
     "ryan": "en-GB-RyanNeural",
     "thomas": "en-GB-ThomasNeural",
-
-    # INDIAN ACCENTS (English)
-    "neerja_en": "en-IN-NeerjaNeural",    # Female, IN Accent (Very clear)
-    "prabhat": "en-IN-PrabhatNeural",     # Male, IN Accent
-    
-    # HINDI
-    "madhur": "hi-IN-MadhurNeural",       # Male, Hindi
-    "swara": "hi-IN-SwaraNeural",         # Female, Hindi
-
-    # BENGALI
-    "bashkar": "bn-IN-BashkarNeural",     # Male, Bengali
-    "tanishaa": "bn-IN-TanishaaNeural",   # Female, Bengali
 }
 
 FEMALE_VOICES = {
-    # ENGLISH US
+    # ENGLISH US - Most natural for AI assistant
+    "aria": "en-US-AriaNeural",           # Professional, clear (BEST)
     "jenny": "en-US-JennyNeural",         # Standard Assistant
-    "aria": "en-US-AriaNeural",           # Professional
+    "ava": "en-US-AvaNeural",             # Creative, natural
     "michelle": "en-US-MichelleNeural",   # Warm
-    "ana": "en-US-AnaNeural",             # Soft, younger
-    "ava": "en-US-AvaNeural",             # Creative
     "emma": "en-US-EmmaNeural",           # Educational
+    "ana": "en-US-AnaNeural",             # Soft, younger
     
     # ENGLISH UK
     "sonia": "en-GB-SoniaNeural",
     "libby": "en-GB-LibbyNeural",
-    
-    # INDIAN ACCENTS (English)
-    "neerja": "en-IN-NeerjaNeural",       # Indian English Female
-    "kavya": "en-IN-KavyaNeural",         # Indian English Female (Wait, check availability) — using Neerja for safety
-
-    # HINDI
-    "swara": "hi-IN-SwaraNeural",         # Female, Hindi
-    
-    # BENGALI
-    "tanishaa": "bn-IN-TanishaaNeural",   # Female, Bengali
 }
 
 # ==========================================
@@ -66,11 +43,11 @@ FEMALE_VOICES = {
 
 # Select by Key!
 # Change the string key to switch voices easily.
-# Example: "guy", "eric", "prabhat", "madhur"
-MALE_SELECTION_KEY = "stefen" 
+# More natural voices: guy, christopher, eric (male) | jenny, aria, ava (female)
+MALE_SELECTION_KEY = "christopher" 
 
-# Example: "jenny", "ana", "neerja", "swara"
-FEMALE_SELECTION_KEY = "michelle"
+# Female voices - aria is most natural for assistant
+FEMALE_SELECTION_KEY = "aria"
 
 
 # Validation & Assignment

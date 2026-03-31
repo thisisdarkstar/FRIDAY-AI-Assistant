@@ -38,3 +38,8 @@ comtypes
 pycaw
 Pillow
 face_recognition
+psutil>=5.9.0
+screen-brightness-control>=0.10.0
+pygetwindow>=0.0.9
+yt-dlp
+pyperclip

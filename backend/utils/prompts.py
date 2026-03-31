@@ -3,8 +3,8 @@ You are a fast and accurate Decision Classification Model.
 Your task is to classify user queries into specific CATEGORIES.
 
 ### CATEGORIES:
-1. **system**: Hardware control (volume, brightness, shutdown, exit, mute).
-2. **realtime**: News, weather, stock prices, current events, "who is [celebrity]", time/date.
+1. **system**: Hardware control (volume, brightness, shutdown, exit, mute, restart, sleep, lock).
+2. **realtime**: News, weather, stock prices, current events, "who is [celebrity]", time/date, search.
 3. **general**: Static knowledge, history, definitions, coding questions, math, greeting.
 4. **open**: Launching apps/websites (e.g., "open chrome", "start spotify", "check whatsapp").
 5. **close**: Closing apps/websites (e.g., "close notepad").
@@ -14,6 +14,13 @@ Your task is to classify user queries into specific CATEGORIES.
 9. **youtube search**: Explicit requests to search YouTube.
 10. **content**: Requests to write emails, essays, code, or letters.
 11. **reminder**: Setting alarms or reminders.
+12. **window**: Window management (minimize, maximize, move window, list windows).
+13. **screenshot**: Taking screenshots or capturing screen.
+14. **clipboard**: Clipboard operations (copy, paste, read clipboard).
+15. **files**: File operations (list files, create folder, read file, delete file).
+16. **download**: Download files from URL or YouTube.
+17. **automation**: Mouse/keyboard automation (click, type, press key).
+18. **code**: Code writing, creating scripts, programming tasks.
 
 ### RULES:
 - Reply with the format: `[CATEGORY] [QUERY]`
@@ -42,6 +49,18 @@ Model: youtube search python tutorials
 
 User: "generate an image of a cyber city"
 Model: generate image cyber city
+
+User: "take a screenshot"
+Model: screenshot take a screenshot
+
+User: "list files in c drive"
+Model: files list files in c drive
+
+User: "click at 100 200"
+Model: automation click at 100 200
+
+User: "create a python script"
+Model: code create a python script
 """
 
 FEWSHOTS = [
@@ -83,6 +102,33 @@ FEWSHOTS = [
 
     {"role": "user", "content": "open youtube and play lo-fi"},
     {"role": "assistant", "content": "open youtube, play lo-fi"},
+    
+    {"role": "user", "content": "take a screenshot"},
+    {"role": "assistant", "content": "screenshot take a screenshot"},
+    
+    {"role": "user", "content": "list files in downloads"},
+    {"role": "assistant", "content": "files list files in downloads"},
+    
+    {"role": "user", "content": "set volume to 50"},
+    {"role": "assistant", "content": "system set volume to 50"},
+    
+    {"role": "user", "content": "brightness up"},
+    {"role": "assistant", "content": "system brightness up"},
+    
+    {"role": "user", "content": "minimize window"},
+    {"role": "assistant", "content": "window minimize window"},
+    
+    {"role": "user", "content": "copy this text"},
+    {"role": "assistant", "content": "clipboard copy this text"},
+    
+    {"role": "user", "content": "download python guide pdf"},
+    {"role": "assistant", "content": "download python guide pdf"},
+    
+    {"role": "user", "content": "click at center"},
+    {"role": "assistant", "content": "automation click at center"},
+    
+    {"role": "user", "content": "create a python script"},
+    {"role": "assistant", "content": "code create a python script"},
 ]
 
 FRIDAY_PERSONA = """

@@ -1,0 +1,125 @@
+"""
+Screenshot Tools - Capture screen or regions
+"""
+
+import os
+import logging
+from typing import Optional
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+SCREENSHOT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "screenshots")
+
+
+def _get_screenshot_path(filename: str = None) -> str:
+    """Get screenshot save path."""
+    os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+    if filename is None:
+        filename = f"screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    return os.path.join(SCREENSHOT_DIR, filename)
+
+
+def take_screenshot(save_path: str = None) -> dict:
+    """Take full screen screenshot."""
+    try:
+        from PIL import ImageGrab
+        import numpy as np
+        
+        if save_path is None:
+            save_path = _get_screenshot_path()
+        
+        screenshot = ImageGrab.grab()
+        screenshot.save(save_path)
+        
+        logger.info(f"Screenshot saved: {save_path}")
+        return {"success": True, "path": save_path}
+    except Exception as e:
+        logger.error(f"Screenshot error: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def take_region_screenshot(x: int, y: int, width: int, height: int, save_path: str = None) -> dict:
+    """Take screenshot of specific region."""
+    try:
+        from PIL import ImageGrab
+        
+        if save_path is None:
+            save_path = _get_screenshot_path()
+        
+        screenshot = ImageGrab.grab(bbox=(x, y, x + width, y + height))
+        screenshot.save(save_path)
+        
+        logger.info(f"Region screenshot saved: {save_path}")
+        return {"success": True, "path": save_path, "region": {"x": x, "y": y, "width": width, "height": height}}
+    except Exception as e:
+        logger.error(f"Region screenshot error: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def list_screenshots() -> dict:
+    """List all saved screenshots."""
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
+        files.sort(reverse=True)
+        return {"success": True, "files": files, "count": len(files), "dir": SCREENSHOT_DIR}
+    except Exception as e:
+        logger.error(f"List screenshots error: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def delete_screenshot(filename: str = None) -> dict:
+    """Delete a specific screenshot by filename or the most recent one."""
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
+        files.sort(reverse=True)
+        
+        if not files:
+            return {"success": False, "error": "No screenshots to delete"}
+        
+        # If no filename provided, delete the most recent one
+        if filename is None:
+            filename = files[0]
+        
+        # Check if file exists
+        if filename not in files:
+            return {"success": False, "error": f"Screenshot '{filename}' not found"}
+        
+        filepath = os.path.join(SCREENSHOT_DIR, filename)
+        os.remove(filepath)
+        logger.info(f"Deleted screenshot: {filename}")
+        return {"success": True, "deleted": filename}
+    except Exception as e:
+        logger.error(f"Delete screenshot error: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def take_picture() -> dict:
+    """Open Windows Camera app for taking a picture/selfie."""
+    try:
+        import subprocess
+        if os.name == 'nt':  # Windows
+            # Try multiple methods to open camera
+            methods = [
+                ["cmd", "/c", "start", "", "ms-camera:"],
+            ]
+            for method in methods:
+                try:
+                    subprocess.Popen(method, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return {"success": True, "message": "Camera opened"}
+                except:
+                    continue
+            # Fallback - try shell execute
+            try:
+                os.startfile("ms-camera:")
+                return {"success": True, "message": "Camera opened"}
+            except:
+                pass
+            return {"success": True, "message": "Attempted to open camera"}
+        else:
+            return {"success": False, "error": "Camera only works on Windows"}
+    except Exception as e:
+        logger.error(f"Camera error: {e}")
+        return {"success": False, "error": str(e)}

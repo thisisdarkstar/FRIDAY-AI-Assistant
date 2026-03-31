@@ -1,0 +1,1527 @@
+"""
+Unified Agent for FRIDAY AI
+
+This module provides the main agent that orchestrates all capabilities:
+- Intent classification
+- Tool execution
+- smolagents integration for complex tasks
+- Simple chatbot for general conversation
+"""
+
+import os
+import logging
+import json
+import re
+from typing import Dict, Any, Optional, List, Union
+from enum import Enum
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
+
+
+class IntentCategory(Enum):
+    """Categories for intent classification."""
+    SYSTEM = "system"         # Volume, brightness, shutdown, etc.
+    TIME = "time"             # Current time
+    WEATHER = "weather"       # Weather info
+    REALTIME = "realtime"     # News, search, web
+    GENERAL = "general"       # Static knowledge, chat
+    OPEN = "open"             # Open apps/websites
+    CLOSE = "close"           # Close apps
+    PLAY = "play"             # Play media
+    IMAGE = "generate image"  # Image generation
+    SEARCH = "google search"  # Explicit Google search
+    YOUTUBE = "youtube search"  # YouTube search
+    CONTENT = "content"       # Writing emails, code, essays
+    REMINDER = "reminder"     # Alarms, reminders
+    WINDOW = "window"         # Window management
+    CLIPBOARD = "clipboard"   # Clipboard operations
+    SCREENSHOT = "screenshot" # Screenshot capture
+    FILES = "files"           # File operations
+    DOWNLOAD = "download"      # Download files
+    AUTOMATION = "automation" # Mouse/keyboard automation
+    CODE = "code"            # Code writing/execution
+    MULTI = "multi"           # Multiple commands
+    COMPLEX = "complex"       # Multi-step tasks requiring agent
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class Intent:
+    """Represents classified user intent."""
+    category: IntentCategory
+    action: str
+    raw_query: str
+
+
+class DecisionClassifier:
+    """Classifies user queries into intent categories using Model.py as brain."""
+    
+    SYSTEM_KEYWORDS = [
+        "volume", "brightness", "mute", "shutdown", "restart", "sleep",
+        "lock", "screen off", "turn up", "turn down", "increase", "decrease"
+    ]
+    TIME_KEYWORDS = ["time", "what time", "current time", "clock"]
+    WEATHER_KEYWORDS = ["weather", "temperature", "forecast", "sunny", "rainy", "climate"]
+    REALTIME_KEYWORDS = [
+        "news", "stock", "date", "today", "current",
+        "who is", "what is happening", "latest", "search"
+    ]
+    OPEN_KEYWORDS = ["open", "start", "launch", "check"]
+    CLOSE_KEYWORDS = ["close", "quit", "exit", "stop"]
+    PLAY_KEYWORDS = ["play", "resume", "pause", "skip"]
+    IMAGE_KEYWORDS = ["generate", "create image", "draw", "make image"]
+    SEARCH_KEYWORDS = ["search", "look up", "find"]
+    YOUTUBE_KEYWORDS = ["youtube", "watch", "video"]
+    CONTENT_KEYWORDS = ["write", "email", "essay", "letter", "compose"]
+    REMINDER_KEYWORDS = ["remind", "alarm", "schedule", "notify"]
+    WINDOW_KEYWORDS = ["minimize", "maximize", "window", "move window", "resize"]
+    SCREENSHOT_KEYWORDS = ["screenshot", "capture screen", "take photo", "screen shot", "take a screenshot"]
+    CLIPBOARD_KEYWORDS = ["copy", "paste", "clipboard", "copy text"]
+    FILES_KEYWORDS = ["read file", "write file", "delete file", "create folder", "list files", "list the files", "show files", "files in"]
+    DOWNLOAD_KEYWORDS = ["download", "save file", "save as", "save this"]
+    AUTOMATION_KEYWORDS = ["click", "type", "press key", "mouse"]
+    CODE_KEYWORDS = ["write code", "create script", "python", "javascript", "code", "program", "run code", "execute"]
+    
+    def __init__(self, llm_client=None):
+        self.llm_client = llm_client
+        self._model_classifier = None
+    
+    def _get_model_classifier(self):
+        """Lazy load Model.py classifier."""
+        if self._model_classifier is None:
+            try:
+                from backend.Model import classify_query as model_classify
+                self._model_classifier = model_classify
+            except Exception as e:
+                logger.warning(f"Could not load Model.py classifier: {e}")
+                self._model_classifier = None
+        return self._model_classifier
+    
+    def classify(self, query: str) -> Intent:
+        """
+        Classify the user query into an intent.
+        Uses Model.py (LLM) as primary brain, falls back to rules.
+        
+        Args:
+            query: User input string
+            
+        Returns:
+            Intent object with category and action
+        """
+        # Try Model.py first (the brain) - use LLM for ALL queries
+        model_classify = self._get_model_classifier()
+        if model_classify:
+            try:
+                result = model_classify(query)
+                if result and len(result) > 0:
+                    # Parse "category action" format from Model.py
+                    first_result = result[0].strip()
+                    parts = first_result.split(" ", 1)
+                    category_str = parts[0].lower()
+                    action = parts[1] if len(parts) > 1 else query
+                    
+                    # Map to enum - expanded to include all categories
+                    category_map = {
+                        "system": IntentCategory.SYSTEM,
+                        "realtime": IntentCategory.REALTIME,
+                        "general": IntentCategory.GENERAL,
+                        "open": IntentCategory.OPEN,
+                        "close": IntentCategory.CLOSE,
+                        "play": IntentCategory.PLAY,
+                        "youtube": IntentCategory.YOUTUBE,
+                        "google": IntentCategory.REALTIME,
+                        "search": IntentCategory.REALTIME,
+                        "generate": IntentCategory.IMAGE,
+                        "content": IntentCategory.CONTENT,
+                        "reminder": IntentCategory.REMINDER,
+                        "window": IntentCategory.WINDOW,
+                        "screenshot": IntentCategory.SCREENSHOT,
+                        "clipboard": IntentCategory.CLIPBOARD,
+                        "files": IntentCategory.FILES,
+                        "download": IntentCategory.DOWNLOAD,
+                        "automation": IntentCategory.AUTOMATION,
+                        "code": IntentCategory.CODE,
+                        "click": IntentCategory.AUTOMATION,
+                        "double click": IntentCategory.AUTOMATION,
+                        "python": IntentCategory.CODE,
+                    }
+                    
+                    # Even if LLM returns "general", check keywords for specific commands
+                    category = category_map.get(category_str, IntentCategory.GENERAL)
+                    
+                    # If multiple intents (comma-separated results from LLM)
+                    if len(result) > 1:
+                        # Store multiple results for processing
+                        return Intent(
+                            category=IntentCategory.MULTI,
+                            action=user_input,  # Store original query
+                            raw_query=user_input
+                        )
+                    
+                    if category == IntentCategory.GENERAL:
+                        # Try rule-based classification as fallback for general
+                        rule_category, rule_action = self._rule_based_classify(query.lower().strip())
+                        if rule_category != IntentCategory.GENERAL:
+                            return Intent(
+                                category=rule_category,
+                                action=rule_action,
+                                raw_query=query
+                            )
+                    
+                    return Intent(
+                        category=category,
+                        action=action,
+                        raw_query=query
+                    )
+            except Exception as e:
+                logger.warning(f"Model.py classification failed: {e}")
+        
+        # Fall back to rule-based
+        query_lower = query.lower().strip()
+        
+        # Check for multi-intent (comma separated)
+        if "," in query:
+            query_lower = query_lower.split(",")[0].strip()
+        
+        category, action = self._rule_based_classify(query_lower)
+        
+        return Intent(
+            category=category,
+            action=action if action else query,
+            raw_query=query
+        )
+    
+    def _rule_based_classify(self, query: str) -> tuple[IntentCategory, str]:
+        """Rule-based intent classification."""
+        
+        # System commands
+        for kw in self.SYSTEM_KEYWORDS:
+            if kw in query:
+                return IntentCategory.SYSTEM, query
+        
+        # Time queries
+        for kw in self.TIME_KEYWORDS:
+            if kw in query:
+                return IntentCategory.TIME, query
+        
+        # Weather queries
+        for kw in self.WEATHER_KEYWORDS:
+            if kw in query:
+                return IntentCategory.WEATHER, query
+        
+        # Open apps/websites
+        for kw in self.OPEN_KEYWORDS:
+            if query.startswith(kw) or f" {kw}" in query:
+                return IntentCategory.OPEN, query.replace(kw, "").strip()
+        
+        # Close apps
+        for kw in self.CLOSE_KEYWORDS:
+            if query.startswith(kw) or f" {kw}" in query:
+                return IntentCategory.CLOSE, query.replace(kw, "").strip()
+        
+        # Play media
+        for kw in self.PLAY_KEYWORDS:
+            if query.startswith(kw) or f" {kw}" in query:
+                return IntentCategory.PLAY, query.replace(kw, "").strip()
+        
+        # Image generation
+        for kw in self.IMAGE_KEYWORDS:
+            if kw in query:
+                return IntentCategory.IMAGE, query.replace(kw, "").strip()
+        
+        # YouTube
+        for kw in self.YOUTUBE_KEYWORDS:
+            if kw in query:
+                return IntentCategory.YOUTUBE, query.replace(kw, "").strip()
+        
+        # Search
+        for kw in self.SEARCH_KEYWORDS:
+            if query.startswith(kw):
+                return IntentCategory.REALTIME, query.replace(kw, "").strip()
+        
+        # Content/Writing
+        for kw in self.CONTENT_KEYWORDS:
+            if kw in query:
+                return IntentCategory.CONTENT, query
+        
+        # Reminders
+        for kw in self.REMINDER_KEYWORDS:
+            if kw in query:
+                return IntentCategory.REMINDER, query
+        
+        # Window management
+        for kw in self.WINDOW_KEYWORDS:
+            if kw in query:
+                return IntentCategory.WINDOW, query
+        
+        # Screenshot
+        for kw in self.SCREENSHOT_KEYWORDS:
+            if kw in query:
+                return IntentCategory.SCREENSHOT, query
+        
+        # Clipboard
+        for kw in self.CLIPBOARD_KEYWORDS:
+            if kw in query:
+                return IntentCategory.CLIPBOARD, query
+        
+        # Files
+        for kw in self.FILES_KEYWORDS:
+            if kw in query:
+                return IntentCategory.FILES, query
+        
+        # Download
+        for kw in self.DOWNLOAD_KEYWORDS:
+            if kw in query:
+                return IntentCategory.DOWNLOAD, query
+        
+        # Automation
+        for kw in self.AUTOMATION_KEYWORDS:
+            if kw in query:
+                return IntentCategory.AUTOMATION, query
+        
+        # Code
+        for kw in self.CODE_KEYWORDS:
+            if kw in query:
+                return IntentCategory.CODE, query
+        
+        # Realtime
+        for kw in self.REALTIME_KEYWORDS:
+            if kw in query:
+                return IntentCategory.REALTIME, query
+        
+        # Default to general
+        return IntentCategory.GENERAL, query
+
+
+class FridayAgent:
+    """
+    Main unified agent for FRIDAY AI.
+    
+    Orchestrates all capabilities:
+    - Intent classification
+    - Direct tool execution
+    - smolagents for complex tasks
+    - Simple chatbot for general conversation
+    """
+    
+    def __init__(self, config: Optional[Dict] = None):
+        # Merge provided config with LLM config
+        from backend.config import get_llm_config
+        
+        self.llm_config = get_llm_config()
+        
+        # Use provided config as override, but prefer LLM config values
+        self.config = {
+            "model_name": self.llm_config.model,
+            "endpoint": self.llm_config.endpoint,
+            "api_key": self.llm_config.api_key,
+            "temperature": self.llm_config.temperature,
+            "max_tokens": self.llm_config.max_tokens,
+            "timeout": self.llm_config.timeout,
+        }
+        
+        # Store last screenshot path for "open screenshot" command
+        self.last_screenshot_path = None
+        
+        if config:
+            self.config.update(config)
+        
+        self._init_components()
+    
+    def _init_components(self):
+        """Initialize all components lazily."""
+        # Don't initialize LLM client here - lazy load
+        self._llm_client = None
+        self._chatbot = None
+        self._agent = None
+        self._tools = {}
+        
+        # Initialize classifier without LLM client first
+        self.classifier = DecisionClassifier(None)
+    
+    @property
+    def llm_client(self):
+        """Lazy load LLM client."""
+        if self._llm_client is None:
+            try:
+                from openai import OpenAI
+                client_config = self.llm_config.get_openai_client_config()
+                self._llm_client = OpenAI(**client_config)
+                # Update classifier with client
+                self.classifier.llm_client = self._llm_client
+            except Exception as e:
+                logger.warning(f"Could not initialize LLM client: {e}")
+        return self._llm_client
+    
+    @property
+    def chatbot(self):
+        """Lazy load chatbot."""
+        if self._chatbot is None:
+            from backend.Chatbot import FridayBot
+            self._chatbot = FridayBot(self.config)
+        return self._chatbot
+    
+    @property
+    def smolagent(self):
+        """Lazy load smolagent for complex tasks."""
+        if self._agent is None:
+            from smolagents import CodeAgent, LiteLLMModel
+            from smolagents import DuckDuckGoSearchTool, WikipediaSearchTool, PythonInterpreterTool
+            
+            # Use LLM config for smolagent
+            model_config = self.llm_config.get_smolagents_model_config()
+            model_config["num_ctx"] = 8192
+            
+            model = LiteLLMModel(**model_config)
+            
+            self._agent = CodeAgent(
+                tools=[
+                    PythonInterpreterTool(),
+                    DuckDuckGoSearchTool(),
+                    WikipediaSearchTool(),
+                ],
+                model=model
+            )
+        return self._agent
+    
+    def process(self, user_input: str, return_intent: bool = False):
+        """
+        Process user input and return response.
+        All queries go through the LLM brain for intent clarification.
+        
+        Args:
+            user_input: Raw user input string
+            return_intent: If True, returns (response, intent_category) tuple
+            
+        Returns:
+            Response string, or tuple (response, intent_category) if return_intent=True
+        """
+        # Route through LLM brain for ALL queries to clarify intent
+        try:
+            response = self._handle_with_llm(user_input)
+            if return_intent:
+                return response, "llm_brain"
+            return response
+            
+        except Exception as e:
+            logger.error(f"Error processing intent: {e}")
+            err_msg = f"I encountered an error: {str(e)}"
+            if return_intent:
+                return err_msg, "error"
+            return err_msg
+            # Handle multi-commands in the query
+            user_input_lower = user_input.lower()
+            
+            # Check for multi-commands - parse manually for better control
+            if " and " in user_input_lower or "," in user_input:
+                # Skip conversational queries
+                conversational_phrases = [
+                    "can you", "could you", "would you", "what", "how", "why", "tell me", 
+                    "by the way", "thanks", "thank you", "sorry", "yes", "no", "okay",
+                    "when did", "when do", "when is", "where", "who", "i need", "i want",
+                    "i'm", "i am", "dont", "don't", "do i", "do you", "but i"
+                ]
+                if any(q in user_input_lower for q in conversational_phrases):
+                    pass
+                else:
+                    # Only parse as multi-command if it starts with open/close and has clear structure
+                    has_action_verb = user_input_lower.startswith("open ") or user_input_lower.startswith("close ")
+                    if not has_action_verb:
+                        pass  # Let LLM handle it
+                    else:
+                        normalized = user_input_lower.replace(" and ", ",").replace(" then ", ",")
+                    parts = normalized.split(",")
+                    
+                    responses = []
+                    for part in parts:
+                        part = part.strip()
+                        if not part:
+                            continue
+                        
+                        # Handle "close X and open Y" pattern
+                        if "close" in part and "open" in part:
+                            # Split into close and open parts
+                            close_open = part.replace("close", " CLOSE ").replace("open", " OPEN ")
+                            subparts = close_open.split(" CLOSE ")
+                            for sp in subparts:
+                                sp = sp.strip()
+                                if not sp:
+                                    continue
+                                if sp.startswith("OPEN "):
+                                    app = sp.replace("OPEN", "").strip()
+                                    if app:
+                                        responses.append(self._handle_open(app))
+                                else:
+                                    # It's a close or standalone
+                                    if "OPEN" in sp:
+                                        sp = sp.split("OPEN")[0].strip()
+                                    if sp:
+                                        responses.append(self._handle_close(sp))
+                        elif part.startswith("open ") or "open " in part:
+                            app = part.replace("open", "").strip()
+                            if app:
+                                responses.append(self._handle_open(app))
+                        elif part.startswith("close ") or "close " in part:
+                            app = part.replace("close", "").strip()
+                            if app:
+                                responses.append(self._handle_close(app))
+                        elif part.startswith("clsoe "):
+                            app = part.replace("clsoe", "").strip()
+                            if app:
+                                responses.append(self._handle_close(app))
+                        else:
+                            # Try as open command
+                            if part:
+                                responses.append(self._handle_open(part))
+                    
+                    if responses:
+                        return " | ".join(responses)
+            
+            response = ""
+            
+            # Handle MULTI category (multiple commands from LLM)
+            if intent.category == IntentCategory.MULTI:
+                # Get results from model classifier which has multiple intents
+                model_result = self.classifier._get_model_classifier()
+                if model_result:
+                    try:
+                        results = model_result(user_input)
+                        if results and len(results) > 1:
+                            responses = []
+                            category_map = {
+                                "open": IntentCategory.OPEN,
+                                "close": IntentCategory.CLOSE,
+                                "system": IntentCategory.SYSTEM,
+                            }
+                            for r in results:
+                                r_parts = r.strip().split(" ", 1)
+                                r_cat = r_parts[0].lower()
+                                r_action = r_parts[1] if len(r_parts) > 1 else r
+                                r_category = category_map.get(r_cat, IntentCategory.OPEN)
+                                single_response = self._execute_single_intent(r_category, r_action)
+                                if single_response:
+                                    responses.append(single_response)
+                            if responses:
+                                return " | ".join(responses)
+                    except:
+                        pass
+                # Fallback - try manual parsing
+                return self._handle_with_llm(user_input)
+            
+            if intent.category == IntentCategory.SYSTEM:
+                response = self._handle_system(intent.action)
+            
+            elif intent.category == IntentCategory.TIME:
+                response = self._handle_time(intent.action)
+            
+            elif intent.category == IntentCategory.WEATHER:
+                response = self._handle_weather(intent.action)
+            
+            elif intent.category == IntentCategory.OPEN:
+                response = self._handle_open(intent.action)
+            
+            elif intent.category == IntentCategory.CLOSE:
+                response = self._handle_close(intent.action)
+            
+            elif intent.category == IntentCategory.REALTIME:
+                response = self._handle_realtime(intent.action)
+            
+            elif intent.category == IntentCategory.YOUTUBE:
+                response = self._handle_youtube(intent.action)
+            
+            elif intent.category == IntentCategory.IMAGE:
+                response = self._handle_image(intent.action)
+            
+            elif intent.category == IntentCategory.PLAY:
+                response = self._handle_play(intent.action)
+            
+            elif intent.category == IntentCategory.COMPLEX:
+                response = self._handle_complex(user_input)
+            
+            elif intent.category == IntentCategory.CONTENT:
+                response = self._handle_content(user_input)
+            
+            elif intent.category == IntentCategory.WINDOW:
+                response = self._handle_window(intent.action)
+            
+            elif intent.category == IntentCategory.SCREENSHOT:
+                response = self._handle_screenshot(intent.action)
+            
+            elif intent.category == IntentCategory.CLIPBOARD:
+                response = self._handle_clipboard(intent.action)
+            
+            elif intent.category == IntentCategory.FILES:
+                response = self._handle_files(intent.action)
+            
+            elif intent.category == IntentCategory.DOWNLOAD:
+                response = self._handle_download(intent.action)
+            
+            elif intent.category == IntentCategory.AUTOMATION:
+                response = self._handle_automation(intent.action)
+            
+            elif intent.category == IntentCategory.CODE:
+                response = self._handle_code(user_input)
+            
+            else:
+                # Use LLM brain to handle the query
+                response = self._handle_with_llm(user_input)
+            
+            if return_intent:
+                return response, intent.category.value
+            return response
+            
+        except Exception as e:
+            logger.error(f"Error processing intent: {e}")
+            err_msg = f"I encountered an error: {str(e)}"
+            if return_intent:
+                return err_msg, "error"
+            return err_msg
+    
+    def _execute_single_intent(self, category: IntentCategory, action: str) -> Optional[str]:
+        """Execute a single intent and return response."""
+        try:
+            if category == IntentCategory.OPEN:
+                return self._handle_open(action)
+            elif category == IntentCategory.CLOSE:
+                return self._handle_close(action)
+            elif category == IntentCategory.SYSTEM:
+                return self._handle_system(action)
+            elif category == IntentCategory.SCREENSHOT:
+                return self._handle_screenshot(action)
+            elif category == IntentCategory.REALTIME:
+                return self._handle_realtime(action)
+            elif category == IntentCategory.YOUTUBE:
+                return self._handle_youtube(action)
+            elif category == IntentCategory.FILES:
+                return self._handle_files(action)
+            elif category == IntentCategory.DOWNLOAD:
+                return self._handle_download(action)
+            elif category == IntentCategory.AUTOMATION:
+                return self._handle_automation(action)
+            elif category == IntentCategory.CODE:
+                return self._handle_code(action)
+            elif category == IntentCategory.WINDOW:
+                return self._handle_window(action)
+            elif category == IntentCategory.CLIPBOARD:
+                return self._handle_clipboard(action)
+            # GENERAL falls through to chatbot
+            return None
+        except Exception as e:
+            logger.error(f"Error executing intent: {e}")
+            return None
+    
+    def _handle_time(self, query: str) -> str:
+        """Handle time queries - completely free!"""
+        from datetime import datetime
+        
+        now = datetime.now()
+        time_str = now.strftime("%I:%M %p")
+        date_str = now.strftime("%A, %B %d, %Y")
+        
+        if "date" in query.lower():
+            return f"Today is {date_str}."
+        return f"The current time is {time_str}."
+    
+    def _handle_weather(self, query: str) -> str:
+        """Handle weather queries - free using wttr.in"""
+        import requests
+        
+        # Extract city from query
+        query_lower = query.lower()
+        city = ""
+        
+        # Common patterns: "weather in London", "weather London", "temperature in Mumbai"
+        for word in ["in", "at", "for"]:
+            if word in query_lower:
+                parts = query_lower.split(word)
+                if len(parts) > 1:
+                    city = parts[1].strip()
+                    break
+        
+        # Clean city name
+        city = city.replace("weather", "").replace("temperature", "").replace("how is", "").replace("what is", "").strip()
+        
+        # Default to empty for current location
+        location = city if city else ""
+        
+        try:
+            url = f"https://wttr.in/{location}?format=j1"
+            resp = requests.get(url, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                current = data.get("current_condition", [{}])[0]
+                
+                temp_c = current.get("temp_C", "N/A")
+                temp_f = current.get("temp_F", "N/A")
+                weather = current.get("weatherDesc", [{}])[0].get("value", "Unknown")
+                humidity = current.get("humidity", "N/A")
+                location_name = data.get("nearest_area", [{}])[0].get("areaName", [{}])[0].get("value", location or "Your location")
+                
+                return f"Weather in {location_name}: {weather}. Temperature: {temp_c}°C ({temp_f}°F). Humidity: {humidity}%."
+            else:
+                return "Could not fetch weather data."
+        except Exception as e:
+            logger.error(f"Weather error: {e}")
+            return "Weather service is currently unavailable."
+    
+    def _handle_system(self, action: str) -> str:
+        """Handle system control commands."""
+        from backend.tools.system import (
+            adjust_volume, adjust_brightness, mute_audio,
+            shutdown_pc, restart_pc, lock_pc, sleep_pc, system_info
+        )
+        
+        action_lower = action.lower()
+        
+        if any(w in action_lower for w in ["volume", "mute", "sound"]):
+            if "unmute" in action_lower:
+                result = mute_audio(False)
+                return "Audio unmuted." if result.get("success") else "Failed to unmute."
+            
+            if "mute" in action_lower:
+                result = mute_audio(True)
+                return "Audio muted." if result.get("success") else "Failed to mute."
+            
+            # Parse volume level
+            match = re.search(r'(\d+)', action)
+            if match:
+                level = int(match.group(1))
+                result = adjust_volume(level)
+                return f"Volume set to {level}%." if result.get("success") else "Failed to adjust volume."
+            
+            # Check for increase/decrease (relative adjustment)
+            if "increase" in action_lower or "up" in action_lower or "louder" in action_lower or "raise" in action_lower:
+                from backend.tools.system import get_volume_level
+                current = get_volume_level()
+                new_level = min(100, current + 10)
+                result = adjust_volume(new_level)
+                return f"Volume increased to {new_level}%." if result.get("success") else "Failed to increase volume."
+            
+            if "decrease" in action_lower or "down" in action_lower or "quieter" in action_lower or "lower" in action_lower:
+                from backend.tools.system import get_volume_level
+                current = get_volume_level()
+                new_level = max(0, current - 10)
+                result = adjust_volume(new_level)
+                return f"Volume decreased to {new_level}%." if result.get("success") else "Failed to decrease volume."
+        
+        if "brightness" in action_lower or "brighten" in action_lower or "dim" in action_lower:
+            match = re.search(r'(\d+)', action)
+            if match:
+                level = int(match.group(1))
+                result = adjust_brightness(level)
+                return f"Brightness set to {level}%." if result.get("success") else "Failed to adjust brightness."
+            
+            if "increase" in action_lower or "up" in action_lower or "brighten" in action_lower or "brighter" in action_lower:
+                from backend.tools.system import get_brightness_level
+                current = get_brightness_level()
+                new_level = min(100, current + 10)
+                result = adjust_brightness(new_level)
+                return f"Brightness increased to {new_level}%." if result.get("success") else "Failed to increase brightness."
+            
+            if "decrease" in action_lower or "down" in action_lower or "dim" in action_lower or "darker" in action_lower:
+                from backend.tools.system import get_brightness_level
+                current = get_brightness_level()
+                new_level = max(0, current - 10)
+                result = adjust_brightness(new_level)
+                return f"Brightness decreased to {new_level}%." if result.get("success") else "Failed to decrease brightness."
+        
+        if "shutdown" in action_lower or "shut down" in action_lower:
+            result = shutdown_pc()
+            return "Shutting down." if result.get("success") else "Failed to shutdown."
+        
+        if "restart" in action_lower or "reboot" in action_lower:
+            result = restart_pc()
+            return "Restarting." if result.get("success") else "Failed to restart."
+        
+        if "lock" in action_lower:
+            result = lock_pc()
+            return "Screen locked." if result.get("success") else "Failed to lock screen."
+        
+        if "sleep" in action_lower:
+            # Check if user wants FRIDAY to sleep (go back to trigger mode) vs PC sleep
+            sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday"]
+            if any(phrase in action_lower for phrase in sleep_phrases):
+                return "FRIDAY_SLEEP"
+            result = sleep_pc()
+            return "Going to sleep." if result.get("success") else "Failed to sleep."
+        
+        if "info" in action_lower or "system" in action_lower:
+            info = system_info()
+            if info.get("success"):
+                return (f"System: {info['platform']} | "
+                       f"CPU: {info['cpu_percent']}% | "
+                       f"RAM: {info['memory_percent']}% | "
+                       f"Battery: {info.get('battery', 'N/A')}%")
+        
+        return "System command not recognized."
+    
+    def _handle_open(self, target: str) -> str:
+        """Handle open app/URL commands."""
+        from backend.tools.apps import open_app, open_url
+        
+        target = target.strip()
+        
+        # Clean up common filler phrases from voice transcription
+        filler_patterns = [
+            r"^i can\s+", r"^i said\s+", r"^please\s+", r"^can you\s+",
+            r"^open\s+", r"^start\s+", r"^launch\s+", r"^check\s+",
+            r"^right now\s+", r"^now\s+", r"^can i\s+"
+        ]
+        cleaned = target.lower()
+        for pattern in filler_patterns:
+            cleaned = re.sub(pattern, "", cleaned)
+        target_clean = cleaned.strip()
+        
+        # Check if it's a URL
+        if target.startswith(("http://", "https://", "www.")):
+            result = open_url(target)
+            return f"Opening {target}" if result.get("success") else f"Failed: {result.get('error', '')}"
+        
+        # Try cleaned target first, then original
+        for try_target in [target_clean, target]:
+            result = open_app(try_target)
+            if result.get("success"):
+                return f"Opening {try_target}."
+        
+        return f"Could not find {target}."
+    
+    def _handle_close(self, target: str) -> str:
+        """Handle close app commands."""
+        from backend.tools.apps import close_app
+        
+        result = close_app(target.strip())
+        return f"Closing {target}." if result.get("success") else f"Could not close: {target}"
+    
+    def _handle_realtime(self, query: str) -> str:
+        """Handle realtime/search queries."""
+        from backend.tools.search import web_search, wikipedia_search, news_search
+        
+        query_lower = query.strip().lower()
+        
+        # Catch time queries (misclassified as realtime)
+        if any(kw in query_lower for kw in ["time", "clock", "what time"]):
+            return self._handle_time(query)
+        
+        # Catch weather queries (misclassified as realtime)
+        if any(kw in query_lower for kw in ["weather", "temperature", "forecast", "sunny", "rainy"]):
+            return self._handle_weather(query)
+        
+        # Check for Wikipedia
+        if "who is" in query_lower or "what is" in query_lower or "explain" in query_lower:
+            topic = query_lower.replace("who is", "").replace("what is", "").replace("explain", "").strip()
+            result = wikipedia_search(topic)
+            if result.get("success"):
+                return result["summary"]
+        
+        # Check for news
+        if "news" in query_lower:
+            result = news_search(query_lower.replace("news", "").strip())
+            if result.get("success"):
+                if result["results"]:
+                    return f"Top news: {result['results'][0]['title']}"
+        
+        # Regular web search
+        result = web_search(query)
+        if result.get("success") and result["results"]:
+            top = result["results"][0]
+            return f"{top['title']}: {top['body'][:200]}..."
+        
+        return "Search failed."
+    
+    def _handle_youtube(self, query: str) -> str:
+        """Handle YouTube search."""
+        from backend.tools.search import youtube_search
+        from backend.tools.apps import open_url
+        
+        query = query.strip()
+        
+        # First search
+        result = youtube_search(query)
+        
+        if result.get("success") and result["results"]:
+            # Open first result
+            video_url = result["results"][0]["href"]
+            open_url(video_url)
+            return f"Playing: {result['results'][0]['title']}"
+        
+        return "No videos found."
+    
+    def _handle_image(self, prompt: str) -> str:
+        """Handle image generation."""
+        # Placeholder for image generation integration
+        return f"Image generation for '{prompt}' - Feature coming soon."
+    
+    def _handle_play(self, query: str) -> str:
+        """Handle media playback."""
+        # Could integrate with Spotify, YouTube, etc.
+        # For now, route to YouTube
+        return self._handle_youtube(query)
+    
+    def _handle_complex(self, query: str) -> str:
+        """Handle complex multi-step tasks using smolagent."""
+        try:
+            result = self.smolagent.run(query)
+            return str(result)
+        except Exception as e:
+            logger.error(f"Agent error: {e}")
+            return f"Agent error: {str(e)}. Falling back to chatbot."
+    
+    def _handle_content(self, query: str) -> str:
+        """Handle content creation (writing)."""
+        return self._handle_chat(query)
+    
+    def _handle_window(self, action: str) -> str:
+        """Handle window management commands."""
+        from backend.tools.window import (
+            minimize_window, maximize_window, close_window,
+            move_window, resize_window, list_windows, get_active_window
+        )
+        
+        action_lower = action.lower()
+        
+        if "minimize" in action_lower or "minimise" in action_lower:
+            result = minimize_window()
+            return "Window minimized." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "maximize" in action_lower or "maximise" in action_lower or "expand" in action_lower:
+            result = maximize_window()
+            return "Window maximized." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "close" in action_lower:
+            result = close_window()
+            return "Window closed." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "list" in action_lower or "show windows" in action_lower:
+            windows = list_windows()
+            if windows and "error" not in windows[0]:
+                titles = [w.get("title", "Unknown")[:30] for w in windows[:5]]
+                return f"Open windows: {', '.join(titles)}"
+            return "No windows found."
+        
+        if "active" in action_lower or "current" in action_lower:
+            win = get_active_window()
+            if win.get("success"):
+                return f"Active window: {win.get('title', 'Unknown')}"
+            return "No active window."
+        
+        return "Window command not recognized. Try: minimize, maximize, close, or list windows."
+    
+    def _handle_screenshot(self, action: str) -> str:
+        """Handle screenshot commands."""
+        from backend.tools.screenshot import take_screenshot, take_region_screenshot
+        
+        action_lower = action.lower()
+        
+        # Handle "take a screenshot" or any screenshot request
+        result = take_screenshot()
+        
+        if result.get("success"):
+            return f"Screenshot saved to {result.get('path')}"
+        return f"Screenshot failed: {result.get('error')}"
+    
+    def _handle_image(self, prompt: str) -> str:
+        """Handle image generation - now also handles screenshots."""
+        from backend.tools.screenshot import take_screenshot
+        
+        prompt_lower = prompt.lower()
+        
+        # Check if it's actually a screenshot request
+        if any(kw in prompt_lower for kw in ["screenshot", "capture screen", "screen shot", "take photo"]):
+            result = take_screenshot()
+            if result.get("success"):
+                return f"Screenshot saved to {result.get('path')}"
+            return f"Screenshot failed: {result.get('error')}"
+        
+        return "Image generation feature coming soon."
+    
+    def _handle_clipboard(self, action: str) -> str:
+        """Handle clipboard commands."""
+        from backend.tools.clipboard import read_clipboard, write_clipboard, get_clipboard_history
+        
+        action_lower = action.lower()
+        
+        if "read" in action_lower or "show" in action_lower or "what" in action_lower:
+            content = read_clipboard()
+            if content:
+                return f"Clipboard: {content[:200]}"
+            return "Clipboard is empty."
+        
+        if "history" in action_lower:
+            history = get_clipboard_history()
+            if history:
+                return f"Clipboard history: {'; '.join(history[-3:])}"
+            return "No clipboard history."
+        
+        # If there's a target like "copy X", extract it
+        if "copy" in action_lower:
+            # Extract what to copy from action
+            text = action_lower.replace("copy", "").strip()
+            if text:
+                write_clipboard(text)
+                return f"Copied to clipboard: {text}"
+        
+        return "Clipboard command not recognized."
+    
+    def _handle_files(self, action: str) -> str:
+        """Handle file operations."""
+        from backend.tools.files import (
+            read_file, write_file, delete_file,
+            list_directory, create_directory, file_exists
+        )
+        
+        action_lower = action.lower()
+        
+        # List files/directory - check for drive letters or paths
+        if "list" in action_lower or "show files" in action_lower or "what files" in action_lower or "files in" in action_lower:
+            import os
+            
+            # Extract path from command
+            path = None
+            
+            # Check for drive letters (c drive, d drive, etc.)
+            if "c:" in action_lower or "c drive" in action_lower:
+                path = "C:/"
+            elif "d:" in action_lower or "d drive" in action_lower:
+                path = "D:/"
+            elif "e:" in action_lower or "e drive" in action_lower:
+                path = "E:/"
+            elif "downloads" in action_lower:
+                path = os.path.expanduser("~/Downloads")
+            elif "desktop" in action_lower:
+                path = os.path.expanduser("~/Desktop")
+            elif "documents" in action_lower:
+                path = os.path.expanduser("~/Documents")
+            
+            # Default to Downloads if no specific path found
+            if path is None:
+                path = os.path.expanduser("~/Downloads")
+            
+            result = list_directory(path)
+            if result.get("success"):
+                items = result.get("items", [])[:10]
+                names = [i["name"] for i in items]
+                return f"Files in {path}: {', '.join(names)}"
+            return f"Could not list directory: {result.get('error')}"
+        
+        # Create folder
+        if "create folder" in action_lower or "make folder" in action_lower:
+            # Extract folder name
+            folder_name = action_lower.replace("create folder", "").replace("make folder", "").strip()
+            if folder_name:
+                import os
+                path = os.path.join(os.path.expanduser("~"), folder_name)
+                result = create_directory(path)
+                if result.get("success"):
+                    return f"Created folder: {folder_name}"
+                return f"Failed: {result.get('error')}"
+        
+        return "File command not recognized. Try: list files, create folder."
+    
+    def _handle_download(self, action: str) -> str:
+        """Handle download commands."""
+        from backend.tools.downloader import download_file, download_youtube, get_download_path
+        
+        action_lower = action.lower()
+        
+        # YouTube download
+        if "youtube" in action_lower or "video" in action_lower or "song" in action_lower:
+            # This would need URL extraction - return a prompt
+            return "For YouTube downloads, please provide the video URL."
+        
+        # Generic URL download
+        if "http://" in action_lower or "https://" in action_lower:
+            # Extract URL
+            urls = re.findall(r'https?://[^\s]+', action_lower)
+            if urls:
+                result = download_file(urls[0])
+                if result.get("success"):
+                    return f"Downloaded: {result.get('filename')} to {result.get('path')}"
+                return f"Download failed: {result.get('error')}"
+        
+        return "For downloads, please provide a URL."
+    
+    def _handle_automation(self, action: str) -> str:
+        """Handle mouse/keyboard automation."""
+        from backend.tools.automation import (
+            mouse_click, mouse_move, type_text, press_key, press_hotkey
+        )
+        
+        action_lower = action.lower()
+        
+        if "click" in action_lower:
+            if "double" in action_lower:
+                result = mouse_click()
+                return "Clicked." if result.get("success") else f"Failed: {result.get('error')}"
+            
+            # Try to parse coordinates
+            nums = re.findall(r'\d+', action)
+            if len(nums) >= 2:
+                x, y = int(nums[0]), int(nums[1])
+                result = mouse_click(x, y)
+            else:
+                result = mouse_click()
+            return "Clicked." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "type" in action_lower or "write" in action_lower:
+            text = action_lower.replace("type", "").replace("write", "").strip()
+            if text:
+                result = type_text(text)
+                return f"Typed: {text}" if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "press" in action_lower:
+            key = action_lower.replace("press", "").strip()
+            if key:
+                result = press_key(key)
+                return f"Pressed: {key}" if result.get("success") else f"Failed: {result.get('error')}"
+        
+        return "Automation command not recognized."
+    
+    def _handle_code(self, query: str) -> str:
+        """Handle code generation and execution."""
+        from backend.tools.code import create_code_file, execute_code
+        
+        query_lower = query.lower()
+        
+        # Check if user wants to run code
+        if "run" in query_lower or "execute" in query_lower or "run code" in query_lower:
+            # Extract code to run - this is complex, so use smolagent
+            return self._handle_complex(query)
+        
+        # Check if user wants to create a file
+        if "create" in query_lower or "write" in query_lower or "make" in query_lower:
+            # Detect language
+            language = "python"
+            if "javascript" in query_lower or " js " in query_lower:
+                language = "javascript"
+            elif "html" in query_lower:
+                language = "html"
+            elif "css" in query_lower:
+                language = "css"
+            elif "batch" in query_lower or ".bat" in query_lower:
+                language = "batch"
+            elif "powershell" in query_lower or " ps1" in query_lower:
+                language = "powershell"
+            
+            # Extract filename
+            filename_match = re.search(r'(?:file|script|program|called|named)\s+["\']?(\w+\.?\w*)["\']?', query_lower)
+            if filename_match:
+                filename = filename_match.group(1)
+            else:
+                filename = f"script_{language}"
+            
+            # Extract description
+            description = query
+            
+            result = create_code_file(filename, template=language, description=description)
+            
+            if result.get("success"):
+                return f"Created {filename} at {result.get('path')}. Would you like me to run it?"
+            return f"Failed to create file: {result.get('error')}"
+        
+        # Default - ask LLM for code
+        return self._handle_chat(query)
+    
+    def _handle_with_llm(self, query: str) -> str:
+        """
+        Use LLM brain to process query with tool context.
+        This allows the LLM to better understand user intent.
+        """
+        from backend.core.llm import chat_completion
+        from backend.utils.prompts import FRIDAY_PERSONA
+        
+        tool_context = """
+You are a smart computer assistant. Your job is to understand user intent and execute the right action.
+
+Available actions:
+- open_app NAME: Open apps (chrome, notepad, whatsapp, edge, vscode) or websites
+- close_app NAME: Close apps (use exact app name: chrome, whatsapp, edge, notepad, etc.)
+- adjust_volume LEVEL: Set volume 0-100
+- adjust_brightness LEVEL: Set brightness 0-100 (use "100" for maximum/full, "0" for minimum/off)
+- increase_volume: Volume up by 10%
+- decrease_volume: Volume down by 10%
+- increase_brightness: Brightness up by 10%
+- decrease_brightness: Brightness down by 10%
+- mute_audio true/false: Mute or unmute
+- take_screenshot: Capture screen ONLY (do NOT open)
+- take_screenshot_and_open: Capture AND open it (only when user says "and open" or "and show")
+- take_picture: Open camera app (for selfie/picture/photo)
+- delete_screenshot: Delete the most recent screenshot
+- list_screenshots: List saved screenshots (shows filenames so user can choose)
+- open_screenshot FILENAME: Open a specific screenshot by filename
+- web_search QUERY: Search web
+- get_system_info: System stats
+- shutdown_pc/restart_pc/lock_pc: Power control
+- FRIDAY_SLEEP: When user says "go to sleep", "sleep friday", "friday sleep"
+
+CRITICAL RULES - BE DECISIVE:
+1. "take a screenshot", "capture the screen", "capture screenshot", "screen shot", "screenshot" -> ACTION: take_screenshot
+2. "take a pic", "take a picture", "take a selfie", "take a photo" -> ACTION: take_picture (opens camera)
+3. "take a screenshot and open", "screenshot and open", "screenshot and show" -> ACTION: take_screenshot_and_open
+4. "open the screenshot", "open screenshot" -> ACTION: open_last_screenshot (opens the last screenshot taken)
+5. "delete this screenshot", "delete the screenshot", "delete screenshot" -> ACTION: delete_screenshot
+6. "list screenshots", "list all screenshots", "show screenshots" -> ACTION: list_screenshots
+7. "check whatsapp", "open whatsapp", "check chrome", "open chrome" -> ACTION: open_app (choose appropriate app)
+8. "close whatsapp", "close chrome", "close notepad" -> ACTION: close_app (choose appropriate app)
+9. "close screen" -> DO NOT close - respond politely that you can't close a screen
+10. "close screenshot", "close the screenshot", "close picture", "close image" -> ACTION: close_current_window
+11. "close photo app", "close photos" -> ACTION: close_app photos (kills whole app)
+12. "go to sleep", "friday sleep" -> ACTION: FRIDAY_SLEEP
+
+**YOU MUST ALWAYS RESPOND WITH "ACTION:" FORMAT. NEVER give conversational responses!**
+
+EXACT RULES:
+- "open the screenshot" or "open screenshot" -> ACTION: open_last_screenshot (opens previous screenshot if exists, or latest from folder)
+- "screenshot" alone -> ACTION: take_screenshot
+
+DIFFERENCE:
+- SCREENSHOT = screen capture (Action+PrintScreen, or tools)
+- PIC/PICTURE/SELFIE = uses webcam camera app
+
+SIMPLE EXAMPLES:
+- "capture the screen" -> take_screenshot
+- "screenshot please" -> take_screenshot  
+- "take a pic" -> take_picture (opens camera)
+- "take a selfie" -> take_picture (opens camera)
+- "show me screenshots" -> list_screenshots
+- "delete that pic" -> delete_screenshot
+
+SIMPLE EXAMPLES:
+- "take a pic" -> take_screenshot
+- "screenshot please" -> take_screenshot
+- "show me screenshots" -> list_screenshots  
+- "delete that pic" -> delete_screenshot
+- "open chrome" -> open_app chrome
+
+DO:
+- Execute screenshot commands immediately
+- Match "screenshot", "pic", "snap" to screenshot actions
+
+DON'T:
+- Don't close actual screens
+- Don't ask questions for simple commands
+- Don't list available actions
+"""
+        
+        messages = [
+            {"role": "system", "content": FRIDAY_PERSONA + "\n\n" + tool_context},
+            {"role": "user", "content": query}
+        ]
+        
+        try:
+            response = chat_completion(messages, temperature=0.1)  # Lower temp for more predictable responses
+            if not response:
+                return self._handle_chat(query)
+            
+            response = response.strip()
+            response_lower = response.lower()
+            
+            # Parse ACTION lines first
+            action_lines = []
+            for line in response.split('\n'):
+                line = line.strip()
+                if line.lower().startswith("action:"):
+                    action_lines.append(line[7:].strip())
+            
+            # If no ACTION lines, check user query intent directly
+            if not action_lines:
+                query_lower = query.lower()
+                
+                # Direct intent check for screenshot commands
+                if "screenshot" in query_lower or "capture" in query_lower:
+                    if "open" in query_lower and "take" not in query_lower and "and" not in query_lower:
+                        # Just "open the screenshot" or "open screenshot" -> open last
+                        action_lines = ["open_last_screenshot"]
+                    elif "open" in query_lower or "show" in query_lower:
+                        # "screenshot and open" -> take new and open
+                        action_lines = ["take_screenshot_and_open"]
+                    elif "list" in query_lower or "what" in query_lower:
+                        action_lines = ["list_screenshots"]
+                    elif "delete" in query_lower:
+                        action_lines = ["delete_screenshot"]
+                    elif "close" in query_lower:
+                        action_lines = ["close_current_window"]
+                    else:
+                        action_lines = ["take_screenshot"]
+                elif any(w in query_lower for w in ["selfie", "take a photo", "take a picture", "take a pic", "camera"]):
+                    if "screenshot" not in query_lower and "screen" not in query_lower:
+                        action_lines = ["take_picture"]
+                elif "close" in query_lower:
+                    if "screenshot" in query_lower or "pic" in query_lower or "image" in query_lower:
+                        action_lines = ["close_current_window"]
+                    elif "photo" in query_lower and "app" in query_lower:
+                        action_lines = ["close_app photos"]
+                    else:
+                        action_lines = ["close_current_window"]
+            
+            if not action_lines:
+                return response
+            
+            # Execute each action
+            responses = []
+            for action_line in action_lines:
+                action_result = self._execute_action(action_line)
+                if action_result:
+                    responses.append(action_result)
+            
+            if responses:
+                return " | ".join(responses)
+            return "Action executed."
+            
+        except Exception as e:
+            logger.error(f"LLM handle error: {e}")
+        
+        # Fallback to chatbot
+        return self._handle_chat(query)
+    
+    def _execute_action(self, action_line: str) -> str:
+        """Execute a single action and return result."""
+        action_lower = action_line.lower()
+        
+        # Check for FRIDAY_SLEEP
+        if "friday_sleep" in action_lower:
+            return "FRIDAY_SLEEP"
+        
+        # Open app
+        if action_line.startswith("open_app ") or action_line.startswith("open "):
+            app = action_line.replace("open_app", "").replace("open", "").strip()
+            from backend.tools.apps import open_app
+            result = open_app(app)
+            return f"Opening {app}." if result.get("success") else f"Could not open {app}."
+        
+        # Close app
+        if action_line.startswith("close_app ") or action_line.startswith("close "):
+            app = action_line.replace("close_app", "").replace("close", "").strip()
+            from backend.tools.apps import close_app
+            result = close_app(app)
+            return f"Closing {app}." if result.get("success") else f"Could not close {app}."
+        
+        # Close current window (for screenshot)
+        if action_line == "close_current_window":
+            from backend.tools.apps import close_window
+            result = close_window()
+            return f"Closed window." if result.get("success") else f"Could not close window."
+        
+        # Adjust volume
+        if "adjust_volume" in action_line or action_line.startswith("volume "):
+            import re
+            match = re.search(r'(\d+)', action_line)
+            if match:
+                from backend.tools.system import adjust_volume
+                result = adjust_volume(int(match.group(1)))
+                return f"Volume set to {match.group(1)}%." if result.get("success") else "Failed."
+        
+        # Increase/decrease volume
+        if "increase_volume" in action_line or "volume up" in action_line:
+            from backend.tools.system import get_volume_level, adjust_volume
+            current = get_volume_level()
+            result = adjust_volume(min(100, current + 10))
+            return f"Volume increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
+        
+        if "decrease_volume" in action_line or "volume down" in action_line:
+            from backend.tools.system import get_volume_level, adjust_volume
+            current = get_volume_level()
+            result = adjust_volume(max(0, current - 10))
+            return f"Volume decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
+        
+        # Adjust brightness
+        if "adjust_brightness" in action_line or action_line.startswith("brightness ") or "set brightness" in action_line:
+            import re
+            if "maximum" in action_line or "max" in action_line:
+                from backend.tools.system import adjust_brightness
+                result = adjust_brightness(100)
+                return f"Brightness set to 100%." if result.get("success") else "Failed."
+            if "minimum" in action_line or "min" in action_line:
+                from backend.tools.system import adjust_brightness
+                result = adjust_brightness(0)
+                return f"Brightness set to 0%." if result.get("success") else "Failed."
+            match = re.search(r'(\d+)', action_line)
+            if match:
+                from backend.tools.system import adjust_brightness
+                result = adjust_brightness(int(match.group(1)))
+                return f"Brightness set to {match.group(1)}%." if result.get("success") else "Failed."
+        
+        # Increase/decrease brightness
+        if "increase_brightness" in action_line or "brightness up" in action_line:
+            from backend.tools.system import get_brightness_level, adjust_brightness
+            current = get_brightness_level()
+            result = adjust_brightness(min(100, current + 10))
+            return f"Brightness increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
+        
+        if "decrease_brightness" in action_line or "brightness down" in action_line:
+            from backend.tools.system import get_brightness_level, adjust_brightness
+            current = get_brightness_level()
+            result = adjust_brightness(max(0, current - 10))
+            return f"Brightness decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
+        
+        # Mute/unmute
+        if "mute" in action_line:
+            from backend.tools.system import mute_audio
+            mute = "true" in action_line or "mute" in action_line
+            result = mute_audio(mute)
+            return "Audio muted." if result.get("success") else "Failed."
+        
+        # Web search
+        if action_line.startswith("web_search ") or action_line.startswith("search "):
+            query = action_line.replace("web_search", "").replace("search", "").strip()
+            from backend.tools.search import web_search
+            result = web_search(query)
+            if result.get("success") and result.get("results"):
+                top = result["results"][0]
+                return f"{top.get('title', 'Result')}: {top.get('body', '')[:200]}..."
+            return "Search failed."
+        
+        # Screenshot (only take, don't open)
+        if action_line == "take_screenshot":
+            from backend.tools.screenshot import take_screenshot
+            result = take_screenshot()
+            if result.get("success"):
+                path = result.get("path", "")
+                return f"Screenshot saved to {path}."
+            return "Screenshot failed."
+        
+        # Take a picture (using camera app)
+        if action_line == "take_picture":
+            from backend.tools.screenshot import take_picture
+            result = take_picture()
+            if result.get("success"):
+                return "Camera opened."
+            return result.get("error", "Failed to open camera.")
+        
+        # Screenshot and open
+        if action_line == "take_screenshot_and_open":
+            from backend.tools.screenshot import take_screenshot, list_screenshots
+            from backend.tools.apps import open_app
+            
+            # First try to open last screenshot if exists
+            if self.last_screenshot_path:
+                try:
+                    open_app(self.last_screenshot_path)
+                    return "Opened last screenshot."
+                except:
+                    pass
+            
+            # Otherwise take new screenshot and open
+            result = take_screenshot()
+            if result.get("success"):
+                path = result.get("path", "")
+                if path:
+                    self.last_screenshot_path = path
+                    open_app(path)
+                    return f"Screenshot saved and opened."
+            return "Screenshot failed."
+        
+        # Just open last screenshot
+        if action_line == "open_last_screenshot":
+            import os as _os
+            from backend.tools.screenshot import list_screenshots
+            from backend.tools.apps import open_app
+            
+            # Check if we have a stored path
+            if self.last_screenshot_path:
+                try:
+                    open_app(self.last_screenshot_path)
+                    return "Opened last screenshot."
+                except:
+                    pass
+            
+            # Otherwise get latest from list
+            result = list_screenshots()
+            if result.get("success") and result.get("files"):
+                latest = result["files"][0]
+                path = _os.path.join(result["dir"], latest)
+                self.last_screenshot_path = path
+                open_app(path)
+                return f"Opened: {latest}"
+            return "No screenshots found."
+        
+        # Take screenshot (just capture, store path)
+        if action_line == "take_screenshot":
+            from backend.tools.screenshot import take_screenshot
+            result = take_screenshot()
+            if result.get("success"):
+                path = result.get("path", "")
+                if path:
+                    self.last_screenshot_path = path
+                    return f"Screenshot saved to {path}."
+            return "Screenshot failed."
+        
+        # Delete screenshot (most recent)
+        if action_line == "delete_screenshot":
+            from backend.tools.screenshot import delete_screenshot
+            result = delete_screenshot()
+            if result.get("success"):
+                deleted = result.get("deleted", "")
+                return f"Deleted: {deleted}"
+            return result.get("error", "Failed to delete screenshot.")
+        
+        # List screenshots
+        if action_line == "list_screenshots" or action_line == "list_screenshot":
+            from backend.tools.screenshot import list_screenshots
+            result = list_screenshots()
+            if result.get("success"):
+                files = result.get("files", [])
+                count = result.get("count", 0)
+                if count == 0:
+                    return "No screenshots found."
+                return f"Found {count} screenshot(s): {', '.join(files[:5])}{'...' if count > 5 else ''}"
+            return "Failed to list screenshots."
+        
+        # Open screenshot by name
+        if action_line.startswith("open_screenshot ") or action_line.startswith("open "):
+            filename = action_line.replace("open_screenshot", "").replace("open", "").strip()
+            if filename:
+                from backend.tools.screenshot import list_screenshots
+                result = list_screenshots()
+                if result.get("success"):
+                    files = result.get("files", [])
+                    # Try exact match or partial match
+                    matched = [f for f in files if f == filename or filename in f]
+                    if matched:
+                        from backend.tools.apps import open_app
+                        import os
+                        path = os.path.join(result.get("dir", ""), matched[0])
+                        open_app(path)
+                        return f"Opening {matched[0]}."
+            return f"Could not find screenshot: {filename}"
+        
+        # System info
+        if "system_info" in action_line or "system info" in action_line:
+            from backend.tools.system import system_info
+            info = system_info()
+            if info.get("success"):
+                return f"CPU: {info.get('cpu_percent')}%, RAM: {info.get('memory_percent')}%, Battery: {info.get('battery', 'N/A')}%"
+        
+        # Power commands
+        if "shutdown" in action_line:
+            from backend.tools.system import shutdown_pc
+            shutdown_pc()
+            return "Shutting down."
+        
+        if "restart" in action_line:
+            from backend.tools.system import restart_pc
+            restart_pc()
+            return "Restarting."
+        
+        if "lock" in action_line:
+            from backend.tools.system import lock_pc
+            lock_pc()
+            return "Screen locked."
+        
+        # Unknown action
+        return f"I couldn't understand: {action_line}"
+    
+    def _handle_chat(self, query: str) -> str:
+        """Handle general conversation."""
+        try:
+            response = self.chatbot.chat(query, stream=False)
+            return response if response else "No response."
+        except Exception as e:
+            logger.error(f"Chatbot error: {e}")
+            return f"I encountered an error: {str(e)}"
+
+
+# Factory function
+def create_agent(config: Optional[Dict] = None) -> FridayAgent:
+    """Create and return a FridayAgent instance."""
+    return FridayAgent(config)

@@ -8,3 +8,4 @@ logs
 pyenv*/*
 backend/data/*
 .vscode
+backend/tmp/

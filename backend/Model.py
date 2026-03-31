@@ -121,6 +121,13 @@ KNOWN_TYPES = {
     "reminder",  # Reminder and scheduling
     "click",  # Mouse click actions
     "double click",  # Double-click actions
+    "window",  # Window management
+    "screenshot",  # Screenshot capture
+    "clipboard",  # Clipboard operations
+    "files",  # File operations
+    "download",  # Download files
+    "automation",  # Automation
+    "code",  # Code writing
 }
 
 # Canonical mappings for response normalization
@@ -248,17 +255,20 @@ def classify_query(prompt: str) -> List[str]:
     prompt_lower = prompt.lower().strip()
     
     # =====================================================================
-    # FAST PATH: Common system commands (keyword matching for speed)
+    # FAST PATH: Common commands (keyword matching for speed)
     # =====================================================================
     system_commands = {
         'mute': 'system mute',
         'unmute': 'system unmute',
+        'volume': 'system volume',
         'volume up': 'system increase volume',
         'volume down': 'system decrease volume',
+        'set volume': 'system set volume',
         'turn up the volume': 'system increase volume',
         'turn down the volume': 'system decrease volume',
         'increase volume': 'system increase volume',
         'decrease volume': 'system decrease volume',
+        'brightness': 'system brightness',
         'brightness up': 'system increase brightness',
         'brightness down': 'system decrease brightness',
         'exit': 'system exit',
@@ -268,13 +278,34 @@ def classify_query(prompt: str) -> List[str]:
         'lock pc': 'system lock',
         'lock screen': 'system lock',
         'sleep': 'system sleep',
+        'screenshot': 'screenshot',
+        'take a screenshot': 'screenshot take a screenshot',
+        'capture screen': 'screenshot capture screen',
+        'screen shot': 'screenshot screen shot',
+        'list files': 'files list files',
+        'show files': 'files show files',
+        'files in': 'files',
+        'download': 'download',
+        'click': 'automation click',
+        'type': 'automation type',
+        'press key': 'automation press key',
+        'copy': 'clipboard copy',
+        'paste': 'clipboard paste',
+        'clipboard': 'clipboard',
+        'minimize': 'window minimize',
+        'maximize': 'window maximize',
+        'close window': 'window close',
+        'python script': 'code python',
+        'create script': 'code create script',
+        'write code': 'code write code',
     }
     
-    # Check for direct system command matches first (performance optimization)
+    # Check for direct command matches first (performance optimization)
     for cmd, response in system_commands.items():
         if cmd in prompt_lower:
-            logger.debug(f"Matched system command: {cmd}")
-            return [response]
+            logger.debug(f"Matched command: {cmd} -> {response}")
+            # Always preserve the full prompt as action
+            return [f"{response} {prompt}"]
     
     # =====================================================================
     # SPECIAL HANDLING: YouTube searches
@@ -297,21 +328,25 @@ def classify_query(prompt: str) -> List[str]:
                 part = part.strip()
                 if not part:
                     continue
-                    
-                # Process each part through classify_query to handle individual commands
-                if part.startswith(('open ', 'launch ')):
-                    app = part.replace('open', '').replace('launch', '').strip()
+                
+                # Check if it starts with a command
+                if part.startswith(('open ', 'launch ', 'start ')):
+                    app = part.replace('open', '').replace('launch', '').replace('start', '').strip()
                     if app:
                         result.append(f'open {app}')
                 elif part.startswith('close '):
                     app = part.replace('close', '').strip()
                     if app:
                         result.append(f'close {app}')
+                elif part.startswith('search ') or part.startswith('find '):
+                    query = part.replace('search', '').replace('find', '').strip()
+                    result.append(f'realtime {query}')
                 else:
-                    # Default to open if no command specified
+                    # Treat as "open [app]" - the action handler will try to open it
                     result.append(f'open {part}')
             
-            return result if result else ['general']
+            if result:
+                return result
 
     # =====================================================================
     # SINGLE COMMAND HANDLING: Open/close commands

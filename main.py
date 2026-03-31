@@ -1,10 +1,24 @@
 import logging
 import os
 import sys
+import subprocess
 import threading
 import random
 import re
 import string
+import signal
+import argparse
+import time
+
+# Suppress pygame startup message
+import warnings
+warnings.filterwarnings("ignore")
+import os
+os.environ['SDL_AUDIODRIVER'] = 'direct'
+
+# Global variables for signal handling
+_shutdown_requested = False
+_stt_instance = None
 
 
 # ---------------------------------------------------------------------------
@@ -40,10 +54,15 @@ _GREETINGS = {
         "Welcome, Boss. All systems online.",
         "Good to see you, Boss. Ready when you are.",
         "Hello Boss, Friday reporting for duty.",
+        "Boss! Your personal AI is online.",
+        "Hey Boss. Friday at your service.",
+        "Ready for action, Boss. What's the plan?",
+        "Boss, all systems nominal. Waiting for your command.",
     ],
     "Guest": [
         "Identity unconfirmed. Running in guest mode.",
         "Couldn't verify your face. I'll help as best I can.",
+        "Hello there! I don't recognize you, but I'm happy to help.",
     ],
 }
 
@@ -90,7 +109,7 @@ def _face_auth_subprocess(timeout: int = 15) -> str | None:
 # ---------------------------------------------------------------------------
 # Stop-word check
 # ---------------------------------------------------------------------------
-_STOP_WORDS    = ["shut up", "stop", "quiet", "silence", "pause", "shh", "enough"]
+_STOP_WORDS    = ["shut up", "stop", "quiet", "silence", "pause", "shh", "enough", "be quiet", "that's enough", "ok stop", "okay stop"]
 _STOP_PATTERN  = re.compile(
     r'\b(' + '|'.join(re.escape(w) for w in _STOP_WORDS) + r')\b'
 )
@@ -101,86 +120,196 @@ def _is_stop_command(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Text Mode
+# ---------------------------------------------------------------------------
+
+def run_text_mode():
+    """Run Friday in text-based mode (no voice)."""
+    print("\n" + "="*50)
+    print("FRIDAY AI - TEXT MODE")
+    print("="*50)
+    print("Type 'exit' or 'quit' to stop\n")
+    
+    try:
+        from backend.core.tts import speak
+        from backend.agent import FridayAgent
+        
+        agent = FridayAgent()
+        print(f"Friday Agent initialized")
+        print(f"Model: {agent.config.get('model_name', 'qwen2.5-1.5b-instruct')}")
+        print("\n" + "-"*50 + "\n")
+        
+    except Exception as e:
+        print(f"Failed to initialize agent: {e}")
+        return
+    
+    print("Friday: Hello Boss! I'm ready. Type your command below.\n")
+    
+    while True:
+        try:
+            user_input = input("You: ").strip()
+            
+            if not user_input:
+                continue
+            
+            if user_input.lower() in ['exit', 'quit', 'q', 'bye']:
+                print("\nFriday: Goodbye, Boss!")
+                break
+            
+            # Process the input
+            result = agent.process(user_input, return_intent=False)
+            print(f"Friday: {result}\n")
+            
+        except KeyboardInterrupt:
+            print("\n\nFriday: Goodbye, Boss!")
+            break
+        except Exception as e:
+            print(f"Error: {e}")
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 def main():
-    # ------------------------------------------------------------------
-    # STEP 1 — Wait for the voice trigger word
-    # ------------------------------------------------------------------
-    print("\nFriday AI - standing by for trigger word...")
-    print("(Say 'Friday' to wake me up, or press Ctrl+C to quit)\n")
+    # Parse arguments
+    parser = argparse.ArgumentParser(description="Friday AI Assistant")
+    parser.add_argument('-t', '--text', action='store_true', help='Run in text mode (no voice)')
+    parser.add_argument('-v', '--voice', action='store_true', help='Run in voice mode (default)')
+    args = parser.parse_args()
+    
+    # Run text mode if requested
+    if args.text or '-t' in sys.argv:
+        run_text_mode()
+        return
+    
+    global _shutdown_requested, _stt_instance
+    
+    def _signal_handler(signum, frame):
+        global _shutdown_requested, _stt_instance
+        _shutdown_requested = True
+        print("\n[*] Shutting down...", flush=True)
+        # Flush logging
+        try:
+            for h in logging.root.handlers:
+                h.flush()
+        except:
+            pass
+        # Try to stop STT if running
+        try:
+            if _stt_instance:
+                _stt_instance.stop()
+        except:
+            pass
+        # Force exit
+        import os
+        os._exit(0)
+    
+    # Register signal handlers
+    signal.signal(signal.SIGINT, _signal_handler)
+    signal.signal(signal.SIGTERM, _signal_handler)
+    
+    print("Friday AI - Say 'Friday' to activate\n")
 
     try:
         from backend.utils.voice_trigger.listen import wait_for_trigger
         stt, triggered = wait_for_trigger()
+        _stt_instance = stt
     except BaseException as e:
-        logger.critical("Voice trigger failed: %s", e)
-        print(f"❌  Voice trigger error ({type(e).__name__}: {e})")
+        logger.critical("Voice trigger failed: %e", e)
         sys.exit(1)
 
-    if not triggered or stt is None:
-        print("No trigger detected. Goodbye.")
+    if _shutdown_requested or triggered is False:
         sys.exit(0)
 
+    if not triggered or stt is None:
+        sys.exit(0)
 
-    print("\n✅  Trigger received — booting up...")
+    print("\nActivated!\n")
 
-    # ------------------------------------------------------------------
-    # STEP 2 — Boot the assistant
-    # ------------------------------------------------------------------
     import time as _time
     _time.sleep(0.3)
 
     try:
-        from backend.TextToSpeech import speak
-        from backend.Chatbot import FridayBot
+        from backend.core.tts import speak
+        from backend.agent import FridayAgent
 
-        bot = FridayBot()
-        logger.info("Chatbot initialised: %s", bot.config["model_name"])
-        # stt is already loaded from trigger detection — no second model init needed
-        logger.info("Reusing trigger STT model for conversation.")
+        agent = FridayAgent()
+        logger.info("Friday Agent initialized")
+        logger.info("Using model: %s", agent.config.get("model_name", "qwen2.5-1.5b-instruct"))
 
     except BaseException as e:
         logger.critical("Initialisation failed: %s", e, exc_info=True)
-        print(f"\n❌  Initialisation failed ({type(e).__name__}: {e})")
-        print("    Check backend/logs/friday.log for details.")
         sys.exit(1)
 
 
     greeting = _greeting_for("Boss")
-    print(f"\n🚀  {greeting}\n")
+    print(f"{greeting}\n")
     speak(greeting, gender="female")
 
 
     # ------------------------------------------------------------------
     # STEP 4 — Conversation loop
     # ------------------------------------------------------------------
-    from backend.TextToSpeech import stop as stop_tts
+    from backend.core.tts import stop as stop_tts
 
     # Only one chatbot request at a time.
-    # Without this: concurrent STT fragments each spawn a thread, their
-    # print() calls interleave into garbled output and _commit_interaction()
-    # race-corrupts context_messages so the model loses conversation history.
     _bot_lock = threading.Lock()
+    
+    # Use a class to avoid global scope issues with threads
+    class State:
+        is_speaking = False
+    
+    _state = State()
+    logger.info("Conversation loop started")
 
     def process_response(text: str):
+        logger.info(f"process_response called with: {text}")
+        
+        # Skip if we're still speaking (mic feedback loop prevention)
+        if _state.is_speaking:
+            logger.info(f"Skipping input while speaking: {text}")
+            return
+        
         if not _bot_lock.acquire(blocking=False):
-            # Another response is already being generated — discard this fragment.
-            logger.debug("process_response: bot busy, discarding: %s", text[:40])
             return
         try:
-            response = bot.chat(text, stream=False)
+            # Get response with intent category
+            result = agent.process(text, return_intent=True)
+            if isinstance(result, tuple):
+                response, intent_cat = result
+            else:
+                response = result
+                intent_cat = "general"
+            
             if not response:
                 return
             if response.lower().startswith("i encountered an error"):
-                print("Friday: (connection issue — is LM Studio running?)")
-                logger.error("Chatbot error string: %s", response)
-            else:
                 print(f"Friday: {response}")
+                logger.error("Agent error string: %s", response)
+            else:
+                # Check for FRIDAY sleep command
+                if response == "FRIDAY_SLEEP":
+                    print("Friday: Going to sleep. Say 'Friday' to wake me up.")
+                    speak("Going to sleep. Say Friday to wake me up.", gender="female")
+                    stt.stop()
+                    time.sleep(2)
+                    from backend.utils.voice_trigger.listen import wait_for_trigger
+                    new_stt, triggered = wait_for_trigger()
+                    if triggered:
+                        print("\nActivated!")
+                        speak("I'm back, Boss.", gender="female")
+                        stt.start_listening(callback=on_user_speech)
+                    return
+                print(f"Friday: {response}")
+                # Speak WITHOUT blocking - to allow user input while speaking
+                _state.is_speaking = True
                 speak(response, gender="female")
+                # Don't wait - let user interrupt
+                _state.is_speaking = False
         except Exception as e:
             logger.error("process_response: %s", e)
+            _is_speaking = False
         finally:
             _bot_lock.release()
 
@@ -200,12 +329,12 @@ def main():
 
     farewell = "Goodbye, Boss."
 
-    print(f"🎙   Listening... (Press Ctrl+C to exit)\n")
+    print(f"Listening...\n")
 
     try:
         stt.start_listening(callback=on_user_speech)
     except KeyboardInterrupt:
-        print(f"\n👋  {farewell}")
+        print(f"\n{farewell}")
         stt.stop()
     except Exception as e:
         logger.error("Runtime error: %s", e)
