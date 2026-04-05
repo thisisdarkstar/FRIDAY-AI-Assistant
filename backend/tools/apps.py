@@ -23,12 +23,16 @@ IS_LINUX = platform.system() == "Linux"
 
 WEBSITE_MAP = {
     "facebook": "https://facebook.com",
+    "fb": "https://facebook.com",
     "whatsapp": "https://web.whatsapp.com",
     "instagram": "https://instagram.com",
+    "insta": "https://instagram.com",
     "twitter": "https://twitter.com",
+    "x": "https://x.com",
     "x.com": "https://x.com",
     "reddit": "https://reddit.com",
     "youtube": "https://youtube.com",
+    "yt": "https://youtube.com",
     "gmail": "https://gmail.com",
     "google": "https://google.com",
     "github": "https://github.com",
@@ -39,7 +43,6 @@ WEBSITE_MAP = {
     "amazon": "https://amazon.com",
     "tiktok": "https://tiktok.com",
     "browser": "https://google.com",
-    "whatsapp": "https://web.whatsapp.com",
 }
 
 
@@ -56,40 +59,86 @@ class AppLauncher:
     
     # Common app name aliases (user input -> actual executable name)
     APP_ALIASES = {
+        # VS Code
         "visual studio code": "code",
         "vscode": "code",
         "vs code": "code",
         "visualstudio": "code",
         "code": "code",
+        
+        # Notepad
         "notepad": "notepad",
         "notepad++": "notepad++",
         "notepad plus plus": "notepad++",
+        "note pad": "notepad",
+        "note bad": "notepad",
+        "not pad": "notepad",
+        "note": "notepad",
+        
+        # Calculator
         "calculator": "Calculator",
         "calc": "Calculator",
+        
+        # File Explorer
         "explorer": "explorer",
         "file explorer": "explorer",
         "windows explorer": "explorer",
+        
+        # Browser
         "chrome": "chrome",
         "google chrome": "chrome",
         "edge": "msedge",
         "microsoft edge": "msedge",
+        "browser": "msedge",
+        
+        # Firefox
         "firefox": "firefox",
+        "mozilla": "firefox",
+        
+        # Media
         "spotify": "Spotify",
         "discord": "Discord",
+        
+        # Messaging
         "whatsapp": "WhatsApp",
+        "whats app": "WhatsApp",
+        "whats": "WhatsApp",
+        "whatspp": "WhatsApp",
         "telegram": "Telegram",
         "teams": "Teams",
+        "team": "Teams",
+        
+        # Social
+        "facebook": "msedge",
+        "fb": "msedge",
+        "messenger": "msedge",
+        "instagram": "msedge",
+        "insta": "msedge",
+        "twitter": "msedge",
+        "x": "msedge",
+        
+        # Productivity
         "slack": "slack",
         "zoom": "Zoom",
         "excel": "excel",
         "word": "winword",
         "powerpoint": "powerpnt",
         "outlook": "outlook",
+        
+        # System
         "paint": "mspaint",
+        "paintbrush": "mspaint",
         "powershell": "powershell",
+        "ps": "powershell",
         "cmd": "cmd",
         "command prompt": "cmd",
         "terminal": "WindowsTerminal",
+        
+        # Notes
+        "sticky notes": "StickyNotes",
+        "sticky note": "StickyNotes",
+        "sticky": "StickyNotes",
+        "sticky notes app": "StickyNotes",
     }
     
     def __init__(self):

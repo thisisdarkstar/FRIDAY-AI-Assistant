@@ -96,6 +96,31 @@ def delete_screenshot(filename: str = None) -> dict:
         return {"success": False, "error": str(e)}
 
 
+def delete_all_screenshots() -> dict:
+    """Delete all screenshots in the screenshot directory."""
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
+        
+        if not files:
+            return {"success": False, "error": "No screenshots to delete"}
+        
+        deleted_count = 0
+        for f in files:
+            try:
+                filepath = os.path.join(SCREENSHOT_DIR, f)
+                os.remove(filepath)
+                deleted_count += 1
+            except Exception as e:
+                logger.error(f"Failed to delete {f}: {e}")
+        
+        logger.info(f"Deleted {deleted_count} screenshots")
+        return {"success": True, "deleted": deleted_count}
+    except Exception as e:
+        logger.error(f"Delete all screenshots error: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def take_picture() -> dict:
     """Open Windows Camera app for taking a picture/selfie."""
     try:

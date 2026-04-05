@@ -112,8 +112,23 @@ FEWSHOTS = [
     {"role": "user", "content": "set volume to 50"},
     {"role": "assistant", "content": "system set volume to 50"},
     
+    {"role": "user", "content": "volume to 40"},
+    {"role": "assistant", "content": "system set volume to 40"},
+    
+    {"role": "user", "content": "decrease it to 40 percent"},
+    {"role": "assistant", "content": "system set volume to 40"},
+    
+    {"role": "user", "content": "set brightness to 30"},
+    {"role": "assistant", "content": "system set brightness to 30"},
+    
+    {"role": "user", "content": "make it darker"},
+    {"role": "assistant", "content": "system decrease brightness"},
+    
+    {"role": "user", "content": "louder"},
+    {"role": "assistant", "content": "system increase volume"},
+    
     {"role": "user", "content": "brightness up"},
-    {"role": "assistant", "content": "system brightness up"},
+    {"role": "assistant", "content": "system increase brightness"},
     
     {"role": "user", "content": "minimize window"},
     {"role": "assistant", "content": "window minimize window"},

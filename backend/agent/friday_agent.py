@@ -909,16 +909,40 @@ class FridayAgent:
     
     def _handle_screenshot(self, action: str) -> str:
         """Handle screenshot commands."""
-        from backend.tools.screenshot import take_screenshot, take_region_screenshot
+        from backend.tools.screenshot import take_screenshot, take_region_screenshot, delete_screenshot, list_screenshots, open_screenshot
         
         action_lower = action.lower()
         
-        # Handle "take a screenshot" or any screenshot request
-        result = take_screenshot()
+        # Delete screenshot - requires explicit "delete" + "screenshot"
+        if "delete" in action_lower and "screenshot" in action_lower:
+            result = delete_screenshot()
+            return "Screenshot deleted." if result.get("success") else "Failed to delete."
         
-        if result.get("success"):
-            return f"Screenshot saved to {result.get('path')}"
-        return f"Screenshot failed: {result.get('error')}"
+        # List screenshots - requires explicit "list" or "show"
+        if "list" in action_lower or "show" in action_lower:
+            result = list_screenshots()
+            if result.get("success"):
+                files = result.get("files", [])
+                count = result.get("count", 0)
+                return f"Found {count} screenshot(s)." if count > 0 else "No screenshots found."
+            return "Failed to list screenshots."
+        
+        # Open screenshot - requires explicit "open" + "screenshot"
+        if "open" in action_lower and "screenshot" in action_lower:
+            result = open_screenshot()
+            if result.get("success"):
+                return "Opening screenshot."
+            return "No screenshot to open."
+        
+        # Only take screenshot if explicitly requested
+        if "take" in action_lower or "capture" in action_lower or action_lower.strip() == "screenshot":
+            result = take_screenshot()
+            if result.get("success"):
+                return "Screenshot taken."
+            return "Screenshot failed."
+        
+        # Default - don't take screenshot for ambiguous commands like "screen", "screens"
+        return "Did not take screenshot. Use 'take a screenshot' to capture."
     
     def _handle_image(self, prompt: str) -> str:
         """Handle image generation - now also handles screenshots."""
@@ -930,8 +954,8 @@ class FridayAgent:
         if any(kw in prompt_lower for kw in ["screenshot", "capture screen", "screen shot", "take photo"]):
             result = take_screenshot()
             if result.get("success"):
-                return f"Screenshot saved to {result.get('path')}"
-            return f"Screenshot failed: {result.get('error')}"
+                return "Screenshot taken."
+            return "Screenshot failed."
         
         return "Image generation feature coming soon."
     
@@ -1133,74 +1157,56 @@ class FridayAgent:
         tool_context = """
 You are a smart computer assistant. Your job is to understand user intent and execute the right action.
 
-Available actions:
-- open_app NAME: Open apps (chrome, notepad, whatsapp, edge, vscode) or websites
-- close_app NAME: Close apps (use exact app name: chrome, whatsapp, edge, notepad, etc.)
-- adjust_volume LEVEL: Set volume 0-100
-- adjust_brightness LEVEL: Set brightness 0-100 (use "100" for maximum/full, "0" for minimum/off)
-- increase_volume: Volume up by 10%
-- decrease_volume: Volume down by 10%
-- increase_brightness: Brightness up by 10%
-- decrease_brightness: Brightness down by 10%
-- mute_audio true/false: Mute or unmute
-- take_screenshot: Capture screen ONLY (do NOT open)
-- take_screenshot_and_open: Capture AND open it (only when user says "and open" or "and show")
-- take_picture: Open camera app (for selfie/picture/photo)
-- delete_screenshot: Delete the most recent screenshot
-- list_screenshots: List saved screenshots (shows filenames so user can choose)
-- open_screenshot FILENAME: Open a specific screenshot by filename
-- web_search QUERY: Search web
-- get_system_info: System stats
-- shutdown_pc/restart_pc/lock_pc: Power control
-- FRIDAY_SLEEP: When user says "go to sleep", "sleep friday", "friday sleep"
+IMPORTANT: Only use actions when the user explicitly requests a specific action. For questions, answers, or general statements, respond conversationally.
 
-CRITICAL RULES - BE DECISIVE:
-1. "take a screenshot", "capture the screen", "capture screenshot", "screen shot", "screenshot" -> ACTION: take_screenshot
-2. "take a pic", "take a picture", "take a selfie", "take a photo" -> ACTION: take_picture (opens camera)
-3. "take a screenshot and open", "screenshot and open", "screenshot and show" -> ACTION: take_screenshot_and_open
-4. "open the screenshot", "open screenshot" -> ACTION: open_last_screenshot (opens the last screenshot taken)
-5. "delete this screenshot", "delete the screenshot", "delete screenshot" -> ACTION: delete_screenshot
-6. "list screenshots", "list all screenshots", "show screenshots" -> ACTION: list_screenshots
-7. "check whatsapp", "open whatsapp", "check chrome", "open chrome" -> ACTION: open_app (choose appropriate app)
-8. "close whatsapp", "close chrome", "close notepad" -> ACTION: close_app (choose appropriate app)
-9. "close screen" -> DO NOT close - respond politely that you can't close a screen
-10. "close screenshot", "close the screenshot", "close picture", "close image" -> ACTION: close_current_window
-11. "close photo app", "close photos" -> ACTION: close_app photos (kills whole app)
-12. "go to sleep", "friday sleep" -> ACTION: FRIDAY_SLEEP
+Available actions (ONLY use when user EXPLICITLY requests):
+- open_app NAME: Only when user says "open X" or "launch X"
+- close_app NAME: Only when user says "close X" 
+- adjust_volume LEVEL: Only when user says "set volume to X"
+- adjust_brightness LEVEL: Only when user says "set brightness to X"
+- increase_volume: Only when user says "volume up", "louder", "increase volume"
+- decrease_volume: Only when user says "volume down", "quieter", "decrease volume"
+- increase_brightness: Only when user says "brightness up", "brighter"
+- decrease_brightness: Only when user says "brightness down", "darker"
+- take_screenshot: ONLY when user EXPLICITLY says "screenshot", "take a screenshot", "capture screen"
+- take_picture: Only when user says "take a photo", "selfie", "take a pic"
+- delete_screenshot: Only when user says "delete the screenshot"
+- delete_all_screenshots: Only when user says "delete all screenshots", "delete all", "clear screenshots"
+- list_screenshots: Only when user says "list screenshots"
+- get_system_info: Only when user says "system info", "check stats", "check system"
+- FRIDAY_SLEEP: Only when user says "go to sleep", "sleep friday"
 
-**YOU MUST ALWAYS RESPOND WITH "ACTION:" FORMAT. NEVER give conversational responses!**
+NEVER take screenshot when:
+- User says "screen" without "screenshot" (e.g., "delete the screen", "screen sort")
+- User is asking a question (e.g., "what is X", "how do I")
+- User is making a statement (e.g., "let's go", "I'm just going to")
+- User asks about capabilities (e.g., "what can you do")
+- User asks about time ("what time is it")
 
-EXACT RULES:
-- "open the screenshot" or "open screenshot" -> ACTION: open_last_screenshot (opens previous screenshot if exists, or latest from folder)
-- "screenshot" alone -> ACTION: take_screenshot
+NEVER open apps when:
+- User is asking a question about what you can do
+- User is having a casual conversation
 
-DIFFERENCE:
-- SCREENSHOT = screen capture (Action+PrintScreen, or tools)
-- PIC/PICTURE/SELFIE = uses webcam camera app
+EXAMPLES OF WHAT NOT TO DO:
+- "delete the screen sort" -> DON'T take screenshot
+- "let's go" -> DON'T take screenshot  
+- "what can you do" -> DON'T open chrome
+- "what is the current time" -> DON'T take screenshot, return time
+- "delete the screens or" -> DON'T take screenshot (no "screenshot" word)
 
-SIMPLE EXAMPLES:
-- "capture the screen" -> take_screenshot
-- "screenshot please" -> take_screenshot  
-- "take a pic" -> take_picture (opens camera)
-- "take a selfie" -> take_picture (opens camera)
-- "show me screenshots" -> list_screenshots
-- "delete that pic" -> delete_screenshot
+EXPLICIT RULES:
+1. "screenshot" (exact word) -> take_screenshot
+2. "delete the screenshot" -> delete_screenshot
+3. "system info", "check stats" -> get_system_info
+4. "what time", "current time" -> return current time
+5. "what can you do", "your capabilities" -> list capabilities
+6. "open" + app name -> open_app
+7. "close" + app name -> close_app
+8. "volume X", "set volume" -> adjust_volume
+9. "louder", "volume up" -> increase_volume
+10. "quieter", "volume down" -> decrease_volume
 
-SIMPLE EXAMPLES:
-- "take a pic" -> take_screenshot
-- "screenshot please" -> take_screenshot
-- "show me screenshots" -> list_screenshots  
-- "delete that pic" -> delete_screenshot
-- "open chrome" -> open_app chrome
-
-DO:
-- Execute screenshot commands immediately
-- Match "screenshot", "pic", "snap" to screenshot actions
-
-DON'T:
-- Don't close actual screens
-- Don't ask questions for simple commands
-- Don't list available actions
+If uncertain what to do, ask for clarification or respond conversationally.
 """
         
         messages = [
@@ -1223,38 +1229,119 @@ DON'T:
                 if line.lower().startswith("action:"):
                     action_lines.append(line[7:].strip())
             
+            # BEFORE executing actions, validate they make sense for the query
+            if action_lines:
+                query_lower = query.lower()
+                
+                # If query doesn't contain explicit action words, don't execute screenshot
+                if any("screenshot" in a.lower() or "take_screenshot" in a.lower() for a in action_lines):
+                    if "screenshot" not in query_lower:
+                        action_lines = []  # Clear - shouldn't take screenshot
+                
+                # If query is a question or statement, don't open apps
+                if any("open" in a.lower() or "open_app" in a.lower() for a in action_lines):
+                    if any(q in query_lower for q in ["what", "how", "can you", "list", "your"]):
+                        action_lines = []
+                
+                # FRIDAY_SLEEP validation - only trigger if query explicitly contains sleep words
+                if any("friday_sleep" in a.lower() for a in action_lines):
+                    sleep_words = ["go to sleep", "sleep friday", "friday sleep", "go to bed", "goodnight"]
+                    if not any(s in query_lower for s in sleep_words):
+                        action_lines = []  # Don't trigger sleep unless explicitly requested
+            
             # If no ACTION lines, check user query intent directly
             if not action_lines:
                 query_lower = query.lower()
                 
-                # Direct intent check for screenshot commands
-                if "screenshot" in query_lower or "capture" in query_lower:
-                    if "open" in query_lower and "take" not in query_lower and "and" not in query_lower:
-                        # Just "open the screenshot" or "open screenshot" -> open last
-                        action_lines = ["open_last_screenshot"]
-                    elif "open" in query_lower or "show" in query_lower:
-                        # "screenshot and open" -> take new and open
-                        action_lines = ["take_screenshot_and_open"]
-                    elif "list" in query_lower or "what" in query_lower:
-                        action_lines = ["list_screenshots"]
-                    elif "delete" in query_lower:
+                # Check for screenshot/screen source - handle common misheard variations
+                if any(kw in query_lower for kw in ["screenshot", "screen source", "screen shot", "screen snap", "snap"]):
+                    if "delete" in query_lower:
                         action_lines = ["delete_screenshot"]
+                    elif "open" in query_lower or "show" in query_lower:
+                        action_lines = ["take_screenshot_and_open"]
+                    elif "list" in query_lower:
+                        action_lines = ["list_screenshots"]
                     elif "close" in query_lower:
                         action_lines = ["close_current_window"]
                     else:
                         action_lines = ["take_screenshot"]
-                elif any(w in query_lower for w in ["selfie", "take a photo", "take a picture", "take a pic", "camera"]):
-                    if "screenshot" not in query_lower and "screen" not in query_lower:
-                        action_lines = ["take_picture"]
-                elif "close" in query_lower:
-                    if "screenshot" in query_lower or "pic" in query_lower or "image" in query_lower:
-                        action_lines = ["close_current_window"]
-                    elif "photo" in query_lower and "app" in query_lower:
-                        action_lines = ["close_app photos"]
+                
+                # Check for delete all screenshots
+                elif "delete" in query_lower and ("all" in query_lower or "clear" in query_lower):
+                    if "screenshot" in query_lower or "screen" in query_lower:
+                        action_lines = ["delete_all_screenshots"]
                     else:
-                        action_lines = ["close_current_window"]
+                        return self._handle_chat(query) if len(query.split()) > 3 else "I didn't catch that. What would you like to delete?"
+                
+                # Check for delete commands without screenshot keyword
+                elif "delete" in query_lower:
+                    return self._handle_chat(query) if len(query.split()) > 3 else "I didn't catch that. What would you like to delete?"
+                
+                # Check for open commands - direct match
+                elif query_lower.startswith("open ") or " open " in query_lower:
+                    # Extract app name from "open X"
+                    import re
+                    match = re.search(r'open\s+(.+?)(?:\s+and|\s+then|$)', query_lower)
+                    if match:
+                        app_name = match.group(1).strip()
+                        action_lines = [f"open_app {app_name}"]
+                    elif query_lower.startswith("open "):
+                        app_name = query_lower[5:].strip()
+                        action_lines = [f"open_app {app_name}"]
+                
+                # Check for close commands
+                elif query_lower.startswith("close ") or " close " in query_lower:
+                    import re
+                    match = re.search(r'close\s+(.+?)(?:\s+and|\s+then|$)', query_lower)
+                    if match:
+                        app_name = match.group(1).strip()
+                        action_lines = [f"close_app {app_name}"]
+                    elif query_lower.startswith("close "):
+                        app_name = query_lower[6:].strip()
+                        action_lines = [f"close_app {app_name}"]
+                if any(kw in query_lower for kw in ["current", "system", "cpu", "ram", "memory", "battery", "stats"]):
+                    if "time" not in query_lower:
+                        action_lines = ["get_system_info"]
+                
+                # Check for time queries
+                elif "time" in query_lower or "what time" in query_lower:
+                    from datetime import datetime
+                    current_time = datetime.now().strftime("%I:%M %p")
+                    return f"Current time is {current_time}."
+                
+                # Check for capabilities/questions about what FRIDAY can do
+                elif any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features"]):
+                    return ("I can: open/close apps, control volume & brightness, take screenshots, "
+                            "open camera, search the web, check system stats, and more.")
+                
+                # Check for code/program creation - more strict
+                elif any(kw in query_lower for kw in ["write", "create", "make", "code", "program"]):
+                    # Only take screenshot if explicitly "screenshot" or "capture"
+                    if "screenshot" not in query_lower and "capture" not in query_lower:
+                        return self._handle_code(query)
             
             if not action_lines:
+                # No actions - check if it's a question or statement that needs conversational response
+                query_lower = query.lower()
+                
+                # System info query
+                if any(kw in query_lower for kw in ["system info", "check stats", "check system", "system stats"]):
+                    from backend.tools.system import get_system_stats
+                    stats = get_system_stats()
+                    return f"CPU: {stats.get('cpu', 'N/A')}%, RAM: {stats.get('ram', 'N/A')}%, Battery: {stats.get('battery', 'N/A')}%"
+                
+                # Time query
+                if "time" in query_lower:
+                    from datetime import datetime
+                    current_time = datetime.now().strftime("%I:%M %p")
+                    return f"Current time is {current_time}."
+                
+                # Capabilities question
+                if any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features", "things you"]):
+                    return ("I can: open/close apps, control volume & brightness, take screenshots, "
+                            "open camera, search the web, check system stats, and more.")
+                
+                # Just return the LLM response for other cases
                 return response
             
             # Execute each action
@@ -1302,57 +1389,59 @@ DON'T:
             result = close_window()
             return f"Closed window." if result.get("success") else f"Could not close window."
         
-        # Adjust volume
-        if "adjust_volume" in action_line or action_line.startswith("volume "):
+        # Adjust volume - more flexible matching
+        if any(x in action_line.lower() for x in ["volume", "adjust_volume"]):
             import re
             match = re.search(r'(\d+)', action_line)
             if match:
                 from backend.tools.system import adjust_volume
-                result = adjust_volume(int(match.group(1)))
-                return f"Volume set to {match.group(1)}%." if result.get("success") else "Failed."
+                level = int(match.group(1))
+                result = adjust_volume(level)
+                return f"Volume set to {level}%." if result.get("success") else "Failed."
+            
+            # Check for increase/decrease
+            if "increase" in action_line.lower() or "up" in action_line.lower() or "louder" in action_line.lower():
+                from backend.tools.system import get_volume_level, adjust_volume
+                current = get_volume_level()
+                result = adjust_volume(min(100, current + 10))
+                return f"Volume increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
+            
+            if "decrease" in action_line.lower() or "down" in action_line.lower() or "quieter" in action_line.lower():
+                from backend.tools.system import get_volume_level, adjust_volume
+                current = get_volume_level()
+                result = adjust_volume(max(0, current - 10))
+                return f"Volume decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
         
-        # Increase/decrease volume
-        if "increase_volume" in action_line or "volume up" in action_line:
-            from backend.tools.system import get_volume_level, adjust_volume
-            current = get_volume_level()
-            result = adjust_volume(min(100, current + 10))
-            return f"Volume increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
-        
-        if "decrease_volume" in action_line or "volume down" in action_line:
-            from backend.tools.system import get_volume_level, adjust_volume
-            current = get_volume_level()
-            result = adjust_volume(max(0, current - 10))
-            return f"Volume decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
-        
-        # Adjust brightness
-        if "adjust_brightness" in action_line or action_line.startswith("brightness ") or "set brightness" in action_line:
+        # Adjust brightness - more flexible matching
+        if any(x in action_line.lower() for x in ["brightness", "adjust_brightness"]):
             import re
-            if "maximum" in action_line or "max" in action_line:
+            if "maximum" in action_line.lower() or "max" in action_line.lower() or "full" in action_line.lower():
                 from backend.tools.system import adjust_brightness
                 result = adjust_brightness(100)
                 return f"Brightness set to 100%." if result.get("success") else "Failed."
-            if "minimum" in action_line or "min" in action_line:
+            if "minimum" in action_line.lower() or "min" in action_line.lower() or "zero" in action_line.lower():
                 from backend.tools.system import adjust_brightness
                 result = adjust_brightness(0)
                 return f"Brightness set to 0%." if result.get("success") else "Failed."
             match = re.search(r'(\d+)', action_line)
             if match:
                 from backend.tools.system import adjust_brightness
-                result = adjust_brightness(int(match.group(1)))
-                return f"Brightness set to {match.group(1)}%." if result.get("success") else "Failed."
-        
-        # Increase/decrease brightness
-        if "increase_brightness" in action_line or "brightness up" in action_line:
-            from backend.tools.system import get_brightness_level, adjust_brightness
-            current = get_brightness_level()
-            result = adjust_brightness(min(100, current + 10))
-            return f"Brightness increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
-        
-        if "decrease_brightness" in action_line or "brightness down" in action_line:
-            from backend.tools.system import get_brightness_level, adjust_brightness
-            current = get_brightness_level()
-            result = adjust_brightness(max(0, current - 10))
-            return f"Brightness decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
+                level = int(match.group(1))
+                result = adjust_brightness(level)
+                return f"Brightness set to {level}%." if result.get("success") else "Failed."
+            
+            # Increase/decrease
+            if "increase" in action_line.lower() or "up" in action_line.lower() or "brighter" in action_line.lower():
+                from backend.tools.system import get_brightness_level, adjust_brightness
+                current = get_brightness_level()
+                result = adjust_brightness(min(100, current + 10))
+                return f"Brightness increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
+            
+            if "decrease" in action_line.lower() or "down" in action_line.lower() or "dim" in action_line.lower() or "darker" in action_line.lower():
+                from backend.tools.system import get_brightness_level, adjust_brightness
+                current = get_brightness_level()
+                result = adjust_brightness(max(0, current - 10))
+                return f"Brightness decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
         
         # Mute/unmute
         if "mute" in action_line:
@@ -1376,8 +1465,7 @@ DON'T:
             from backend.tools.screenshot import take_screenshot
             result = take_screenshot()
             if result.get("success"):
-                path = result.get("path", "")
-                return f"Screenshot saved to {path}."
+                return "Screenshot taken."
             return "Screenshot failed."
         
         # Take a picture (using camera app)
@@ -1443,7 +1531,7 @@ DON'T:
                 path = result.get("path", "")
                 if path:
                     self.last_screenshot_path = path
-                    return f"Screenshot saved to {path}."
+                    return "Screenshot taken."
             return "Screenshot failed."
         
         # Delete screenshot (most recent)
@@ -1451,9 +1539,17 @@ DON'T:
             from backend.tools.screenshot import delete_screenshot
             result = delete_screenshot()
             if result.get("success"):
-                deleted = result.get("deleted", "")
-                return f"Deleted: {deleted}"
-            return result.get("error", "Failed to delete screenshot.")
+                return "Screenshot deleted."
+            return "Failed to delete screenshot."
+        
+        # Delete all screenshots
+        if action_line == "delete_all_screenshots":
+            from backend.tools.screenshot import delete_all_screenshots
+            result = delete_all_screenshots()
+            if result.get("success"):
+                count = result.get("deleted", 0)
+                return f"Deleted {count} screenshot(s)."
+            return "Failed to delete screenshots."
         
         # List screenshots
         if action_line == "list_screenshots" or action_line == "list_screenshot":
@@ -1464,7 +1560,7 @@ DON'T:
                 count = result.get("count", 0)
                 if count == 0:
                     return "No screenshots found."
-                return f"Found {count} screenshot(s): {', '.join(files[:5])}{'...' if count > 5 else ''}"
+                return f"Found {count} screenshot(s)."
             return "Failed to list screenshots."
         
         # Open screenshot by name

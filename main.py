@@ -293,13 +293,18 @@ def main():
                     print("Friday: Going to sleep. Say 'Friday' to wake me up.")
                     speak("Going to sleep. Say Friday to wake me up.", gender="female")
                     stt.stop()
-                    time.sleep(2)
-                    from backend.utils.voice_trigger.listen import wait_for_trigger
-                    new_stt, triggered = wait_for_trigger()
-                    if triggered:
-                        print("\nActivated!")
-                        speak("I'm back, Boss.", gender="female")
-                        stt.start_listening(callback=on_user_speech)
+                    # Instead of restarting everything, just wait for trigger
+                    time.sleep(1)
+                    try:
+                        from backend.utils.voice_trigger.listen import wait_for_trigger
+                        new_stt, triggered = wait_for_trigger()
+                        if triggered:
+                            print("\nActivated!")
+                            speak("I'm back, Boss.", gender="female")
+                            # Continue with existing stt
+                            stt.start_listening(callback=on_user_speech)
+                    except Exception as e:
+                        print(f"Failed to re-enter trigger mode: {e}")
                     return
                 print(f"Friday: {response}")
                 # Speak WITHOUT blocking - to allow user input while speaking

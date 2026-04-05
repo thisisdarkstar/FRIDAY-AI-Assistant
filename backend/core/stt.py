@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class SpeechToText:
-    def __init__(self, model_size: str = "base", device: str = "cuda", compute_type: str = "float16"):
+    def __init__(self, model_size: str = "small", device: str = "cuda", compute_type: str = "float16"):
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
@@ -33,8 +33,8 @@ class SpeechToText:
         self.channels = 1
         
         self.vad_aggressiveness = 2  # More strict VAD
-        self.silence_threshold_ms = 2000  # Longer silence to trigger
-        self.min_recording_ms = 800  # Longer minimum recording
+        self.silence_threshold_ms = 3500  # Longer silence to trigger (3.5 seconds)
+        self.min_recording_ms = 1500  # Minimum recording time (1.5 seconds)
         
         self.frames_per_block = int(self.samplerate * self.block_duration)
         self.silence_threshold_frames = int(self.silence_threshold_ms / (self.block_duration * 1000))
@@ -105,8 +105,9 @@ class SpeechToText:
                     else:
                         silence_frames += 1
                     
-                    # Transcribe after enough audio or long silence
-                    if len(audio_buffer) >= 80 or (silence_frames > 50 and len(audio_buffer) >= 20):
+                    # Transcribe after enough audio OR after long silence
+                    # Minimum 120 blocks (~3.6s) OR silence 100 frames (~3s) with 50 blocks (~1.5s) audio
+                    if len(audio_buffer) >= 120 or (silence_frames > 100 and len(audio_buffer) >= 50):
                         audio_data = np.concatenate(audio_buffer).flatten().astype(np.float32)
                         self._transcribe_audio(audio_data, callback)
                         audio_buffer = []
@@ -144,10 +145,52 @@ class SpeechToText:
                 
                 clean_result = result.lower().strip()
                 
+                # Fix common transcription errors (post-processing)
+                corrections = {
+                    "screen slot": "screenshot",
+                    "screen sort": "screenshot",
+                    "screen shot": "screenshot",
+                    "screen snap": "screenshot",
+                    "screen saap": "screenshot",
+                    "screen salt": "screenshot",
+                    "screen soot": "screenshot",
+                    "skreen shot": "screenshot",
+                    "scare shot": "screenshot",
+                    "skrip": "screenshot",
+                    "scrap": "screenshot",
+                    "snap": "screenshot",
+                    "snip": "screenshot",
+                    # Thank you variations
+                    "tank you": "thank you",
+                    "tanks you": "thank you",
+                    "thank u": "thank you",
+                    "thanks u": "thank you",
+                }
+                for wrong, correct in corrections.items():
+                    if wrong in clean_result:
+                        clean_result = clean_result.replace(wrong, correct)
+                        result = result.replace(wrong, correct)
+                        logger.info(f"Corrected '{wrong}' to '{correct}'")
+                
                 # Filter common false positives
-                false_positives = ["you", "yeah", "yep", "nope", "okay", "ok", "uh", "um", "ah", "oh"]
+                false_positives = ["you", "yeah", "yep", "nope", "okay", "ok", "uh", "um", "ah", "oh", "thank", "thanks", "sorry", "please", "hey", "welcome"]
                 if clean_result in false_positives:
                     logger.info(f"Ignoring false positive: {result}")
+                    return
+                
+                # Ignore phrases that are just greetings/thanks/acknowledgments
+                greeting_thanks = [
+                    "thank you", "thanks you", "thank u", "thanks a lot", "thank you very much",
+                    "you're welcome", "welcome", "no problem", "it's okay", "sure", "yeah", "yep", "nope",
+                    "ok", "okay", "alright", "got it", "understood", "i see"
+                ]
+                if clean_result in greeting_thanks:
+                    logger.info(f"Ignoring greeting/thanks: {result}")
+                    return
+                
+                # Ignore single word that's not an action (but screenshot IS an action)
+                if len(clean_result.split()) == 1 and not any(w in clean_result for w in ["open", "close", "stop", "delete", "screenshot"]):
+                    logger.info(f"Ignoring single word: {result}")
                     return
                 
                 if clean_result.startswith("you ") and len(clean_result.split()) < 4:
@@ -155,10 +198,13 @@ class SpeechToText:
                     return
                 
                 # Ignore very short transcriptions that are likely noise
-                if len(clean_result.split()) < 2 and not any(w in clean_result for w in ["close", "open", "stop"]):
+                if len(clean_result) < 3:
+                    logger.info(f"Ignoring too short: {result}")
                     return
                 
-                if confidence and confidence < 0.5:
+                # Higher confidence threshold to reduce false triggers
+                if confidence and confidence < 0.6:
+                    logger.info(f"Ignoring low confidence: {result} ({confidence:.2f})")
                     return
                 
                 logger.info(f"Transcribed: {result} ({confidence:.2f})")
