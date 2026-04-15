@@ -38,12 +38,10 @@ class _SystemController:
         if IS_WINDOWS:
             try:
                 from ctypes import cast, POINTER
-                from comtypes import CLSCTX_ALL
                 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
                 
-                devices = AudioUtilities.GetSpeakers()
-                interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                volume = cast(interface, POINTER(IAudioEndpointVolume))
+                device = AudioUtilities.GetSpeakers()
+                volume = device.EndpointVolume
                 return int(volume.GetMasterVolumeLevelScalar() * 100)
             except:
                 pass
@@ -65,22 +63,16 @@ class _SystemController:
         
         if IS_WINDOWS:
             try:
-                from ctypes import cast, POINTER
-                from comtypes import CLSCTX_ALL
-                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                from pycaw.pycaw import AudioUtilities
                 
-                devices = AudioUtilities.GetSpeakers()
-                interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                volume = cast(interface, POINTER(IAudioEndpointVolume))
+                device = AudioUtilities.GetSpeakers()
+                volume = device.EndpointVolume
                 
-                # Get current to verify
                 current = volume.GetMasterVolumeLevelScalar()
                 logger.info(f"Current volume: {current * 100:.0f}%")
                 
-                # Set new volume
                 volume.SetMasterVolumeLevelScalar(level / 100.0, None)
                 
-                # Verify it was set
                 new = volume.GetMasterVolumeLevelScalar()
                 logger.info(f"New volume: {new * 100:.0f}%")
                 
@@ -259,13 +251,10 @@ def adjust_volume(level: int) -> Dict[str, Any]:
 def get_volume_level() -> int:
     """Get current volume level (0-100)."""
     try:
-        from ctypes import cast, POINTER
-        from comtypes import CLSCTX_ALL
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+        from pycaw.pycaw import AudioUtilities
         
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = cast(interface, POINTER(IAudioEndpointVolume))
+        device = AudioUtilities.GetSpeakers()
+        volume = device.EndpointVolume
         return int(volume.GetMasterVolumeLevelScalar() * 100)
     except Exception as e:
         logger.warning(f"get_volume failed: {e}")

@@ -43,3 +43,5 @@ screen-brightness-control>=0.10.0
 pygetwindow>=0.0.9
 yt-dlp
 pyperclip
+flask>=3.0.0
+flask-cors>=4.0.0

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FRIDAY AI - Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤖</text></svg>">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header class="header">
+            <div class="logo">
+                <span class="logo-icon">🤖</span>
+                <span class="logo-text">FRIDAY AI</span>
+            </div>
+            <div class="header-actions">
+                <button class="icon-btn" id="settingsBtn" title="Settings">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Voice Visualizer -->
+            <section class="voice-section">
+                <canvas id="voiceCanvas" class="voice-canvas"></canvas>
+                <div class="voice-status" id="voiceStatus">
+                    <span class="status-dot"></span>
+                    <span class="status-text">Click to start listening</span>
+                </div>
+            </section>
+
+            <!-- System Status + Command Input -->
+            <div class="two-column">
+                <!-- System Status -->
+                <aside class="system-status">
+                    <h3>System Status</h3>
+                    
+                    <!-- Volume -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">🔊</span>
+                            <span>Volume</span>
+                        </div>
+                        <div class="slider-container">
+                            <input type="range" id="volumeSlider" min="0" max="100" value="50" class="slider">
+                            <span class="slider-value" id="volumeValue">50%</span>
+                        </div>
+                    </div>
+
+                    <!-- Brightness -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">☀️</span>
+                            <span>Brightness</span>
+                        </div>
+                        <div class="slider-container">
+                            <input type="range" id="brightnessSlider" min="0" max="100" value="50" class="slider">
+                            <span class="slider-value" id="brightnessValue">50%</span>
+                        </div>
+                    </div>
+
+                    <!-- TTS Voice -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">🎤</span>
+                            <span>TTS Voice</span>
+                        </div>
+                        <select id="voiceSelect" class="voice-select">
+                            <option value="">Loading voices...</option>
+                        </select>
+                    </div>
+
+                    <!-- CPU -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">💻</span>
+                            <span>CPU</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="cpuBar" style="width: 0%"></div>
+                        </div>
+                        <span class="progress-value" id="cpuValue">0%</span>
+                    </div>
+
+                    <!-- RAM -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">🧠</span>
+                            <span>RAM</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="ramBar" style="width: 0%"></div>
+                        </div>
+                        <span class="progress-value" id="ramValue">0%</span>
+                    </div>
+
+                    <!-- Battery -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">🔋</span>
+                            <span>Battery</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="batteryBar" style="width: 0%"></div>
+                        </div>
+                        <span class="progress-value" id="batteryValue">0%</span>
+                    </div>
+                </aside>
+
+                <!-- Command Input + Response -->
+                <div class="command-section">
+                    <!-- Command Input -->
+                    <div class="input-container">
+                        <input type="text" id="commandInput" class="command-input" placeholder="Type a command..." autocomplete="off">
+                        <button class="send-btn" id="sendBtn">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                        </button>
+                    </div>
+
+                    <!-- Response -->
+                    <div class="response-container">
+                        <div class="response-header">
+                            <span>FRIDAY Response</span>
+                        </div>
+                        <div class="response-content" id="responseContent">
+                            <p id="responseText">Ready. Type a command or click the mic to start listening.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Quick Actions -->
+            <section class="quick-actions">
+                <h3>Quick Actions</h3>
+                <div class="actions-grid">
+                    <button class="action-btn" data-action="screenshot">
+                        <span class="action-icon">📸</span>
+                        <span class="action-label">Screenshot</span>
+                    </button>
+                    <button class="action-btn" data-action="camera">
+                        <span class="action-icon">📷</span>
+                        <span class="action-label">Camera</span>
+                    </button>
+                    <button class="action-btn" data-action="volume_up">
+                        <span class="action-icon">🔊</span>
+                        <span class="action-label">Vol +</span>
+                    </button>
+                    <button class="action-btn" data-action="volume_down">
+                        <span class="action-icon">🔉</span>
+                        <span class="action-label">Vol -</span>
+                    </button>
+                    <button class="action-btn" data-action="brightness_up">
+                        <span class="action-icon">☀️</span>
+                        <span class="action-label">Bright +</span>
+                    </button>
+                    <button class="action-btn" data-action="brightness_down">
+                        <span class="action-icon">🌙</span>
+                        <span class="action-label">Bright -</span>
+                    </button>
+                    <button class="action-btn" data-action="sleep">
+                        <span class="action-icon">💤</span>
+                        <span class="action-label">Sleep</span>
+                    </button>
+                    <button class="action-btn" data-action="copy">
+                        <span class="action-icon">📋</span>
+                        <span class="action-label">Clipboard</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Command History -->
+            <section class="history-section">
+                <h3>Command History</h3>
+                <div class="history-list" id="historyList">
+                    <p class="empty-history">No commands yet</p>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal" id="settingsModal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Settings</h2>
+                <button class="close-modal" id="closeSettings">&times;</button>
+            </div>
+            <div class="modal-body">
+                <!-- LLM Settings -->
+                <h3>LLM Settings</h3>
+                <div class="setting-item">
+                    <label>API Endpoint</label>
+                    <div class="input-with-btn">
+                        <input type="text" id="apiEndpoint" class="setting-input" placeholder="http://localhost:1234/v1">
+                        <button class="icon-btn" id="refreshModels" title="Refresh models">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="setting-item">
+                    <label>Model</label>
+                    <select id="modelSelect" class="setting-select">
+                        <option value="">Select a model...</option>
+                    </select>
+                    <div class="current-model" id="currentModel"></div>
+                </div>
+                <div class="setting-item">
+                    <button class="save-btn" id="saveLlmSettings">Save Settings</button>
+                </div>
+                
+                <!-- General Settings -->
+                <h3>General</h3>
+                <div class="setting-item">
+                    <label>Dashboard Port</label>
+                    <input type="number" id="dashboardPort" value="5173" class="setting-input" disabled>
+                </div>
+                <div class="setting-item">
+                    <label>Voice Wave Sensitivity</label>
+                    <div class="range-with-value">
+                        <input type="range" id="voiceSensitivity" min="1" max="10" value="5" class="setting-range">
+                        <span class="range-value" id="sensitivityValue">5</span>
+                    </div>
+                </div>
+                <div class="setting-item">
+                    <label>Auto-refresh (ms)</label>
+                    <input type="number" id="refreshInterval" value="2000" min="1000" max="10000" step="500" class="setting-input">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

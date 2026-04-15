@@ -154,3 +154,157 @@ def list_windows() -> List[Dict[str, Any]]:
 
 def get_active_window() -> Dict[str, Any]:
     return WindowManager.get_active()
+
+def close_browser_tab() -> Dict[str, Any]:
+    """Close current browser tab (Ctrl+W)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('ctrl', 'w')
+        return {"success": True, "action": "close_tab"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def switch_browser_tab(direction: str = "next") -> Dict[str, Any]:
+    """Switch to next/previous browser tab (Ctrl+Tab / Ctrl+Shift+Tab)."""
+    try:
+        import pyautogui
+        if direction == "previous" or direction == "prev":
+            pyautogui.hotkey('ctrl', 'shift', 'tab')
+        else:
+            pyautogui.hotkey('ctrl', 'tab')
+        return {"success": True, "action": f"switch_{direction}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def switch_to_browser_tab(number: int) -> Dict[str, Any]:
+    """Switch to specific browser tab (Ctrl+1-9)."""
+    try:
+        import pyautogui
+        if 1 <= number <= 9:
+            pyautogui.hotkey('ctrl', str(number))
+            return {"success": True, "action": f"switch_tab_{number}"}
+        return {"success": False, "error": "Tab number must be 1-9"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def open_new_browser_tab(url: str = "") -> Dict[str, Any]:
+    """Open new browser tab (Ctrl+T)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('ctrl', 't')
+        if url:
+            import time
+            time.sleep(0.5)
+            pyautogui.write(url)
+            pyautogui.press('enter')
+        return {"success": True, "action": "new_tab"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def close_app_by_name(app_name: str) -> Dict[str, Any]:
+    """Close a specific application by name with fuzzy matching."""
+    try:
+        import pygetwindow as gw
+        app_lower = app_name.lower().strip()
+        
+        # Map common variations to actual window titles
+        app_mappings = {
+            "edge": "Microsoft Edge",
+            "microsoft edge": "Microsoft Edge",
+            "ms edge": "Microsoft Edge",
+            "chrome": "Google Chrome",
+            "firefox": "Mozilla Firefox",
+            "spotify": "Spotify",
+            "notepad": "Notepad",
+            "vscode": "Visual Studio Code",
+            "code": "Visual Studio Code",
+            "excel": "Excel",
+            "word": "Word",
+            "powerpoint": "PowerPoint",
+            "teams": "Microsoft Teams",
+            "zoom": "Zoom",
+            "slack": "Slack",
+        }
+        
+        # Normalize app name
+        search_name = app_mappings.get(app_lower, app_name)
+        
+        # Try exact match first
+        windows = gw.getWindowsWithTitle(search_name)
+        if not windows:
+            # Fuzzy match - search in titles
+            all_windows = gw.getAllWindows()
+            for win in all_windows:
+                if search_name.lower() in win.title.lower():
+                    windows = [win]
+                    break
+        
+        if windows:
+            windows[0].close()
+            return {"success": True, "action": "close_app", "title": search_name}
+        return {"success": False, "error": f"No window found for: {app_name}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def minimize_app_by_name(app_name: str) -> Dict[str, Any]:
+    """Minimize a specific application by name."""
+    try:
+        import pygetwindow as gw
+        windows = gw.getWindowsWithTitle(app_name)
+        if windows:
+            windows[0].minimize()
+            return {"success": True, "action": "minimize_app", "title": app_name}
+        return {"success": False, "error": f"No window found for: {app_name}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def maximize_app_by_name(app_name: str) -> Dict[str, Any]:
+    """Maximize a specific application by name."""
+    try:
+        import pygetwindow as gw
+        windows = gw.getWindowsWithTitle(app_name)
+        if windows:
+            windows[0].maximize()
+            return {"success": True, "action": "maximize_app", "title": app_name}
+        return {"success": False, "error": f"No window found for: {app_name}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def switch_to_app(app_name: str = None) -> Dict[str, Any]:
+    """Switch to an application by name (Alt+Tab). If no name given, just switch to next app."""
+    try:
+        import pyautogui
+        if app_name:
+            # First switch to next app, then try to find the app
+            # This is limited - better to use the window list approach
+            pyautogui.hotkey('alt', 'tab')
+            return {"success": True, "action": f"switch_to_next_app"}
+        else:
+            pyautogui.hotkey('alt', 'tab')
+            return {"success": True, "action": "switch_to_next_app"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def switch_to_previous_app() -> Dict[str, Any]:
+    """Switch to previous application (Alt+Shift+Tab)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('alt', 'shift', 'tab')
+        return {"success": True, "action": "switch_to_previous_app"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def activate_app_by_name(app_name: str) -> Dict[str, Any]:
+    """Activate (bring to front) a specific application by name."""
+    try:
+        import pygetwindow as gw
+        windows = gw.getWindowsWithTitle(app_name)
+        if windows:
+            win = windows[0]
+            if win.isMinimized:
+                win.restore()
+            win.activate()
+            return {"success": True, "action": "activate_app", "title": app_name}
+        return {"success": False, "error": f"No window found for: {app_name}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}

@@ -117,6 +117,16 @@ def register_all_tools():
     registry.register("resize_window", window.resize_window, "Resize window", "window")
     registry.register("list_windows", window.list_windows, "List all windows", "window")
     registry.register("get_active_window", window.get_active_window, "Get active window", "window")
+    registry.register("close_browser_tab", window.close_browser_tab, "Close current browser tab", "window")
+    registry.register("switch_browser_tab", window.switch_browser_tab, "Switch to next/previous browser tab", "window")
+    registry.register("switch_to_browser_tab", window.switch_to_browser_tab, "Switch to specific browser tab (1-9)", "window")
+    registry.register("open_new_browser_tab", window.open_new_browser_tab, "Open new browser tab", "window")
+    registry.register("close_app_by_name", window.close_app_by_name, "Close app by name", "window")
+    registry.register("minimize_app_by_name", window.minimize_app_by_name, "Minimize app by name", "window")
+    registry.register("maximize_app_by_name", window.maximize_app_by_name, "Maximize app by name", "window")
+    registry.register("switch_to_app", window.switch_to_app, "Switch to next application", "window")
+    registry.register("switch_to_previous_app", window.switch_to_previous_app, "Switch to previous application", "window")
+    registry.register("activate_app_by_name", window.activate_app_by_name, "Activate (bring to front) app by name", "window")
     
     # Clipboard
     from backend.tools import clipboard

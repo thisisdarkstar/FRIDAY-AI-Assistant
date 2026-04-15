@@ -32,7 +32,17 @@ from backend.tools.window import (
     move_window,
     resize_window,
     list_windows,
-    get_active_window
+    get_active_window,
+    close_browser_tab,
+    switch_browser_tab,
+    switch_to_browser_tab,
+    open_new_browser_tab,
+    close_app_by_name,
+    minimize_app_by_name,
+    maximize_app_by_name,
+    switch_to_app,
+    switch_to_previous_app,
+    activate_app_by_name
 )
 
 # Clipboard
@@ -106,6 +116,9 @@ __all__ = [
     # Window
     "minimize_window", "maximize_window", "close_window",
     "move_window", "resize_window", "list_windows", "get_active_window",
+    "close_browser_tab", "switch_browser_tab", "switch_to_browser_tab",
+    "open_new_browser_tab", "close_app_by_name", "minimize_app_by_name", "maximize_app_by_name",
+    "switch_to_app", "switch_to_previous_app", "activate_app_by_name",
     # Clipboard
     "read_clipboard", "write_clipboard", "get_clipboard_history",
     # Screenshot

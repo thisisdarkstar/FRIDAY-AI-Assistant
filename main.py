@@ -10,11 +10,16 @@ import signal
 import argparse
 import time
 
-# Suppress pygame startup message
+# Suppress pygame startup message and Win32 warnings FIRST
 import warnings
 warnings.filterwarnings("ignore")
-import os
 os.environ['SDL_AUDIODRIVER'] = 'direct'
+
+# Suppress Windows COM warnings - filter matches anywhere in message
+warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*Win32.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*IUnknown.*")
+warnings.filterwarnings("ignore", category=UserWarning, message=".*Win32.*")
+warnings.filterwarnings("ignore", category=UserWarning, message=".*IUnknown.*")
 
 # Global variables for signal handling
 _shutdown_requested = False
@@ -37,9 +42,17 @@ logging.basicConfig(
     encoding="utf-8",
     force=True,
 )
+# Suppress noisy library logs
 for _lib in ("litellm", "openai", "httpx", "httpcore", "urllib3",
-             "faster_whisper", "sounddevice"):
-    logging.getLogger(_lib).setLevel(logging.WARNING)
+             "faster_whisper", "sounddevice", "comtypes", "pycaw"):
+    logger = logging.getLogger(_lib)
+    if logger:
+        logger.setLevel(logging.WARNING)
+
+# Suppress Windows COM warnings in web mode
+import warnings
+warnings.filterwarnings("ignore", message=".*IUnknown.*")
+warnings.filterwarnings("ignore", message=".*Win32.*")
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +136,58 @@ def _is_stop_command(text: str) -> bool:
 # Text Mode
 # ---------------------------------------------------------------------------
 
+def run_web_dashboard():
+    """Run the FRIDAY web dashboard"""
+    import os
+    os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
+    
+    print("\n" + "="*50)
+    print("FRIDAY AI - WEB DASHBOARD")
+    print("="*50)
+    print("\nStarting dashboard server...")
+    print("Opening http://localhost:5173 in your browser...")
+    print("Press Ctrl+C to stop\n")
+    
+    import webbrowser
+    webbrowser.open('http://localhost:5173')
+    
+    try:
+        from frontend import create_app
+        app = create_app()
+        # Suppress Flask's default logging
+        import logging
+        log = logging.getLogger('werkzeug')
+        log.setLevel(logging.WARNING)
+        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
+    except Exception as e:
+        print(f"Failed to start dashboard: {e}")
+        import traceback
+        traceback.print_exc()
+        return
+
+
+# ---------------------------------------------------------------------------
+# Desktop GUI Mode
+# ---------------------------------------------------------------------------
+
+def run_gui_mode():
+    """Run the FRIDAY desktop GUI - opens native window"""
+    print("\n" + "="*50)
+    print("FRIDAY AI - DESKTOP GUI")
+    print("="*50)
+    print("\nLaunching desktop application...")
+    print("Window should open automatically\n")
+    
+    from friday_gui.desktop_gui import main
+    main()  # This blocks until window closes
+    
+    print("\nGUI closed")
+
+
+# ---------------------------------------------------------------------------
+# Text Mode
+# ---------------------------------------------------------------------------
+
 def run_text_mode():
     """Run Friday in text-based mode (no voice)."""
     print("\n" + "="*50)
@@ -176,7 +241,13 @@ def main():
     parser = argparse.ArgumentParser(description="Friday AI Assistant")
     parser.add_argument('-t', '--text', action='store_true', help='Run in text mode (no voice)')
     parser.add_argument('-v', '--voice', action='store_true', help='Run in voice mode (default)')
+    parser.add_argument('-u', '--gui', action='store_true', help='Launch desktop GUI with voice')
     args = parser.parse_args()
+    
+    # Run desktop GUI if requested
+    if args.gui or '-u' in sys.argv:
+        run_gui_mode()
+        return
     
     # Run text mode if requested
     if args.text or '-t' in sys.argv:
@@ -318,7 +389,7 @@ def main():
         finally:
             _bot_lock.release()
 
-    def on_user_speech(text: str):
+    def on_user_speech(text: str, confidence: float = 1.0):
         if not text:
             return
         print(f"You: {text}")

@@ -43,6 +43,10 @@ WEBSITE_MAP = {
     "amazon": "https://amazon.com",
     "tiktok": "https://tiktok.com",
     "browser": "https://google.com",
+    "email": "https://gmail.com",
+    "emails": "https://gmail.com",
+    "my emails": "https://gmail.com",
+    "my email": "https://gmail.com",
 }
 
 
@@ -305,6 +309,31 @@ class AppManager:
             webbrowser.open(app_name)
             return {"success": True, "method": "url", "url": app_name}
         
+        # Priority desktop apps - try these explicitly before generic search
+        priority_desktop = {
+            "whatsapp": ["WhatsApp.exe", "WhatsApp"],
+            "whats app": ["WhatsApp.exe", "WhatsApp"],
+            "whatsup": ["WhatsApp.exe", "WhatsApp"],
+            "watsapp": ["WhatsApp.exe", "WhatsApp"],
+            "facebook": ["facebook.exe", ""],  # No desktop app, will skip
+            "fb": ["facebook.exe", ""],
+        }
+        
+        if app_lower in priority_desktop:
+            for exe in priority_desktop[app_lower]:
+                if not exe:
+                    break
+                try:
+                    import subprocess
+                    result = subprocess.run(["where", exe], capture_output=True, text=True, timeout=5)
+                    if result.returncode == 0:
+                        exe_path = result.stdout.strip().split('\n')[0]
+                        if exe_path:
+                            os.startfile(exe_path)
+                            return {"success": True, "method": "desktop_priority", "app": app_name, "path": exe_path}
+                except:
+                    pass
+        
         # FIRST: Try to find and launch desktop app using AppLauncher
         launcher = get_launcher()
         result = launcher.launch_app(app_name)
@@ -314,8 +343,8 @@ class AppManager:
         
         # SECOND: Check if it's a known website - only if app not found
         for site, url in WEBSITE_MAP.items():
-            # Match if exact match OR as whole word
-            if app_lower == site or f" {site}" in app_lower or app_lower.startswith(f"{site} "):
+            # Match if exact match OR contains the site name (handles "open facebook", "facebook", etc.)
+            if app_lower == site or site in app_lower:
                 webbrowser.open(url)
                 return {"success": True, "method": "website", "app": site, "url": url}
         

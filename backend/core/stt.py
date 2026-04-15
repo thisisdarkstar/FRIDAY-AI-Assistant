@@ -33,8 +33,8 @@ class SpeechToText:
         self.channels = 1
         
         self.vad_aggressiveness = 2  # More strict VAD
-        self.silence_threshold_ms = 3500  # Longer silence to trigger (3.5 seconds)
-        self.min_recording_ms = 1500  # Minimum recording time (1.5 seconds)
+        self.silence_threshold_ms = 2000  # 2 seconds silence to trigger
+        self.min_recording_ms = 800  # Minimum recording time (0.8 seconds)
         
         self.frames_per_block = int(self.samplerate * self.block_duration)
         self.silence_threshold_frames = int(self.silence_threshold_ms / (self.block_duration * 1000))
@@ -106,8 +106,9 @@ class SpeechToText:
                         silence_frames += 1
                     
                     # Transcribe after enough audio OR after long silence
-                    # Minimum 120 blocks (~3.6s) OR silence 100 frames (~3s) with 50 blocks (~1.5s) audio
-                    if len(audio_buffer) >= 120 or (silence_frames > 100 and len(audio_buffer) >= 50):
+                    # Use configurable thresholds: ~2s silence or ~0.8s min audio
+                    min_audio_blocks = int(self.min_recording_ms / (self.block_duration * 1000))
+                    if len(audio_buffer) >= min_audio_blocks * 3 or (silence_frames > self.silence_threshold_frames and len(audio_buffer) >= min_audio_blocks):
                         audio_data = np.concatenate(audio_buffer).flatten().astype(np.float32)
                         self._transcribe_audio(audio_data, callback)
                         audio_buffer = []
@@ -160,11 +161,41 @@ class SpeechToText:
                     "scrap": "screenshot",
                     "snap": "screenshot",
                     "snip": "screenshot",
-                    # Thank you variations
+                    # Thank you variations (Indian English)
                     "tank you": "thank you",
                     "tanks you": "thank you",
                     "thank u": "thank you",
                     "thanks u": "thank you",
+                    "thanq you": "thank you",
+                    "thnx": "thanks",
+                    "thx": "thanks",
+                    "tq": "thank you",
+                    # Common Indian English / misheard
+                    "premise": "premium",
+                    "close the edges": "close edge",
+                    "close the edge": "close edge",
+                    "close microsoft edge": "close edge",
+                    "close ms edge": "close edge",
+                    # App name variations (Indian English)
+                    "whats up": "whatsapp",
+                    "whatsup": "whatsapp",
+                    "watsapp": "whatsapp",
+                    "wats up": "whatsapp",
+                    "face book": "facebook",
+                    "faces book": "facebook",
+                    "open what's up": "open whatsapp",
+                    # Browser commands
+                    "close the page": "close the tab",
+                    "close page": "close tab",
+                    # Exit/quit to close
+                    "exit ": "close ",
+                    "quit ": "close ",
+                    # Email corrections
+                    "check my emails": "check my emails",
+                    "check my email": "check my emails",
+                    "check emails": "check my emails",
+                    "check e-mail": "check my emails",
+                    "emails": "emails",
                 }
                 for wrong, correct in corrections.items():
                     if wrong in clean_result:
@@ -173,7 +204,7 @@ class SpeechToText:
                         logger.info(f"Corrected '{wrong}' to '{correct}'")
                 
                 # Filter common false positives
-                false_positives = ["you", "yeah", "yep", "nope", "okay", "ok", "uh", "um", "ah", "oh", "thank", "thanks", "sorry", "please", "hey", "welcome"]
+                false_positives = ["you", "yeah", "yep", "nope", "okay", "ok", "uh", "um", "ah", "oh", "thank", "thanks", "sorry", "please", "hey", "welcome", "ya", "yup", "nope", "k", "kk", "hmm", "huh", "huhu", "whats up", "what's up", "hi", "hello", "good morning", "good evening", "good night"]
                 if clean_result in false_positives:
                     logger.info(f"Ignoring false positive: {result}")
                     return
@@ -209,7 +240,7 @@ class SpeechToText:
                 
                 logger.info(f"Transcribed: {result} ({confidence:.2f})")
                 if callback:
-                    callback(result)
+                    callback(result, confidence)
                     
         except Exception as e:
             logger.error(f"Transcription error: {e}")

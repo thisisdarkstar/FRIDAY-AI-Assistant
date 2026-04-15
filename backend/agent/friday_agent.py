@@ -75,7 +75,7 @@ class DecisionClassifier:
     YOUTUBE_KEYWORDS = ["youtube", "watch", "video"]
     CONTENT_KEYWORDS = ["write", "email", "essay", "letter", "compose"]
     REMINDER_KEYWORDS = ["remind", "alarm", "schedule", "notify"]
-    WINDOW_KEYWORDS = ["minimize", "maximize", "window", "move window", "resize"]
+    WINDOW_KEYWORDS = ["minimize", "maximize", "window", "move window", "resize", "switch to", "switch app", "close tab", "next tab", "previous tab", "new tab", "activate", "app by name"]
     SCREENSHOT_KEYWORDS = ["screenshot", "capture screen", "take photo", "screen shot", "take a screenshot"]
     CLIPBOARD_KEYWORDS = ["copy", "paste", "clipboard", "copy text"]
     FILES_KEYWORDS = ["read file", "write file", "delete file", "create folder", "list files", "list the files", "show files", "files in"]
@@ -739,12 +739,10 @@ class FridayAgent:
             return "Screen locked." if result.get("success") else "Failed to lock screen."
         
         if "sleep" in action_lower:
-            # Check if user wants FRIDAY to sleep (go back to trigger mode) vs PC sleep
-            sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday"]
-            if any(phrase in action_lower for phrase in sleep_phrases):
+            sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "good night"]
+            if any(phrase in query.lower() for phrase in sleep_phrases):
                 return "FRIDAY_SLEEP"
-            result = sleep_pc()
-            return "Going to sleep." if result.get("success") else "Failed to sleep."
+            return None
         
         if "info" in action_lower or "system" in action_lower:
             info = system_info()
@@ -787,8 +785,15 @@ class FridayAgent:
         return f"Could not find {target}."
     
     def _handle_close(self, target: str) -> str:
-        """Handle close app commands."""
+        """Handle close/exit app commands."""
         from backend.tools.apps import close_app
+        
+        # Handle both "close app" and "exit app"
+        target_clean = target.strip().lower()
+        if target_clean.startswith("exit "):
+            target = target_clean[5:].strip()  # Remove "exit " prefix
+        elif target_clean.startswith("quit "):
+            target = target_clean[5:].strip()
         
         result = close_app(target.strip())
         return f"Closing {target}." if result.get("success") else f"Could not close: {target}"
@@ -875,11 +880,69 @@ class FridayAgent:
         """Handle window management commands."""
         from backend.tools.window import (
             minimize_window, maximize_window, close_window,
-            move_window, resize_window, list_windows, get_active_window
+            move_window, resize_window, list_windows, get_active_window,
+            close_browser_tab, switch_browser_tab, switch_to_browser_tab,
+            open_new_browser_tab, close_app_by_name, minimize_app_by_name, maximize_app_by_name,
+            switch_to_app, switch_to_previous_app, activate_app_by_name
         )
         
         action_lower = action.lower()
         
+        # Browser tab operations
+        if "close" in action_lower and ("tab" in action_lower or "browser" in action_lower):
+            result = close_browser_tab()
+            return "Tab closed." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "next tab" in action_lower or ("switch" in action_lower and "next" in action_lower):
+            result = switch_browser_tab("next")
+            return "Switched to next tab." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "previous tab" in action_lower or "prev tab" in action_lower or ("switch" in action_lower and "previous" in action_lower):
+            result = switch_browser_tab("previous")
+            return "Switched to previous tab." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        # "switch to tab 3" or "go to tab 3"
+        import re
+        tab_match = re.search(r'tab\s+(\d+)', action_lower)
+        if tab_match:
+            tab_num = int(tab_match.group(1))
+            result = switch_to_browser_tab(tab_num)
+            return f"Switched to tab {tab_num}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "new tab" in action_lower or "open new tab" in action_lower:
+            # Check if there's a URL in the action
+            url_match = re.search(r'(https?://[^\s]+)', action)
+            url = url_match.group(1) if url_match else ""
+            result = open_new_browser_tab(url)
+            return "New tab opened." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        # App-specific operations (minimize/maximize/close app by name)
+        if "close" in action_lower and not "tab" in action_lower:
+            # Extract app name from "close edge" or "close the edge"
+            app_match = re.search(r'close\s+(?:the\s+)?(.+?)(?:\s|$)', action_lower)
+            if app_match:
+                app_name = app_match.group(1).strip()
+                if app_name and app_name not in ["window", "tab", "browser"]:
+                    result = close_app_by_name(app_name)
+                    return f"Closed {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "minimize" in action_lower:
+            app_match = re.search(r'minimize\s+(?:the\s+)?(.+?)(?:\s|$)', action_lower)
+            if app_match:
+                app_name = app_match.group(1).strip()
+                if app_name and app_name not in ["window"]:
+                    result = minimize_app_by_name(app_name)
+                    return f"Minimized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "maximize" in action_lower or "expand" in action_lower:
+            app_match = re.search(r'(?:maximize|expand)\s+(?:the\s+)?(.+?)(?:\s|$)', action_lower)
+            if app_match:
+                app_name = app_match.group(1).strip()
+                if app_name and app_name not in ["window"]:
+                    result = maximize_app_by_name(app_name)
+                    return f"Maximized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        # General window operations
         if "minimize" in action_lower or "minimise" in action_lower:
             result = minimize_window()
             return "Window minimized." if result.get("success") else f"Failed: {result.get('error')}"
@@ -904,6 +967,24 @@ class FridayAgent:
             if win.get("success"):
                 return f"Active window: {win.get('title', 'Unknown')}"
             return "No active window."
+        
+        # Switch to app by name or switch apps
+        if "switch to" in action_lower or ("switch" in action_lower and "app" in action_lower):
+            # Check for "switch to [app name]"
+            app_match = re.search(r'switch to\s+(?:the\s+)?(.+?)(?:\s|$)', action_lower)
+            if app_match:
+                app_name = app_match.group(1).strip()
+                if app_name:
+                    result = activate_app_by_name(app_name)
+                    return f"Switched to {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+            else:
+                # Just "switch app" or "switch to next app"
+                result = switch_to_app()
+                return "Switched to next app." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "previous" in action_lower and ("app" in action_lower or "window" in action_lower):
+            result = switch_to_previous_app()
+            return "Switched to previous app." if result.get("success") else f"Failed: {result.get('error')}"
         
         return "Window command not recognized. Try: minimize, maximize, close, or list windows."
     
@@ -1299,6 +1380,40 @@ If uncertain what to do, ask for clarification or respond conversationally.
                     elif query_lower.startswith("close "):
                         app_name = query_lower[6:].strip()
                         action_lines = [f"close_app {app_name}"]
+                
+                # Check for switch to app / activate app
+                if "switch to " in query_lower or "activate " in query_lower:
+                    import re
+                    match = re.search(r'(?:switch to|activate)\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
+                    if match:
+                        app_name = match.group(1).strip()
+                        action_lines = [f"window activate_app_by_name {app_name}"]
+                
+                # Check for minimize/maximize specific app
+                if "minimize " in query_lower:
+                    import re
+                    match = re.search(r'minimize\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
+                    if match:
+                        app_name = match.group(1).strip()
+                        action_lines = [f"window minimize_app_by_name {app_name}"]
+                
+                if "maximize " in query_lower or "expand " in query_lower:
+                    import re
+                    match = re.search(r'(?:maximize|expand)\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
+                    if match:
+                        app_name = match.group(1).strip()
+                        action_lines = [f"window maximize_app_by_name {app_name}"]
+                
+                # Check for browser tab operations
+                if "close" in query_lower and ("tab" in query_lower or "browser" in query_lower):
+                    action_lines = ["window close_browser_tab"]
+                elif "next tab" in query_lower or "switch tab" in query_lower:
+                    action_lines = ["window switch_browser_tab next"]
+                elif "previous tab" in query_lower:
+                    action_lines = ["window switch_browser_tab previous"]
+                elif "new tab" in query_lower or "open new tab" in query_lower:
+                    action_lines = ["window open_new_browser_tab"]
+
                 if any(kw in query_lower for kw in ["current", "system", "cpu", "ram", "memory", "battery", "stats"]):
                     if "time" not in query_lower:
                         action_lines = ["get_system_info"]
@@ -1365,9 +1480,12 @@ If uncertain what to do, ask for clarification or respond conversationally.
         """Execute a single action and return result."""
         action_lower = action_line.lower()
         
-        # Check for FRIDAY_SLEEP
-        if "friday_sleep" in action_lower:
+        # Check for FRIDAY_SLEEP - explicit sleep commands only
+        sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "friday goodnight"]
+        if any(phrase in action_lower for phrase in sleep_phrases):
             return "FRIDAY_SLEEP"
+        
+        # Open app
         
         # Open app
         if action_line.startswith("open_app ") or action_line.startswith("open "):
@@ -1578,8 +1696,60 @@ If uncertain what to do, ask for clarification or respond conversationally.
                         import os
                         path = os.path.join(result.get("dir", ""), matched[0])
                         open_app(path)
-                        return f"Opening {matched[0]}."
-            return f"Could not find screenshot: {filename}"
+                        return f"Opened {matched[0]}."
+                return f"Could not find screenshot: {filename}"
+        
+        # Window operations - browser tabs
+        if action_line.startswith("window close_browser_tab"):
+            from backend.tools.window import close_browser_tab
+            result = close_browser_tab()
+            return "Tab closed." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if "window switch_browser_tab" in action_line:
+            from backend.tools.window import switch_browser_tab
+            direction = "next" if "next" in action_line else "previous"
+            result = switch_browser_tab(direction)
+            return f"Switched to {direction} tab." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if action_line.startswith("window open_new_browser_tab"):
+            from backend.tools.window import open_new_browser_tab
+            result = open_new_browser_tab()
+            return "New tab opened." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        # Window operations - app control
+        if action_line.startswith("window activate_app_by_name "):
+            app_name = action_line.replace("window activate_app_by_name", "").strip()
+            if app_name:
+                from backend.tools.window import activate_app_by_name
+                result = activate_app_by_name(app_name)
+                return f"Switched to {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if action_line.startswith("window minimize_app_by_name "):
+            app_name = action_line.replace("window minimize_app_by_name", "").strip()
+            if app_name:
+                from backend.tools.window import minimize_app_by_name
+                result = minimize_app_by_name(app_name)
+                return f"Minimized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if action_line.startswith("window maximize_app_by_name "):
+            app_name = action_line.replace("window maximize_app_by_name", "").strip()
+            if app_name:
+                from backend.tools.window import maximize_app_by_name
+                result = maximize_app_by_name(app_name)
+                return f"Maximized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if action_line.startswith("window switch_to_app"):
+            from backend.tools.window import switch_to_app
+            result = switch_to_app()
+            return "Switched to next app." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        if action_line.startswith("window switch_to_previous_app"):
+            from backend.tools.window import switch_to_previous_app
+            result = switch_to_previous_app()
+            return "Switched to previous app." if result.get("success") else f"Failed: {result.get('error')}"
+        
+        # No recognized action - let chatbot handle it
+        return None
         
         # System info
         if "system_info" in action_line or "system info" in action_line:

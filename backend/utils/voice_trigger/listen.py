@@ -43,10 +43,10 @@ logger.propagate = False
 # Configuration
 # ---------------------------------------------------------------------------
 TRIGGER_WORD = "friday"
-MODEL_SIZE   = "base"   # 'base' for better accuracy (upgraded from 'tiny')
+MODEL_SIZE   = "small"   # Upgraded for better accuracy
 DEVICE       = "cpu"     # use cpu for reliability
 COMPUTE_TYPE = "int8"    # use int8 for compatibility
-CONFIDENCE_THRESHOLD = 0.65  # Minimum confidence to accept wake word
+CONFIDENCE_THRESHOLD = 0.5  # Lowered for better activation
 
 
 # ---------------------------------------------------------------------------
