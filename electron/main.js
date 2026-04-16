@@ -1,5 +1,4 @@
 const { app, BrowserWindow } = require('electron');
-const path = require('path');
 const log = require('electron-log');
 
 log.transports.file.level = 'info';
@@ -20,6 +19,30 @@ function createWindow() {
     },
     title: 'FRIDAY AI',
     show: false
+  });
+
+  // Handle ALL permissions (including microphone for speech recognition)
+  mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
+    // Allow all permissions for speech recognition
+    const allowedPermissions = [
+      'media',
+      'speechRecognition', 
+      'notifications',
+      'geolocation',
+      'fullscreen',
+      'midi',
+      'pointerLock'
+    ];
+    if (allowedPermissions.includes(permission)) {
+      callback(true);
+    } else {
+      callback(true); // Allow all for testing
+    }
+  });
+
+  // Also set default permissions
+  mainWindow.webContents.session.setPermissionCheckHandler((webContents, permission) => {
+    return true; // Allow all
   });
 
   mainWindow.once('ready-to-show', () => {

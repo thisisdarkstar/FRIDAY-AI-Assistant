@@ -185,6 +185,62 @@ def run_gui_mode():
 
 
 # ---------------------------------------------------------------------------
+# Electron Mode
+# ---------------------------------------------------------------------------
+
+def run_electron_mode():
+    """Run FRIDAY with Electron desktop app"""
+    import subprocess
+    import os
+    
+    print("\n" + "="*50)
+    print("FRIDAY AI - ELECTRON MODE")
+    print("="*50)
+    
+    # Start Flask server
+    print("\nStarting server...")
+    flask_thread = threading.Thread(target=_run_flask_background, daemon=True)
+    flask_thread.start()
+    time.sleep(3)
+    
+    # Verify server
+    import requests
+    try:
+        r = requests.get('http://127.0.0.1:5173/api/system', timeout=2)
+        if r.status_code == 200:
+            print("Server ready!")
+    except:
+        print("Server not ready yet, continuing...")
+    
+    # Launch Electron
+    electron_dir = os.path.join(os.path.dirname(__file__), "electron")
+    print("\nStarting Electron...")
+    
+    try:
+        subprocess.Popen(["npm", "start"], cwd=electron_dir, shell=True)
+        print("Electron app starting...")
+        
+        # Keep running
+        while True:
+            time.sleep(1)
+    except Exception as e:
+        print(f"Failed to start Electron: {e}")
+
+
+def _run_flask_background():
+    """Run Flask in background"""
+    try:
+        from frontend import create_app
+        app = create_app()
+        import logging
+        log = logging.getLogger('werkzeug')
+        log.setLevel(logging.WARNING)
+        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
+    except Exception as e:
+        print(f"Flask error: {e}")
+
+
+# ---------------------------------------------------------------------------
 # Text Mode
 # ---------------------------------------------------------------------------
 
@@ -242,7 +298,13 @@ def main():
     parser.add_argument('-t', '--text', action='store_true', help='Run in text mode (no voice)')
     parser.add_argument('-v', '--voice', action='store_true', help='Run in voice mode (default)')
     parser.add_argument('-u', '--gui', action='store_true', help='Launch desktop GUI with voice')
+    parser.add_argument('-e', '--electron', action='store_true', help='Launch with Electron desktop app')
     args = parser.parse_args()
+    
+    # Run Electron mode if requested
+    if args.electron or '-e' in sys.argv:
+        run_electron_mode()
+        return
     
     # Run desktop GUI if requested
     if args.gui or '-u' in sys.argv:

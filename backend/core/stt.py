@@ -176,7 +176,7 @@ class SpeechToText:
                     "close the edge": "close edge",
                     "close microsoft edge": "close edge",
                     "close ms edge": "close edge",
-                    # App name variations (Indian English)
+# App name variations (Indian English)
                     "whats up": "whatsapp",
                     "whatsup": "whatsapp",
                     "watsapp": "whatsapp",
@@ -184,18 +184,14 @@ class SpeechToText:
                     "face book": "facebook",
                     "faces book": "facebook",
                     "open what's up": "open whatsapp",
+                    # Quit/close commands
+                    "quit whatsapp": "close whatsapp",
+                    "quit whats app": "close whatsapp",
+                    "exit whatsapp": "close whatsapp",
+                    "exit whats app": "close whatsapp",
                     # Browser commands
                     "close the page": "close the tab",
                     "close page": "close tab",
-                    # Exit/quit to close
-                    "exit ": "close ",
-                    "quit ": "close ",
-                    # Email corrections
-                    "check my emails": "check my emails",
-                    "check my email": "check my emails",
-                    "check emails": "check my emails",
-                    "check e-mail": "check my emails",
-                    "emails": "emails",
                 }
                 for wrong, correct in corrections.items():
                     if wrong in clean_result:
@@ -203,16 +199,16 @@ class SpeechToText:
                         result = result.replace(wrong, correct)
                         logger.info(f"Corrected '{wrong}' to '{correct}'")
                 
-                # Filter common false positives
-                false_positives = ["you", "yeah", "yep", "nope", "okay", "ok", "uh", "um", "ah", "oh", "thank", "thanks", "sorry", "please", "hey", "welcome", "ya", "yup", "nope", "k", "kk", "hmm", "huh", "huhu", "whats up", "what's up", "hi", "hello", "good morning", "good evening", "good night"]
+                # Filter common false positives (greeting words are allowed for FRIDAY wake word)
+                false_positives = ["you", "yeah", "yep", "nope", "okay", "ok", "uh", "um", "ah", "oh", "sorry", "please", "welcome", "ya", "yup", "k", "kk", "hmm", "huh", "huhu"]
                 if clean_result in false_positives:
                     logger.info(f"Ignoring false positive: {result}")
                     return
                 
-                # Ignore phrases that are just greetings/thanks/acknowledgments
+                # Ignore phrases that are just acknowledgments (not greetings to FRIDAY)
                 greeting_thanks = [
                     "thank you", "thanks you", "thank u", "thanks a lot", "thank you very much",
-                    "you're welcome", "welcome", "no problem", "it's okay", "sure", "yeah", "yep", "nope",
+                    "you're welcome", "welcome", "no problem", "it's okay", "sure",
                     "ok", "okay", "alright", "got it", "understood", "i see"
                 ]
                 if clean_result in greeting_thanks:

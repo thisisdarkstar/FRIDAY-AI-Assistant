@@ -785,15 +785,17 @@ class FridayAgent:
         return f"Could not find {target}."
     
     def _handle_close(self, target: str) -> str:
-        """Handle close/exit app commands."""
+        """Handle close/exit/quit app commands."""
         from backend.tools.apps import close_app
         
-        # Handle both "close app" and "exit app"
+        # Handle "close app", "exit app", "quit app"
         target_clean = target.strip().lower()
         if target_clean.startswith("exit "):
-            target = target_clean[5:].strip()  # Remove "exit " prefix
+            target = target_clean[5:].strip()
         elif target_clean.startswith("quit "):
             target = target_clean[5:].strip()
+        elif target_clean.startswith("close "):
+            target = target_clean[6:].strip()
         
         result = close_app(target.strip())
         return f"Closing {target}." if result.get("success") else f"Could not close: {target}"
@@ -1416,7 +1418,9 @@ If uncertain what to do, ask for clarification or respond conversationally.
 
                 if any(kw in query_lower for kw in ["current", "system", "cpu", "ram", "memory", "battery", "stats"]):
                     if "time" not in query_lower:
-                        action_lines = ["get_system_info"]
+                        from backend.tools.system import system_info
+                        stats = system_info()
+                        return f"CPU: {stats.get('cpu_percent', 'N/A')}%, RAM: {stats.get('memory_percent', 'N/A')}%, Battery: {stats.get('battery', 'N/A')}%"
                 
                 # Check for time queries
                 elif "time" in query_lower or "what time" in query_lower:
