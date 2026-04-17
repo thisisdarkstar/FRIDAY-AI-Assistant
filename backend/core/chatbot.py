@@ -14,12 +14,12 @@ Features:
 
 Usage:
     # As a module
-    from backend.Chatbot import FridayBot
+    from backend.core.chatbot import FridayBot
     bot = FridayBot()
     response = bot.chat("Hello!")
 
     # As a script
-    python -m backend.Chatbot
+    python -m backend.core.chatbot
 """
 
 import os

@@ -22,8 +22,8 @@ def get_llm_client() -> OpenAI:
     global _llm_client
     
     if _llm_client is None:
-        endpoint = os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1")
-        api_key = os.getenv("LLM_API_KEY", "lm-studio")
+        endpoint = os.getenv("LLM_ENDPOINT", os.getenv("OPENAI_API_BASE", "http://localhost:1234/v1"))
+        api_key = os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", "lm-studio"))
         timeout = float(os.getenv("LLM_TIMEOUT", "30.0"))
         
         _llm_client = OpenAI(
@@ -47,7 +47,7 @@ def chat_completion(
     client = get_llm_client()
     
     if model is None:
-        model = os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct")
+        model = os.getenv("LLM_MODEL", os.getenv("MODEL_NAME", "qwen2.5-1.5b-instruct"))
     
     try:
         response = client.chat.completions.create(
@@ -72,7 +72,7 @@ def chat_stream(messages: list, model: str = None, temperature: float = 0.7) -> 
     client = get_llm_client()
     
     if model is None:
-        model = os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct")
+        model = os.getenv("LLM_MODEL", os.getenv("MODEL_NAME", "qwen2.5-1.5b-instruct"))
     
     try:
         stream = client.chat.completions.create(

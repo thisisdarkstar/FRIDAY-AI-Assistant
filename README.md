@@ -11,34 +11,40 @@ FRIDAY is an all-rounder voice-operated AI agent capable of:
 
 ### Voice Commands
 - **Wake Word**: Say "Friday" to activate
-- Text mode available with `-t` flag
-- Voice mode with `-v` flag
+- Text mode: `python main.py -t`
+- Voice mode: `python main.py -v` (default)
+- Web UI mode: `python main.py -u` (Chrome browser)
+- Electron mode: `python main.py -e`
 
 ### System Controls
-- Volume: "set volume to 50%", "increase volume", "decrease volume"
-- Brightness: "set brightness to 80%", "increase brightness", "maximum brightness"
-- Power: "shutdown", "restart", "lock", "sleep"
+- Volume: "set volume to 50%", "increase volume", "decrease volume", "mute", "unmute"
+- Brightness: "set brightness to 80%", "increase brightness", "dim screen"
+- Power: "shutdown", "restart", "lock", "sleep", "hibernate"
 
 ### App Management
 - Open apps: "open chrome", "open whatsapp", "open notepad"
-- Close apps: "close chrome", "close whatsapp"
+- Close apps: "close chrome", "quit whatsapp", "exit edge"
 - Multi-commands: "open chrome and whatsapp"
 
+### Window Management
+- Browser tabs: "close tab", "next tab", "previous tab", "go to tab 3"
+- Window operations: "minimize", "maximize", "restore", "close window"
+- App switching: "switch to chrome", "focus on edge", "bring whatsapp to front"
+- App control: "minimize chrome", "maximize edge", "close spotify"
+
 ### Screenshots
-- Take screenshot: "screenshot", "take a screenshot"
-- Open last screenshot: "open the screenshot"
-- Take and open: "screenshot and open it"
-- Close screenshot: "close the screenshot" (closes image viewer)
-- Delete screenshot: "delete the screenshot"
-- List screenshots: "list screenshots"
+- Take screenshot: "screenshot", "take a screenshot", "capture screen"
+- Take and open: "screenshot and open it", "take a screenshot and open"
+- Open latest: "open the screenshot", "open latest screenshot"
+- List screenshots: "list screenshots", "show all screenshots"
+- Delete: "delete screenshot", "delete all screenshots"
+- Close viewer: "close screenshot"
 
-### Camera
-- Take a picture: "take a selfie", "take a picture", "take a pic"
-
-### Other Commands
-- Web search: "search for Python tutorials"
-- Get time: "what's the time?"
-- System info: "system info"
+### Queries
+- Time/Date: "what's the time?", "what day is it?"
+- Weather: "what's the weather in London?"
+- System info: "system info", "cpu usage", "battery status"
+- Web search: "search for Python tutorials", "who is Elon Musk"
 
 ## Setup
 
@@ -60,7 +66,9 @@ python -m venv pyenv
 pip install -r requirements.txt
 ```
 
-3. Start LM Studio and load a model (qwen2.5-1.5b-instruct recommended)
+3. Start LM Studio and load a model:
+   - Default: `qwen2.5-1.5b-instruct`
+   - Ensure server is running at `http://localhost:1234/v1`
 
 ### Running
 
@@ -68,47 +76,77 @@ pip install -r requirements.txt
 # Text mode
 .\pyenv\Scripts\python.exe main.py -t
 
-# Voice mode
+# Voice mode (default)
 .\pyenv\Scripts\python.exe main.py -v
+
+# Web UI mode
+.\pyenv\Scripts\python.exe main.py -u
+
+# Electron mode
+.\pyenv\Scripts\python.exe main.py -e
 ```
 
 ## Project Structure
 
 ```
 python_ai_agent/
-├── main.py                 # Entry point
+├── main.py                     # Entry point (-t text, -v voice, -u UI, -e Electron)
 ├── backend/
 │   ├── agent/
-│   │   └── friday_agent.py    # Main agent logic
+│   │   └── friday_agent.py     # Main agent logic
 │   ├── core/
-│   │   ├── llm.py             # LLM integration
-│   │   ├── stt.py             # Speech-to-text
-│   │   └── tts.py             # Text-to-speech
+│   │   ├── llm.py              # LLM integration
+│   │   ├── stt.py              # Speech-to-text (Whisper)
+│   │   ├── tts.py              # Text-to-speech (edge-tts)
+│   │   ├── model.py            # LLM decision classifier (brain)
+│   │   └── chatbot.py          # FridayBot standalone chatbot
 │   ├── tools/
-│   │   ├── apps.py            # App launcher/closer
-│   │   ├── system.py           # Volume, brightness control
-│   │   └── screenshot.py      # Screenshot tools
-│   └── utils/
-│       ├── prompts.py          # LLM prompts
-│       └── voices.py           # TTS voice selection
-└── pyenv/                     # Virtual environment
+│   │   ├── apps.py             # App launcher/closer
+│   │   ├── system.py           # Volume, brightness (pycaw)
+│   │   ├── window.py           # Window management
+│   │   ├── screenshot.py       # Screenshot tools
+│   │   └── ...
+│   ├── utils/
+│   │   ├── intent_router.py    # Deterministic intent routing
+│   │   ├── prompts.py           # LLM prompts & fewshots
+│   │   └── voices.py            # TTS voice selection (female only)
+│   ├── config/
+│   │   └── llm_config.py       # LLM configuration management
+│   └── data/
+│       ├── screenshots/        # Screenshot storage
+│       └── tts_cache/          # TTS audio cache
+├── frontend/
+│   ├── templates/index.html    # Web UI
+│   └── static/                 # CSS, JS
+├── electron/                   # Electron app
+├── tests/
+│   ├── test_intents_comprehensive.py  # Intent routing tests
+│   └── test_llm_benchmark.py          # LLM benchmark
+└── pyenv/                      # Virtual environment
 ```
 
 ## Configuration
 
-- **TTS Voice**: Edit `backend/utils/voices.py` to change voice
-- **LLM Model**: Configure in LM Studio
+- **TTS Voice**: Edit `backend/utils/voices.py` - 14 female voices available
+- **LLM Model**: Configure in `backend/config/llm_config.py` or .env file
 - **Screenshots**: Saved to `backend/data/screenshots`
+- **Intent Routing**: `backend/utils/intent_router.py` (deterministic regex)
+- **LLM Prompts**: `backend/utils/prompts.py` (preamble + fewshots)
 
 ## Troubleshooting
 
-### Voice not detecting
-- Check microphone permissions
-- Try adjusting VAD settings in `stt.py`
-
 ### LLM not responding
-- Ensure LM Studio is running
-- Check API endpoint configuration
+- Ensure LM Studio is running with model loaded
+- Check API endpoint (default: `http://localhost:1234/v1`)
+- Verify .env configuration
 
 ### Apps not opening
-- Add app aliases in `apps.py` if needed
+- Add app path aliases in `backend/tools/apps.py`
+
+### Volume/Brightness not working
+- Requires Windows audio API (pycaw)
+- Run as administrator for system-wide control
+
+### TTS not speaking
+- Check edge-tts is installed
+- Verify audio output device is working

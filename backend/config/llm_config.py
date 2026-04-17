@@ -73,9 +73,9 @@ class LLMConfig:
     
     def __init__(self):
         self._provider = os.getenv("LLM_PROVIDER", self.DEFAULT_PROVIDER).lower()
-        self._model = os.getenv("LLM_MODEL", "")
+        self._model = os.getenv("LLM_MODEL", os.getenv("MODEL_NAME", ""))
         self._api_key = os.getenv("LLM_API_KEY", "")
-        self._endpoint = os.getenv("LLM_ENDPOINT", "")
+        self._endpoint = os.getenv("LLM_ENDPOINT", os.getenv("OPENAI_API_BASE", ""))
         self._temperature = float(os.getenv("LLM_TEMPERATURE", "0.7"))
         self._max_tokens = int(os.getenv("LLM_MAX_TOKENS", "1500"))
         self._timeout = float(os.getenv("LLM_TIMEOUT", "30"))

@@ -43,10 +43,10 @@ logger.propagate = False
 # Configuration
 # ---------------------------------------------------------------------------
 TRIGGER_WORD = "friday"
-MODEL_SIZE   = "small"   # Upgraded for better accuracy
-DEVICE       = "cpu"     # use cpu for reliability
-COMPUTE_TYPE = "int8"    # use int8 for compatibility
-CONFIDENCE_THRESHOLD = 0.5  # Lowered for better activation
+MODEL_SIZE = os.getenv("TRIGGER_MODEL_SIZE", "base")
+DEVICE = os.getenv("TRIGGER_DEVICE", "cpu")
+COMPUTE_TYPE = os.getenv("TRIGGER_COMPUTE_TYPE", "int8")
+CONFIDENCE_THRESHOLD = float(os.getenv("TRIGGER_CONFIDENCE_THRESHOLD", "0.35"))
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +75,7 @@ def wait_for_trigger(trigger_word: str = TRIGGER_WORD,
     logger.info(f"[VoiceTrigger] Initializing model '{model_size}' on '{device}' with {compute_type}…")
 
     try:
-        stt = SpeechToText(model_size=model_size, device=device, compute_type=compute_type)
+        stt = SpeechToText(model_size=model_size, device=device, compute_type=compute_type, mode="wake")
     except Exception as e:
         logger.error(f"[VoiceTrigger] Could not initialise SpeechToText: {e}")
         return None, False
@@ -104,7 +104,7 @@ def wait_for_trigger(trigger_word: str = TRIGGER_WORD,
     logger.info("[VoiceTrigger] Press Ctrl+C to exit.")
 
     try:
-        stt.start_listening(callback=_on_speech)   # blocks here
+        stt.start_listening(callback=_on_speech, mode="wake")   # blocks here
     except KeyboardInterrupt:
         logger.info("\n[VoiceTrigger] Interrupted by user.")
         stt.stop()

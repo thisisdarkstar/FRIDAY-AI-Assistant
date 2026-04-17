@@ -4,7 +4,6 @@ Uses AppLauncher for better app discovery and website fallback
 """
 
 import os
-import sys
 import shutil
 import subprocess
 import logging
@@ -315,9 +314,13 @@ class AppManager:
             "whats app": ["WhatsApp.exe", "WhatsApp"],
             "whatsup": ["WhatsApp.exe", "WhatsApp"],
             "watsapp": ["WhatsApp.exe", "WhatsApp"],
-            "facebook": ["facebook.exe", ""],  # No desktop app, will skip
-            "fb": ["facebook.exe", ""],
         }
+        
+        # Check WEBSITE_MAP first for known sites - skip desktop app search
+        for site, url in WEBSITE_MAP.items():
+            if app_lower == site or site in app_lower:
+                webbrowser.open(url)
+                return {"success": True, "method": "website", "app": site, "url": url}
         
         if app_lower in priority_desktop:
             for exe in priority_desktop[app_lower]:
@@ -340,13 +343,6 @@ class AppManager:
         
         if result.get("success"):
             return result
-        
-        # SECOND: Check if it's a known website - only if app not found
-        for site, url in WEBSITE_MAP.items():
-            # Match if exact match OR contains the site name (handles "open facebook", "facebook", etc.)
-            if app_lower == site or site in app_lower:
-                webbrowser.open(url)
-                return {"success": True, "method": "website", "app": site, "url": url}
         
         # THIRD: If not found, try Google search
         try:

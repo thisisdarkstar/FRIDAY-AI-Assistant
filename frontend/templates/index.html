@@ -3,16 +3,36 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>FRIDAY AI - Dashboard</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤖</text></svg>">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=20260417">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='glow' x1='0%25' y1='0%25' x2='100%25' y2='100%25'><stop offset='0%25' style='stop-color:%2300f0ff;stop-opacity:1'/><stop offset='100%25' style='stop-color:%2300a8ff;stop-opacity:1'/></linearGradient></defs><circle cx='50' cy='50' r='45' fill='%230a0e17' stroke='url(%23glow)' stroke-width='3'/><circle cx='50' cy='42' r='15' fill='none' stroke='url(%23glow)' stroke-width='2'/><path d='M35 60 Q50 75 65 60' fill='none' stroke='url(%23glow)' stroke-width='2' stroke-linecap='round'/><circle cx='40' cy='38' r='3' fill='%2300f0ff'/><circle cx='60' cy='38' r='3' fill='%2300f0ff'/></svg>">
 </head>
 <body>
     <div class="app-container">
         <!-- Header -->
         <header class="header">
             <div class="logo">
-                <span class="logo-icon">🤖</span>
+                <span class="logo-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60" width="36" height="36">
+                        <defs>
+                            <linearGradient id="logoGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" style="stop-color:#00f0ff;stop-opacity:1"/>
+                                <stop offset="100%" style="stop-color:#00a8ff;stop-opacity:1"/>
+                            </linearGradient>
+                        </defs>
+                        <circle cx="30" cy="30" r="28" fill="#0a0e17" stroke="url(#logoGlow)" stroke-width="2"/>
+                        <circle cx="30" cy="26" r="10" fill="none" stroke="url(#logoGlow)" stroke-width="1.5"/>
+                        <path d="M20 38 Q30 48 40 38" fill="none" stroke="url(#logoGlow)" stroke-width="1.5" stroke-linecap="round"/>
+                        <circle cx="24" cy="24" r="2" fill="#00f0ff"/>
+                        <circle cx="36" cy="24" r="2" fill="#00f0ff"/>
+                        <circle cx="30" cy="12" r="1.5" fill="#00f0ff" opacity="0.6"/>
+                        <circle cx="18" cy="18" r="1.5" fill="#00f0ff" opacity="0.4"/>
+                        <circle cx="42" cy="18" r="1.5" fill="#00f0ff" opacity="0.4"/>
+                    </svg>
+                </span>
                 <span class="logo-text">FRIDAY AI</span>
             </div>
             <div class="header-actions">
@@ -46,8 +66,8 @@
                             <span>Volume</span>
                         </div>
                         <div class="slider-container">
-                            <input type="range" id="volumeSlider" min="0" max="100" value="50" class="slider">
-                            <span class="slider-value" id="volumeValue">50%</span>
+                            <input type="range" id="volumeSlider" min="0" max="100" value="0" class="slider">
+                            <span class="slider-value" id="volumeValue">--%</span>
                         </div>
                     </div>
 
@@ -58,8 +78,8 @@
                             <span>Brightness</span>
                         </div>
                         <div class="slider-container">
-                            <input type="range" id="brightnessSlider" min="0" max="100" value="50" class="slider">
-                            <span class="slider-value" id="brightnessValue">50%</span>
+                            <input type="range" id="brightnessSlider" min="0" max="100" value="0" class="slider">
+                            <span class="slider-value" id="brightnessValue">--%</span>
                         </div>
                     </div>
 
@@ -69,9 +89,12 @@
                             <span class="status-icon">🎤</span>
                             <span>TTS Voice</span>
                         </div>
-                        <select id="voiceSelect" class="voice-select">
-                            <option value="">Loading voices...</option>
-                        </select>
+                        <div class="voice-control">
+                            <select id="voiceSelect" class="voice-select">
+                                <option value="">Loading voices...</option>
+                            </select>
+                            <button id="testVoiceBtn" class="icon-btn" title="Test Voice">🔊</button>
+                        </div>
                     </div>
 
                     <!-- CPU -->
@@ -83,7 +106,7 @@
                         <div class="progress-bar">
                             <div class="progress-fill" id="cpuBar" style="width: 0%"></div>
                         </div>
-                        <span class="progress-value" id="cpuValue">0%</span>
+                        <span class="progress-value" id="cpuValue">--%</span>
                     </div>
 
                     <!-- RAM -->
@@ -95,7 +118,7 @@
                         <div class="progress-bar">
                             <div class="progress-fill" id="ramBar" style="width: 0%"></div>
                         </div>
-                        <span class="progress-value" id="ramValue">0%</span>
+                        <span class="progress-value" id="ramValue">--%</span>
                     </div>
 
                     <!-- Battery -->
@@ -107,7 +130,7 @@
                         <div class="progress-bar">
                             <div class="progress-fill" id="batteryBar" style="width: 0%"></div>
                         </div>
-                        <span class="progress-value" id="batteryValue">0%</span>
+                        <span class="progress-value" id="batteryValue">--%</span>
                     </div>
                 </aside>
 
@@ -174,9 +197,28 @@
 
             <!-- Command History -->
             <section class="history-section">
-                <h3>Command History</h3>
+                <div class="section-header">
+                    <h3>Command History</h3>
+                    <div class="section-actions">
+                        <button class="icon-btn" id="clearHistory" title="Clear History">🗑️</button>
+                    </div>
+                </div>
                 <div class="history-list" id="historyList">
                     <p class="empty-history">No commands yet</p>
+                </div>
+            </section>
+
+            <!-- Screenshots Gallery -->
+            <section class="screenshots-section">
+                <div class="section-header">
+                    <h3>Screenshots</h3>
+                    <div class="section-actions">
+                        <button class="icon-btn" id="refreshScreenshots" title="Refresh">🔄</button>
+                        <button class="icon-btn danger" id="deleteAllScreenshots" title="Delete All">🗑️</button>
+                    </div>
+                </div>
+                <div class="screenshots-grid" id="screenshotsGrid">
+                    <p class="empty-screenshots">No screenshots yet</p>
                 </div>
             </section>
         </main>
@@ -233,6 +275,6 @@
         </div>
     </div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=20260417"></script>
 </body>
 </html>

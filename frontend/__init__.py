@@ -97,10 +97,114 @@ def handle_brightness():
         logger.error(f"Brightness error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
+
+# ---------------------------------------------------------------------------
+# Screenshot API Endpoints
+# ---------------------------------------------------------------------------
+
+@app.route('/api/screenshots', methods=['GET'])
+def get_screenshots():
+    """Get list of all screenshots"""
+    try:
+        from backend.tools.screenshot import list_screenshots
+        result = list_screenshots()
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"List screenshots error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/screenshots/<int:screenshot_index>/thumbnail')
+def get_screenshot_thumbnail(screenshot_index):
+    """Get screenshot thumbnail as base64"""
+    try:
+        from backend.tools.screenshot import list_screenshots
+        import base64
+        import os
+        
+        result = list_screenshots()
+        if not result.get("success") or not result.get("files"):
+            return jsonify({'error': 'No screenshots'}), 404
+        
+        files = result["files"]
+        if 0 < screenshot_index <= len(files):
+            filepath = files[screenshot_index - 1].get("path")
+            with open(filepath, 'rb') as f:
+                img_data = base64.b64encode(f.read()).decode('utf-8')
+            ext = os.path.splitext(filepath)[1].lower()
+            mime = 'image/png' if ext == '.png' else 'image/jpeg'
+            return jsonify({'success': True, 'data': f'data:{mime};base64,{img_data}'})
+        return jsonify({'error': 'Screenshot not found'}), 404
+    except Exception as e:
+        logger.error(f"Thumbnail error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/screenshots/<int:screenshot_index>/open', methods=['POST'])
+def open_screenshot_index(screenshot_index):
+    """Open a specific screenshot by index"""
+    try:
+        from backend.tools.screenshot import list_screenshots, open_screenshot
+        result = list_screenshots()
+        if result.get("success") and result.get("files"):
+            files = result["files"]
+            if 0 < screenshot_index <= len(files):
+                filename = files[screenshot_index - 1].get("name")
+                open_result = open_screenshot(filename)
+                return jsonify(open_result)
+        return jsonify({'success': False, 'error': 'Screenshot not found'}), 404
+    except Exception as e:
+        logger.error(f"Open screenshot error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/screenshots/<int:screenshot_index>/delete', methods=['POST'])
+def delete_screenshot_index(screenshot_index):
+    """Delete a specific screenshot by index"""
+    try:
+        from backend.tools.screenshot import list_screenshots, delete_screenshot
+        result = list_screenshots()
+        if result.get("success") and result.get("files"):
+            files = result["files"]
+            if 0 < screenshot_index <= len(files):
+                filename = files[screenshot_index - 1].get("name")
+                delete_result = delete_screenshot(filename)
+                return jsonify(delete_result)
+        return jsonify({'success': False, 'error': 'Screenshot not found'}), 404
+    except Exception as e:
+        logger.error(f"Delete screenshot error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/screenshots/delete_all', methods=['POST'])
+def delete_all_screenshots_api():
+    """Delete all screenshots"""
+    try:
+        from backend.tools.screenshot import delete_all_screenshots
+        result = delete_all_screenshots()
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Delete all screenshots error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/screenshots/latest', methods=['GET'])
+def get_latest_screenshot():
+    """Get latest screenshot info"""
+    try:
+        from backend.tools.screenshot import list_screenshots
+        result = list_screenshots()
+        if result.get("success") and result.get("files") and len(result["files"]) > 0:
+            return jsonify({'success': True, 'latest': result["files"][0]})
+        return jsonify({'success': False, 'error': 'No screenshots found'})
+    except Exception as e:
+        logger.error(f"Latest screenshot error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 # ---------------------------------------------------------------------------
 # FRIDAY Command API
 # ---------------------------------------------------------------------------
-
 @app.route('/api/command', methods=['POST'])
 def execute_command():
     """Execute a FRIDAY command"""
@@ -110,6 +214,19 @@ def execute_command():
         
         if not query:
             return jsonify({'success': False, 'error': 'Empty query'}), 400
+
+        from backend.utils.voice_normalization import is_tts_interrupt
+
+        if is_tts_interrupt(query, source="text"):
+            from backend.core.tts import stop_current
+
+            stop_current()
+            return jsonify({
+                'success': True,
+                'query': query,
+                'response': 'Stopping speech.',
+                'interrupted_tts': True,
+            })
         
         # Import and use FRIDAY agent
         from backend.agent.friday_agent import FridayAgent
@@ -147,6 +264,8 @@ def execute_action(action):
             'brightness_up': lambda: adjust_brightness(min(100, get_brightness_level() + 10)),
             'brightness_down': lambda: adjust_brightness(max(0, get_brightness_level() - 10)),
             'camera': lambda: {'success': True},  # Placeholder - would open camera app
+            'sleep': lambda: {'success': True},  # Sleep mode - handled via command
+            'copy': lambda: {'success': True},  # Clipboard - handled via command
         }
         
         if action in actions:
@@ -191,9 +310,35 @@ def process_voice_command():
     try:
         data = request.get_json() or {}
         query = data.get('transcription', '').strip()
+        sensitivity = int(data.get('sensitivity', 5))
         
         if not query:
             return jsonify({'success': False, 'error': 'No transcription'}), 400
+
+        from backend.utils.voice_normalization import analyze_transcript, is_tts_interrupt
+
+        analysis = analyze_transcript(query, mode='command', sensitivity=sensitivity)
+        if is_tts_interrupt(analysis.normalized_text or query, source='voice'):
+            from backend.core.tts import stop_current
+
+            stop_current()
+            with _voice_lock:
+                _voice_state['transcription'] = analysis.normalized_text or query
+                _voice_state['response'] = 'Stopping speech.'
+            return jsonify({
+                'success': True,
+                'query': analysis.normalized_text or query,
+                'response': 'Stopping speech.',
+                'interrupted_tts': True,
+            })
+
+        if analysis.should_ignore:
+            return jsonify({
+                'success': True,
+                'ignored': True,
+                'reason': analysis.ignore_reason,
+                'normalized': analysis.normalized_text,
+            })
         
         # Initialize agent if needed
         _init_voice_agent()
@@ -202,24 +347,24 @@ def process_voice_command():
             return jsonify({'success': False, 'error': 'Agent not available'}), 500
         
         # Process the command
-        logger.info(f"Processing voice command: {query}")
+        logger.info(f"Processing voice command: {analysis.normalized_text}")
         
-        response = _voice_agent.process(query)
+        response = _voice_agent.process(analysis.normalized_text)
         
         with _voice_lock:
-            _voice_state['transcription'] = query
+            _voice_state['transcription'] = analysis.normalized_text
             _voice_state['response'] = response
         
         # Try to speak the response
         try:
             from backend.core.tts import speak
-            speak(response, gender="female")
+            speak(response)
         except Exception as e:
             logger.warning(f"TTS failed: {e}")
         
         return jsonify({
             'success': True,
-            'query': query,
+            'query': analysis.normalized_text,
             'response': response
         })
         
@@ -229,19 +374,20 @@ def process_voice_command():
 
 @app.route('/api/tts', methods=['POST'])
 def tts_endpoint():
-    """Use edge-tts for better quality voice output"""
+    """Speak text using the configured local-first TTS provider."""
     try:
         data = request.get_json() or {}
         text = data.get('text', '')
-        voice = data.get('voice', 'en-US-AriaNeural')
+        voice = data.get('voice')
+        provider = data.get('provider')
         
         if not text:
             return jsonify({'success': False, 'error': 'No text provided'}), 400
         
         from backend.core.tts import speak
-        speak(text, voice=voice)
+        request_id = speak(text, voice=voice, provider=provider)
         
-        return jsonify({'success': True})
+        return jsonify({'success': True, 'request_id': request_id})
     except Exception as e:
         logger.error(f"TTS error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -251,11 +397,59 @@ def tts_endpoint():
 def tts_stop():
     """Stop TTS playback"""
     try:
-        from backend.core.tts import stop
-        stop()
+        from backend.core.tts import stop_current
+        stop_current()
         return jsonify({'success': True})
     except Exception as e:
         logger.error(f"TTS stop error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/tts/status')
+def tts_status():
+    """Get current TTS playback state."""
+    try:
+        from backend.core.tts import get_status
+        return jsonify({'success': True, **get_status()})
+    except Exception as e:
+        logger.error(f"TTS status error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/voices')
+def list_tts_voices():
+    """Return the curated voice catalog."""
+    try:
+        from backend.core.tts import get_voices
+        return jsonify({'success': True, **get_voices()})
+    except Exception as e:
+        logger.error(f"Voices error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/voice/normalize', methods=['POST'])
+def normalize_voice_text():
+    """Normalize browser STT text using the shared backend rules."""
+    try:
+        data = request.get_json() or {}
+        text = data.get('text', '')
+        mode = data.get('mode', 'command')
+        sensitivity = int(data.get('sensitivity', 5))
+
+        from backend.utils.voice_normalization import analyze_transcript, is_tts_interrupt
+
+        analysis = analyze_transcript(text, mode=mode, sensitivity=sensitivity)
+        return jsonify({
+            'success': True,
+            'raw_text': analysis.raw_text,
+            'normalized_text': analysis.normalized_text,
+            'should_ignore': analysis.should_ignore,
+            'ignore_reason': analysis.ignore_reason,
+            'wake_word_detected': analysis.wake_word_detected,
+            'interrupt_detected': is_tts_interrupt(analysis.normalized_text or text, source='voice'),
+        })
+    except Exception as e:
+        logger.error(f"Voice normalize error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -276,11 +470,11 @@ def get_settings():
     try:
         import os
         from dotenv import load_dotenv
-        load_dotenv()
+        load_dotenv(override=True)
         
         return jsonify({
-            'api_endpoint': os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1'),
-            'model_name': os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct'),
+            'api_endpoint': os.getenv('LLM_ENDPOINT', os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1')),
+            'model_name': os.getenv('LLM_MODEL', os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct')),
         })
     except Exception as e:
         logger.error(f"Get settings error: {e}")
@@ -294,7 +488,7 @@ def update_settings():
         from dotenv import load_dotenv
         import os
         
-        load_dotenv()
+        load_dotenv(override=True)
         
         data = request.get_json() or {}
         api_endpoint = data.get('api_endpoint', '')
@@ -315,8 +509,10 @@ def update_settings():
         
         # Update with new values
         if api_endpoint:
+            env_vars['LLM_ENDPOINT'] = api_endpoint
             env_vars['OPENAI_API_BASE'] = api_endpoint
         if model_name:
+            env_vars['LLM_MODEL'] = model_name
             env_vars['MODEL_NAME'] = model_name
             
         # Write back
@@ -325,7 +521,7 @@ def update_settings():
                 f.write(f"{key}={val}\n")
         
         # Reload for current session
-        load_dotenv()
+        load_dotenv(env_path, override=True)
         
         return jsonify({'success': True})
     except Exception as e:

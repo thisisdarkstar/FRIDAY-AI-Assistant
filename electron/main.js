@@ -2,11 +2,14 @@ const { app, BrowserWindow } = require('electron');
 const log = require('electron-log');
 
 log.transports.file.level = 'info';
+log.transports.console.level = 'debug';
 log.info('FRIDAY AI starting...');
 
 let mainWindow;
 
 function createWindow() {
+  log.info('Creating window...');
+  
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -15,34 +18,30 @@ function createWindow() {
     backgroundColor: '#0a0e17',
     webPreferences: {
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      webSecurity: false,
+      allowRunningInsecureContent: true,
+      preload: __dirname + '/preload.js',
     },
     title: 'FRIDAY AI',
     show: false
   });
 
-  // Handle ALL permissions (including microphone for speech recognition)
   mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
-    // Allow all permissions for speech recognition
+    log.info('Permission request:', permission);
     const allowedPermissions = [
       'media',
-      'speechRecognition', 
-      'notifications',
-      'geolocation',
-      'fullscreen',
-      'midi',
-      'pointerLock'
+      'mediaKeySystem',
+      'microphone',
+      'speechRecognition',
+      'speechRecognitionPrivate'
     ];
-    if (allowedPermissions.includes(permission)) {
-      callback(true);
-    } else {
-      callback(true); // Allow all for testing
-    }
+    callback(allowedPermissions.includes(permission));
   });
 
-  // Also set default permissions
   mainWindow.webContents.session.setPermissionCheckHandler((webContents, permission) => {
-    return true; // Allow all
+    log.info('Permission check:', permission);
+    return ['media', 'microphone', 'speechRecognition'].includes(permission);
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -50,7 +49,21 @@ function createWindow() {
     log.info('Window ready');
   });
 
-  mainWindow.loadURL('http://localhost:5173');
+  mainWindow.loadURL('http://localhost:5173').then(() => {
+    log.info('Page loaded successfully');
+  }).catch((err) => {
+    log.error('Failed to load page:', err);
+  });
+
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+    log.error('Failed to load:', errorCode, errorDescription);
+  });
+
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    if (level >= 2) { // warnings and errors
+      log.warn('Console:', message);
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -58,6 +71,14 @@ function createWindow() {
 
   log.info('Loading FRIDAY dashboard...');
 }
+
+app.commandLine.appendSwitch('js-flags', '--expose-gc --enable-web-speech-api');
+app.commandLine.appendSwitch('enable-features', 'WebSpeechAPI,SpeechRecognition');
+app.commandLine.appendSwitch('enable-experimental-web-platform-features');
+app.commandLine.appendSwitch('allow-file-access-from-files');
+app.commandLine.appendSwitch('disable-site-isolation-trials');
+app.commandLine.appendSwitch('no-sandbox');
+app.commandLine.appendSwitch('disable-gpu-sandbox');
 
 app.whenReady().then(() => {
   log.info('App ready');

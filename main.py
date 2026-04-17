@@ -5,7 +5,6 @@ import subprocess
 import threading
 import random
 import re
-import string
 import signal
 import argparse
 import time
@@ -119,17 +118,13 @@ def _face_auth_subprocess(timeout: int = 15) -> str | None:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Stop-word check
-# ---------------------------------------------------------------------------
-_STOP_WORDS    = ["shut up", "stop", "quiet", "silence", "pause", "shh", "enough", "be quiet", "that's enough", "ok stop", "okay stop"]
-_STOP_PATTERN  = re.compile(
-    r'\b(' + '|'.join(re.escape(w) for w in _STOP_WORDS) + r')\b'
-)
-
 def _is_stop_command(text: str) -> bool:
-    cleaned = text.lower().translate(str.maketrans("", "", string.punctuation)).strip()
-    return bool(_STOP_PATTERN.search(cleaned))
+    try:
+        from backend.utils.voice_normalization import is_tts_interrupt
+        return is_tts_interrupt(text, source="voice")
+    except Exception:
+        cleaned = re.sub(r"[^\w\s]", "", text.lower()).strip()
+        return cleaned in {"stop", "quiet", "quit", "be quiet", "shut up", "thats enough", "enough"}
 
 
 # ---------------------------------------------------------------------------
@@ -148,22 +143,49 @@ def run_web_dashboard():
     print("Opening http://localhost:5173 in your browser...")
     print("Press Ctrl+C to stop\n")
     
-    import webbrowser
-    webbrowser.open('http://localhost:5173')
+    import os
+    import subprocess
+    import threading
+    import time
     
-    try:
+    # Try to open Chrome in app mode (like desktop_gui does)
+    chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+    
+    if os.path.exists(chrome_path):
+        browser_cmd = [chrome_path, "--app=http://localhost:5173", "--new-window"]
+    elif os.path.exists(edge_path):
+        browser_cmd = [edge_path, "--app=http://localhost:5173", "--new-window"]
+    else:
+        import webbrowser
+        webbrowser.open_new('http://localhost:5173')
+        browser_cmd = None
+    
+    # Start Flask server
+    def start_server():
         from frontend import create_app
         app = create_app()
-        # Suppress Flask's default logging
         import logging
         log = logging.getLogger('werkzeug')
         log.setLevel(logging.WARNING)
         app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
-    except Exception as e:
-        print(f"Failed to start dashboard: {e}")
-        import traceback
-        traceback.print_exc()
-        return
+    
+    flask_thread = threading.Thread(target=start_server, daemon=True)
+    flask_thread.start()
+    time.sleep(2)
+    
+    # Open browser
+    if browser_cmd:
+        subprocess.Popen(browser_cmd)
+    else:
+        import webbrowser
+        webbrowser.open_new('http://localhost:5173')
+    
+    print("FRIDAY is now open! Press Ctrl+C to stop.\n")
+    
+    # Keep running
+    while True:
+        time.sleep(1)
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +321,13 @@ def main():
     parser.add_argument('-v', '--voice', action='store_true', help='Run in voice mode (default)')
     parser.add_argument('-u', '--gui', action='store_true', help='Launch desktop GUI with voice')
     parser.add_argument('-e', '--electron', action='store_true', help='Launch with Electron desktop app')
+    parser.add_argument('-w', '--web', action='store_true', help='Run web dashboard only')
     args = parser.parse_args()
+    
+    # Run web dashboard if requested
+    if args.web or '-w' in sys.argv:
+        run_web_dashboard()
+        return
     
     # Run Electron mode if requested
     if args.electron or '-e' in sys.argv:
@@ -308,7 +336,7 @@ def main():
     
     # Run desktop GUI if requested
     if args.gui or '-u' in sys.argv:
-        run_gui_mode()
+        run_web_dashboard()
         return
     
     # Run text mode if requested
@@ -349,7 +377,7 @@ def main():
         stt, triggered = wait_for_trigger()
         _stt_instance = stt
     except BaseException as e:
-        logger.critical("Voice trigger failed: %e", e)
+        logger.critical("Voice trigger failed: %s", e)
         sys.exit(1)
 
     if _shutdown_requested or triggered is False:
@@ -378,7 +406,7 @@ def main():
 
     greeting = _greeting_for("Boss")
     print(f"{greeting}\n")
-    speak(greeting, gender="female")
+    speak(greeting, gender="female", block=True)
 
 
     # ------------------------------------------------------------------
@@ -388,6 +416,7 @@ def main():
 
     # Only one chatbot request at a time.
     _bot_lock = threading.Lock()
+    sleep_requested = threading.Event()
     
     # Use a class to avoid global scope issues with threads
     class State:
@@ -424,42 +453,40 @@ def main():
                 # Check for FRIDAY sleep command
                 if response == "FRIDAY_SLEEP":
                     print("Friday: Going to sleep. Say 'Friday' to wake me up.")
-                    speak("Going to sleep. Say Friday to wake me up.", gender="female")
-                    stt.stop()
-                    # Instead of restarting everything, just wait for trigger
-                    time.sleep(1)
+                    _state.is_speaking = True
                     try:
-                        from backend.utils.voice_trigger.listen import wait_for_trigger
-                        new_stt, triggered = wait_for_trigger()
-                        if triggered:
-                            print("\nActivated!")
-                            speak("I'm back, Boss.", gender="female")
-                            # Continue with existing stt
-                            stt.start_listening(callback=on_user_speech)
-                    except Exception as e:
-                        print(f"Failed to re-enter trigger mode: {e}")
+                        speak("Going to sleep. Say Friday to wake me up.", gender="female", block=True)
+                    finally:
+                        _state.is_speaking = False
+                    sleep_requested.set()
+                    stt.stop()
                     return
                 print(f"Friday: {response}")
-                # Speak WITHOUT blocking - to allow user input while speaking
                 _state.is_speaking = True
-                speak(response, gender="female")
-                # Don't wait - let user interrupt
-                _state.is_speaking = False
+                try:
+                    speak(response, gender="female", block=True)
+                finally:
+                    _state.is_speaking = False
         except Exception as e:
             logger.error("process_response: %s", e)
-            _is_speaking = False
+            _state.is_speaking = False
         finally:
             _bot_lock.release()
 
     def on_user_speech(text: str, confidence: float = 1.0):
         if not text:
             return
-        print(f"You: {text}")
 
         if _is_stop_command(text):
+            print(f"You: {text}")
             stop_tts()
             return
 
+        if _state.is_speaking:
+            logger.info("Ignoring input while speaking: %s", text)
+            return
+
+        print(f"You: {text}")
         threading.Thread(target=process_response, args=(text,), daemon=True).start()
 
 
@@ -467,16 +494,44 @@ def main():
 
     farewell = "Goodbye, Boss."
 
-    print(f"Listening...\n")
+    while not _shutdown_requested:
+        print(f"Listening...\n")
+        try:
+            stt.start_listening(callback=on_user_speech, mode="command")
+        except KeyboardInterrupt:
+            print(f"\n{farewell}")
+            stt.stop()
+            break
+        except Exception as e:
+            logger.error("Runtime error: %s", e)
+            stt.stop()
+            break
 
-    try:
-        stt.start_listening(callback=on_user_speech)
-    except KeyboardInterrupt:
-        print(f"\n{farewell}")
-        stt.stop()
-    except Exception as e:
-        logger.error("Runtime error: %s", e)
-        stt.stop()
+        if _shutdown_requested:
+            break
+
+        if not sleep_requested.is_set():
+            break
+
+        sleep_requested.clear()
+        print("\nFriday AI - Say 'Friday' to activate\n")
+        try:
+            from backend.utils.voice_trigger.listen import wait_for_trigger
+            stt, triggered = wait_for_trigger()
+            _stt_instance = stt
+        except Exception as e:
+            logger.error("Failed to re-enter trigger mode: %s", e)
+            break
+
+        if not triggered or stt is None:
+            break
+
+        print("\nActivated!\n")
+        _state.is_speaking = True
+        try:
+            speak("I'm back, Boss.", gender="female", block=True)
+        finally:
+            _state.is_speaking = False
 
 
 if __name__ == "__main__":

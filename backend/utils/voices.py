@@ -1,67 +1,136 @@
 """
-Collection of High-Quality Edge-TTS Voices
-
-Usage:
-    from backend.utils.voices import VOICE_MALE, VOICE_FEMALE, LIST_ALL_VOICES
+Curated local-first TTS voice catalog.
 """
 
-# ==========================================
-# FULL REFERENCE LIST
-# ==========================================
+from __future__ import annotations
 
-MALE_VOICES = {
-    # ENGLISH US - Most natural
-    "guy": "en-US-GuyNeural",             # Natural, conversational (BEST)
-    "christopher": "en-US-ChristopherNeural", # Calm, professional
-    "eric": "en-US-EricNeural",           # Energetic, helpful
-    "stefan": "en-US-SteffanNeural",      # Warm, trustworthy
-    "jason": "en-US-JasonNeural",         # Deep, clear
-    "derick": "en-US-DerrickNeural",      # Friendly
-    
-    # ENGLISH UK
-    "ryan": "en-GB-RyanNeural",
-    "thomas": "en-GB-ThomasNeural",
+from dataclasses import dataclass, asdict
+import os
+from typing import Dict, List
+
+
+@dataclass(frozen=True)
+class VoiceProfile:
+    voice_id: str
+    label: str
+    gender: str
+    piper_model: str
+    edge_voice: str
+    locale: str = "en-US"
+
+
+VOICE_PROFILES: Dict[str, VoiceProfile] = {
+    # English US - Female
+    "aria": VoiceProfile(
+        voice_id="aria",
+        label="Aria (US) - Professional",
+        gender="female",
+        piper_model="",
+        edge_voice="en-US-AriaNeural",
+    ),
+    "jenny": VoiceProfile(
+        voice_id="jenny",
+        label="Jenny (US) - Standard Assistant",
+        gender="female",
+        piper_model="",
+        edge_voice="en-US-JennyNeural",
+    ),
+    "ava": VoiceProfile(
+        voice_id="ava",
+        label="Ava (US) - Creative, Natural",
+        gender="female",
+        piper_model="",
+        edge_voice="en-US-AvaNeural",
+    ),
+    "michelle": VoiceProfile(
+        voice_id="michelle",
+        label="Michelle (US) - Warm",
+        gender="female",
+        piper_model="",
+        edge_voice="en-US-MichelleNeural",
+    ),
+    "emma": VoiceProfile(
+        voice_id="emma",
+        label="Emma (US) - Educational",
+        gender="female",
+        piper_model="",
+        edge_voice="en-US-EmmaNeural",
+    ),
+    "ana": VoiceProfile(
+        voice_id="ana",
+        label="Ana (US) - Soft, Young",
+        gender="female",
+        piper_model="",
+        edge_voice="en-US-AnaNeural",
+    ),
+    # English UK - Female
+    "sonia": VoiceProfile(
+        voice_id="sonia",
+        label="Sonia (UK)",
+        gender="female",
+        piper_model="",
+        edge_voice="en-GB-SoniaNeural",
+    ),
+    "libby": VoiceProfile(
+        voice_id="libby",
+        label="Libby (UK)",
+        gender="female",
+        piper_model="",
+        edge_voice="en-GB-LibbyNeural",
+    ),
+    # English IN - Female
+    "aisha": VoiceProfile(
+        voice_id="aisha",
+        label="Aisha (India)",
+        gender="female",
+        piper_model="",
+        edge_voice="en-IN-AishaNeural",
+    ),
+    # Legacy (for backward compatibility)
+    "friday": VoiceProfile(
+        voice_id="friday",
+        label="FRIDAY (Default)",
+        gender="female",
+        piper_model=os.getenv("PIPER_MODEL_FRIDAY", "en_US-lessac-medium"),
+        edge_voice="en-US-AriaNeural",
+    ),
+    "amy": VoiceProfile(
+        voice_id="amy",
+        label="Amy (Local)",
+        gender="female",
+        piper_model=os.getenv("PIPER_MODEL_AMY", "en_US-amy-medium"),
+        edge_voice="en-US-JennyNeural",
+    ),
+    "danny": VoiceProfile(
+        voice_id="danny",
+        label="Danny (Local - Female)",
+        gender="female",
+        piper_model=os.getenv("PIPER_MODEL_DANNY", "en_US-danny-low"),
+        edge_voice="en-US-JennyNeural",
+    ),
 }
 
-FEMALE_VOICES = {
-    # ENGLISH US - Most natural for AI assistant
-    "aria": "en-US-AriaNeural",           # Professional, clear (BEST)
-    "jenny": "en-US-JennyNeural",         # Standard Assistant
-    "ava": "en-US-AvaNeural",             # Creative, natural
-    "michelle": "en-US-MichelleNeural",   # Warm
-    "emma": "en-US-EmmaNeural",           # Educational
-    "ana": "en-US-AnaNeural",             # Soft, younger
-    
-    # ENGLISH UK
-    "sonia": "en-GB-SoniaNeural",
-    "libby": "en-GB-LibbyNeural",
-}
-
-# ==========================================
-# SELECTED DEFAULTS
-# ==========================================
-
-# Select by Key!
-# Change the string key to switch voices easily.
-# More natural voices: guy, christopher, eric (male) | jenny, aria, ava (female)
-MALE_SELECTION_KEY = "christopher" 
-
-# Female voices - aria is most natural for assistant
-FEMALE_SELECTION_KEY = "aria"
+DEFAULT_VOICE_ID = os.getenv("TTS_DEFAULT_VOICE", "aria")
 
 
-# Validation & Assignment
-VOICE_MALE = MALE_VOICES.get(MALE_SELECTION_KEY, "en-US-EricNeural")
-VOICE_FEMALE = FEMALE_VOICES.get(FEMALE_SELECTION_KEY, "en-US-MichelleNeural")
+def get_voice_profile(voice_id: str | None = None) -> VoiceProfile:
+    if voice_id and voice_id in VOICE_PROFILES:
+        return VOICE_PROFILES[voice_id]
+    return VOICE_PROFILES.get(DEFAULT_VOICE_ID, VOICE_PROFILES["friday"])
 
-def list_all_voices():
-    print("--- MALE VOICES ---")
-    for name, id in MALE_VOICES.items():
-        print(f"{name}: {id}")
-    
-    print("\n--- FEMALE VOICES ---")
-    for name, id in FEMALE_VOICES.items():
-        print(f"{name}: {id}")
+
+def list_voices() -> List[dict]:
+    voices = []
+    for profile in VOICE_PROFILES.values():
+        item = asdict(profile)
+        item["provider"] = "piper"
+        voices.append(item)
+    return voices
+
+
+VOICE_DEFAULT = get_voice_profile(DEFAULT_VOICE_ID).edge_voice
+
 
 if __name__ == "__main__":
-    list_all_voices()
+    for voice in list_voices():
+        print(f"{voice['voice_id']}: {voice['label']} ({voice['piper_model']})")

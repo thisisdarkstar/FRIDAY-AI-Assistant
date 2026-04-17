@@ -3,13 +3,15 @@ System Control Tools - Volume, Brightness, Power, Info
 """
 
 import os
-import sys
 import platform
 import subprocess
 import logging
+import warnings
 from typing import Dict, Any
 
 logger = logging.getLogger(__name__)
+
+warnings.filterwarnings("ignore", message=".*Win32 exception.*")
 
 IS_WINDOWS = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
@@ -37,13 +39,16 @@ class _SystemController:
         """Get current volume (0-100)."""
         if IS_WINDOWS:
             try:
-                from ctypes import cast, POINTER
                 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                from comtypes import CLSCTX_ALL
                 
                 device = AudioUtilities.GetSpeakers()
-                volume = device.EndpointVolume
+                # Activate the endpoint volume interface
+                endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                volume = endpoint.QueryInterface(IAudioEndpointVolume)
                 return int(volume.GetMasterVolumeLevelScalar() * 100)
-            except:
+            except Exception as e:
+                logger.warning(f"pycaw get_volume failed: {e}")
                 pass
         
         if IS_MAC:
@@ -63,10 +68,13 @@ class _SystemController:
         
         if IS_WINDOWS:
             try:
-                from pycaw.pycaw import AudioUtilities
+                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                from comtypes import CLSCTX_ALL
                 
                 device = AudioUtilities.GetSpeakers()
-                volume = device.EndpointVolume
+                # Activate the endpoint volume interface
+                endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                volume = endpoint.QueryInterface(IAudioEndpointVolume)
                 
                 current = volume.GetMasterVolumeLevelScalar()
                 logger.info(f"Current volume: {current * 100:.0f}%")
@@ -97,51 +105,14 @@ class _SystemController:
         
         return {"success": False, "error": "Platform not supported"}
     
-    def mute(self, mute: bool = True) -> Dict[str, Any]:
-        """Mute or unmute."""
-        if IS_WINDOWS:
-            # Try pycaw first
-            try:
-                from ctypes import cast, POINTER
-                from comtypes import CLSCTX_ALL
-                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                
-                devices = AudioUtilities.GetSpeakers()
-                interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                volume = cast(interface, POINTER(IAudioEndpointVolume))
-                volume.SetMute(mute, None)
-                return {"success": True, "muted": mute}
-            except Exception as e:
-                logger.warning(f"pycaw mute failed: {e}")
-            
-            # Fallback to PowerShell
-            try:
-                mute_val = "true" if mute else "false"
-                subprocess.run(
-                    ["powershell", "-Command", f"Set-AudioDevice -PlaybackMute {mute_val}"],
-                    capture_output=True, timeout=5
-                )
-                return {"success": True, "muted": mute, "method": "powershell"}
-            except Exception as e:
-                return {"success": False, "error": str(e)}
-        
-        if IS_MAC:
-            try:
-                subprocess.run(["osascript", "-e", f"set volume input volume {0 if mute else 100}"], timeout=2)
-                return {"success": True, "muted": mute}
-            except:
-                pass
-        
-        return {"success": False, "error": "Platform not supported"}
-    
     def get_brightness(self) -> int:
         """Get brightness (0-100)."""
         if IS_WINDOWS:
             try:
                 import screen_brightness_control as sbc
                 return sbc.get_brightness()[0]
-            except:
-                pass
+            except Exception as exc:
+                logger.warning(f"screen_brightness_control get_brightness failed: {exc}")
         return 50
     
     def set_brightness(self, level: int) -> Dict[str, Any]:
@@ -154,7 +125,25 @@ class _SystemController:
                 sbc.set_brightness(level)
                 return {"success": True, "brightness": level}
             except Exception as e:
-                return {"success": False, "error": str(e)}
+                logger.warning(f"screen_brightness_control set_brightness failed: {e}")
+                try:
+                    subprocess.run(
+                        [
+                            "powershell",
+                            "-Command",
+                            (
+                                "$m=Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods; "
+                                f"$m.WmiSetBrightness(1,{level})"
+                            ),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=True,
+                    )
+                    return {"success": True, "brightness": level, "method": "powershell"}
+                except Exception as fallback_exc:
+                    return {"success": False, "error": str(fallback_exc)}
         
         if IS_MAC:
             try:
@@ -199,15 +188,24 @@ class _SystemController:
             return {"success": False, "error": str(e)}
     
     def sleep(self) -> Dict[str, Any]:
-        """Sleep PC."""
+        """Sleep PC - same as lock (both lock screen)."""
+        return self.lock()
+    
+    def hibernate(self) -> Dict[str, Any]:
+        """Hibernate PC."""
         try:
             if IS_WINDOWS:
-                subprocess.run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0", "1", "0"], check=False)
+                # Hibernate - saves state to disk and powers off
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-Command", 
+                     "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Hibernate', $false, $false)"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
             elif IS_MAC:
-                subprocess.run(["pmset", "sleepnow"], check=False)
+                subprocess.Popen(["pmset", "hibernate"])
             elif IS_LINUX:
-                subprocess.run(["systemctl", "suspend"], check=False)
-            return {"success": True, "action": "sleep"}
+                subprocess.Popen(["systemctl", "hibernate"])
+            return {"success": True, "action": "hibernate"}
         except Exception as e:
             return {"success": False, "error": str(e)}
     
@@ -215,11 +213,11 @@ class _SystemController:
         """Lock screen."""
         try:
             if IS_WINDOWS:
-                subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"], check=False)
+                subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"])
             elif IS_MAC:
-                subprocess.run(["pmset", "displaysleepnow"], check=False)
+                subprocess.Popen(["pmset", "displaysleepnow"])
             elif IS_LINUX:
-                subprocess.run(["loginctl", "lock-session"], check=False)
+                subprocess.Popen(["loginctl", "lock-session"])
             return {"success": True, "action": "lock"}
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -243,22 +241,13 @@ class _SystemController:
 
 _controller = _SystemController()
 
-
 # Public API
 def adjust_volume(level: int) -> Dict[str, Any]:
     return _controller.set_volume(level)
 
 def get_volume_level() -> int:
     """Get current volume level (0-100)."""
-    try:
-        from pycaw.pycaw import AudioUtilities
-        
-        device = AudioUtilities.GetSpeakers()
-        volume = device.EndpointVolume
-        return int(volume.GetMasterVolumeLevelScalar() * 100)
-    except Exception as e:
-        logger.warning(f"get_volume failed: {e}")
-        return 50
+    return _controller.get_volume()
 
 def mute_audio(mute: bool = True) -> Dict[str, Any]:
     return _controller.mute(mute)
@@ -277,6 +266,9 @@ def restart_pc(delay: int = 0) -> Dict[str, Any]:
 
 def sleep_pc() -> Dict[str, Any]:
     return _controller.sleep()
+
+def hibernate_pc() -> Dict[str, Any]:
+    return _controller.hibernate()
 
 def lock_pc() -> Dict[str, Any]:
     return _controller.lock()

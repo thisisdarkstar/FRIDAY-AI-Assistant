@@ -16,7 +16,27 @@ from typing import Dict, Any, Optional, List, Union
 from enum import Enum
 from dataclasses import dataclass
 
+from backend.utils.intent_router import SimpleIntentRoute, route_simple_intents
+
 logger = logging.getLogger(__name__)
+
+SAFE_BRAIN_ACTION_PREFIXES = (
+    "open_app ",
+    "close_app ",
+    "system ",
+    "system_info ",
+    "realtime ",
+    "window ",
+    "screenshot ",
+    "FRIDAY_SLEEP",
+)
+
+
+def _tool_error_suffix(result: Optional[Dict[str, Any]]) -> str:
+    if not result:
+        return ""
+    error = result.get("error")
+    return f" Error: {error}" if error else ""
 
 
 class IntentCategory(Enum):
@@ -91,7 +111,7 @@ class DecisionClassifier:
         """Lazy load Model.py classifier."""
         if self._model_classifier is None:
             try:
-                from backend.Model import classify_query as model_classify
+                from backend.core.model import classify_query as model_classify
                 self._model_classifier = model_classify
             except Exception as e:
                 logger.warning(f"Could not load Model.py classifier: {e}")
@@ -124,10 +144,13 @@ class DecisionClassifier:
                     # Map to enum - expanded to include all categories
                     category_map = {
                         "system": IntentCategory.SYSTEM,
+                        "system_info": IntentCategory.SYSTEM,
                         "realtime": IntentCategory.REALTIME,
                         "general": IntentCategory.GENERAL,
                         "open": IntentCategory.OPEN,
+                        "open_app": IntentCategory.OPEN,
                         "close": IntentCategory.CLOSE,
+                        "close_app": IntentCategory.CLOSE,
                         "play": IntentCategory.PLAY,
                         "youtube": IntentCategory.YOUTUBE,
                         "google": IntentCategory.REALTIME,
@@ -155,8 +178,8 @@ class DecisionClassifier:
                         # Store multiple results for processing
                         return Intent(
                             category=IntentCategory.MULTI,
-                            action=user_input,  # Store original query
-                            raw_query=user_input
+                            action=query,  # Store original query
+                            raw_query=query
                         )
                     
                     if category == IntentCategory.GENERAL:
@@ -358,7 +381,7 @@ class FridayAgent:
     def chatbot(self):
         """Lazy load chatbot."""
         if self._chatbot is None:
-            from backend.Chatbot import FridayBot
+            from backend.core.chatbot import FridayBot
             self._chatbot = FridayBot(self.config)
         return self._chatbot
     
@@ -388,7 +411,8 @@ class FridayAgent:
     def process(self, user_input: str, return_intent: bool = False):
         """
         Process user input and return response.
-        All queries go through the LLM brain for intent clarification.
+        Deterministic routing handles simple commands first, then the LLM
+        handles ambiguous or open-ended requests.
         
         Args:
             user_input: Raw user input string
@@ -397,186 +421,171 @@ class FridayAgent:
         Returns:
             Response string, or tuple (response, intent_category) if return_intent=True
         """
-        # Route through LLM brain for ALL queries to clarify intent
         try:
-            response = self._handle_with_llm(user_input)
-            if return_intent:
-                return response, "llm_brain"
-            return response
+            # Check for capability queries first (before LLM)
+            user_lower = user_input.lower().strip()
+            capability_keywords = [
+                "what can you do", "what are your capabilities", "what can you help with",
+                "help me", "what do you know", "list your commands", "your capabilities",
+                "what things can you help with", "what can you help me with",
+                "what all can you do", "everything you can do", "show me what you can do"
+            ]
+            if any(kw in user_lower for kw in capability_keywords):
+                return self._get_capabilities_response()
             
-        except Exception as e:
-            logger.error(f"Error processing intent: {e}")
-            err_msg = f"I encountered an error: {str(e)}"
-            if return_intent:
-                return err_msg, "error"
-            return err_msg
-            # Handle multi-commands in the query
-            user_input_lower = user_input.lower()
-            
-            # Check for multi-commands - parse manually for better control
-            if " and " in user_input_lower or "," in user_input:
-                # Skip conversational queries
-                conversational_phrases = [
-                    "can you", "could you", "would you", "what", "how", "why", "tell me", 
-                    "by the way", "thanks", "thank you", "sorry", "yes", "no", "okay",
-                    "when did", "when do", "when is", "where", "who", "i need", "i want",
-                    "i'm", "i am", "dont", "don't", "do i", "do you", "but i"
-                ]
-                if any(q in user_input_lower for q in conversational_phrases):
-                    pass
-                else:
-                    # Only parse as multi-command if it starts with open/close and has clear structure
-                    has_action_verb = user_input_lower.startswith("open ") or user_input_lower.startswith("close ")
-                    if not has_action_verb:
-                        pass  # Let LLM handle it
-                    else:
-                        normalized = user_input_lower.replace(" and ", ",").replace(" then ", ",")
-                    parts = normalized.split(",")
-                    
-                    responses = []
-                    for part in parts:
-                        part = part.strip()
-                        if not part:
-                            continue
-                        
-                        # Handle "close X and open Y" pattern
-                        if "close" in part and "open" in part:
-                            # Split into close and open parts
-                            close_open = part.replace("close", " CLOSE ").replace("open", " OPEN ")
-                            subparts = close_open.split(" CLOSE ")
-                            for sp in subparts:
-                                sp = sp.strip()
-                                if not sp:
-                                    continue
-                                if sp.startswith("OPEN "):
-                                    app = sp.replace("OPEN", "").strip()
-                                    if app:
-                                        responses.append(self._handle_open(app))
-                                else:
-                                    # It's a close or standalone
-                                    if "OPEN" in sp:
-                                        sp = sp.split("OPEN")[0].strip()
-                                    if sp:
-                                        responses.append(self._handle_close(sp))
-                        elif part.startswith("open ") or "open " in part:
-                            app = part.replace("open", "").strip()
-                            if app:
-                                responses.append(self._handle_open(app))
-                        elif part.startswith("close ") or "close " in part:
-                            app = part.replace("close", "").strip()
-                            if app:
-                                responses.append(self._handle_close(app))
-                        elif part.startswith("clsoe "):
-                            app = part.replace("clsoe", "").strip()
-                            if app:
-                                responses.append(self._handle_close(app))
-                        else:
-                            # Try as open command
-                            if part:
-                                responses.append(self._handle_open(part))
-                    
-                    if responses:
-                        return " | ".join(responses)
-            
-            response = ""
-            
-            # Handle MULTI category (multiple commands from LLM)
-            if intent.category == IntentCategory.MULTI:
-                # Get results from model classifier which has multiple intents
-                model_result = self.classifier._get_model_classifier()
-                if model_result:
-                    try:
-                        results = model_result(user_input)
-                        if results and len(results) > 1:
-                            responses = []
-                            category_map = {
-                                "open": IntentCategory.OPEN,
-                                "close": IntentCategory.CLOSE,
-                                "system": IntentCategory.SYSTEM,
-                            }
-                            for r in results:
-                                r_parts = r.strip().split(" ", 1)
-                                r_cat = r_parts[0].lower()
-                                r_action = r_parts[1] if len(r_parts) > 1 else r
-                                r_category = category_map.get(r_cat, IntentCategory.OPEN)
-                                single_response = self._execute_single_intent(r_category, r_action)
-                                if single_response:
-                                    responses.append(single_response)
-                            if responses:
-                                return " | ".join(responses)
-                    except:
-                        pass
-                # Fallback - try manual parsing
-                return self._handle_with_llm(user_input)
-            
-            if intent.category == IntentCategory.SYSTEM:
-                response = self._handle_system(intent.action)
-            
-            elif intent.category == IntentCategory.TIME:
-                response = self._handle_time(intent.action)
-            
-            elif intent.category == IntentCategory.WEATHER:
-                response = self._handle_weather(intent.action)
-            
-            elif intent.category == IntentCategory.OPEN:
-                response = self._handle_open(intent.action)
-            
-            elif intent.category == IntentCategory.CLOSE:
-                response = self._handle_close(intent.action)
-            
-            elif intent.category == IntentCategory.REALTIME:
-                response = self._handle_realtime(intent.action)
-            
-            elif intent.category == IntentCategory.YOUTUBE:
-                response = self._handle_youtube(intent.action)
-            
-            elif intent.category == IntentCategory.IMAGE:
-                response = self._handle_image(intent.action)
-            
-            elif intent.category == IntentCategory.PLAY:
-                response = self._handle_play(intent.action)
-            
-            elif intent.category == IntentCategory.COMPLEX:
-                response = self._handle_complex(user_input)
-            
-            elif intent.category == IntentCategory.CONTENT:
-                response = self._handle_content(user_input)
-            
-            elif intent.category == IntentCategory.WINDOW:
-                response = self._handle_window(intent.action)
-            
-            elif intent.category == IntentCategory.SCREENSHOT:
-                response = self._handle_screenshot(intent.action)
-            
-            elif intent.category == IntentCategory.CLIPBOARD:
-                response = self._handle_clipboard(intent.action)
-            
-            elif intent.category == IntentCategory.FILES:
-                response = self._handle_files(intent.action)
-            
-            elif intent.category == IntentCategory.DOWNLOAD:
-                response = self._handle_download(intent.action)
-            
-            elif intent.category == IntentCategory.AUTOMATION:
-                response = self._handle_automation(intent.action)
-            
-            elif intent.category == IntentCategory.CODE:
-                response = self._handle_code(user_input)
-            
+            routes = route_simple_intents(user_input, source="text")
+            if routes:
+                response = self._handle_deterministic_routes(routes)
+                intent_name = ", ".join(route.canonical_action for route in routes)
             else:
-                # Use LLM brain to handle the query
-                response = self._handle_with_llm(user_input)
-            
+                brain_actions = self._classify_with_brain(user_input)
+                actionable_brain_actions = [
+                    action for action in brain_actions if not action.lower().startswith("general")
+                ]
+
+                if actionable_brain_actions and all(
+                    action == "FRIDAY_SLEEP" or action.startswith(SAFE_BRAIN_ACTION_PREFIXES)
+                    for action in actionable_brain_actions
+                ):
+                    response = self._handle_brain_actions(actionable_brain_actions)
+                    intent_name = ", ".join(actionable_brain_actions)
+                elif brain_actions and all(action.lower().startswith("general") for action in brain_actions):
+                    response = self._handle_chat(user_input)
+                    intent_name = "general"
+                else:
+                    response = self._handle_with_llm(user_input)
+                    intent_name = "llm_brain"
+                    if response == "FRIDAY_SLEEP":
+                        intent_name = IntentCategory.SYSTEM.value
             if return_intent:
-                return response, intent.category.value
+                return response, intent_name
             return response
-            
         except Exception as e:
             logger.error(f"Error processing intent: {e}")
             err_msg = f"I encountered an error: {str(e)}"
             if return_intent:
                 return err_msg, "error"
             return err_msg
+
+    def _handle_deterministic_routes(self, routes: List[SimpleIntentRoute]) -> str:
+        responses: List[str] = []
+        for route in routes:
+            result = self._execute_deterministic_route(route)
+            if result:
+                responses.append(result)
+        return " | ".join(responses) if responses else "Action executed."
+
+    def _classify_with_brain(self, user_input: str) -> List[str]:
+        model_classify = self.classifier._get_model_classifier()
+        if not model_classify:
+            return []
+
+        try:
+            results = model_classify(user_input)
+        except Exception as exc:
+            logger.warning(f"Model.py classification failed inside FridayAgent: {exc}")
+            return []
+
+        cleaned = [
+            item.strip()
+            for item in results
+            if isinstance(item, str) and item.strip()
+        ]
+        return cleaned
+
+    def _handle_brain_actions(self, action_lines: List[str]) -> str:
+        responses: List[str] = []
+        for action in action_lines:
+            result = self._execute_canonical_brain_action(action)
+            if result:
+                responses.append(result)
+        return " | ".join(responses) if responses else "Action executed."
+
+    def _execute_canonical_brain_action(self, action: str) -> Optional[str]:
+        if action == "FRIDAY_SLEEP":
+            return "FRIDAY_SLEEP"
+
+        if action.startswith("system_info "):
+            metric = action.replace("system_info", "", 1).strip() or "summary"
+            return self._format_system_info(metric)
+
+        if action.startswith("realtime "):
+            return self._handle_realtime(action.replace("realtime", "", 1).strip())
+
+        if action.startswith("system "):
+            return self._handle_system(action.replace("system", "", 1).strip())
+
+        return self._execute_action(action)
+
+    def _execute_deterministic_route(self, route: SimpleIntentRoute) -> Optional[str]:
+        action = route.canonical_action
+
+        if action == "FRIDAY_SLEEP":
+            return "FRIDAY_SLEEP"
+
+        if action.startswith("system_info "):
+            metric = route.target or "summary"
+            return self._format_system_info(metric)
+
+        if action.startswith("realtime "):
+            return self._handle_realtime(action.replace("realtime", "", 1).strip())
+
+        if action.startswith("screenshot "):
+            return self._handle_screenshot(action)
+
+        if action.startswith("system "):
+            return self._handle_system(action.replace("system", "", 1).strip())
+
+        return self._execute_action(action)
+
+    def _format_system_info(self, metric: str = "summary") -> str:
+        from backend.tools.system import system_info
+
+        info = system_info()
+        if not info.get("success"):
+            return "System information is unavailable right now."
+
+        metric = (metric or "summary").lower()
+        if metric == "cpu":
+            return f"CPU usage is {info.get('cpu_percent', 'N/A')}%."
+        if metric in {"memory", "ram"}:
+            return f"RAM usage is {info.get('memory_percent', 'N/A')}%."
+        if metric == "battery":
+            return f"Battery is at {info.get('battery', 'N/A')}%."
+        return (
+            f"CPU: {info.get('cpu_percent', 'N/A')}%, "
+            f"RAM: {info.get('memory_percent', 'N/A')}%, "
+            f"Battery: {info.get('battery', 'N/A')}%"
+        )
+    
+    def _get_capabilities_response(self) -> str:
+        """Return FRIDAY's capabilities as a list."""
+        return """I can help you with:
+
+**Apps & Windows**
+- Open apps: "open chrome", "open notepad", "open whatsapp"
+- Close apps: "close chrome", "quit spotify"
+- Switch apps: "switch to chrome", "focus on edge"
+- Browser tabs: "next tab", "close tab", "go to tab 3"
+
+**System Controls**
+- Volume: "set volume to 50", "louder", "mute/unmute"
+- Brightness: "set brightness to 80", "dim screen"
+- Power: "shutdown", "restart", "lock", "sleep"
+
+**Screenshots**
+- Take: "screenshot", "take a screenshot"
+- Open: "open the latest screenshot", "open screenshot 2"
+- Delete: "delete screenshot", "delete all screenshots"
+- List: "list screenshots"
+
+**Info & Search**
+- Time/Date: "what's the time?", "what day is it?"
+- System: "system info", "cpu usage", "battery status"
+- Web: "search for python tutorial", "who is Elon Musk"
+
+**More**
+- Control media (play/pause), clipboard, files, code"""
     
     def _execute_single_intent(self, category: IntentCategory, action: str) -> Optional[str]:
         """Execute a single intent and return response."""
@@ -696,14 +705,22 @@ class FridayAgent:
                 current = get_volume_level()
                 new_level = min(100, current + 10)
                 result = adjust_volume(new_level)
-                return f"Volume increased to {new_level}%." if result.get("success") else "Failed to increase volume."
+                return (
+                    f"Volume increased to {new_level}%."
+                    if result.get("success")
+                    else f"Failed to increase volume.{_tool_error_suffix(result)}"
+                )
             
             if "decrease" in action_lower or "down" in action_lower or "quieter" in action_lower or "lower" in action_lower:
                 from backend.tools.system import get_volume_level
                 current = get_volume_level()
                 new_level = max(0, current - 10)
                 result = adjust_volume(new_level)
-                return f"Volume decreased to {new_level}%." if result.get("success") else "Failed to decrease volume."
+                return (
+                    f"Volume decreased to {new_level}%."
+                    if result.get("success")
+                    else f"Failed to decrease volume.{_tool_error_suffix(result)}"
+                )
         
         if "brightness" in action_lower or "brighten" in action_lower or "dim" in action_lower:
             match = re.search(r'(\d+)', action)
@@ -717,14 +734,22 @@ class FridayAgent:
                 current = get_brightness_level()
                 new_level = min(100, current + 10)
                 result = adjust_brightness(new_level)
-                return f"Brightness increased to {new_level}%." if result.get("success") else "Failed to increase brightness."
+                return (
+                    f"Brightness increased to {new_level}%."
+                    if result.get("success")
+                    else f"Failed to increase brightness.{_tool_error_suffix(result)}"
+                )
             
             if "decrease" in action_lower or "down" in action_lower or "dim" in action_lower or "darker" in action_lower:
                 from backend.tools.system import get_brightness_level
                 current = get_brightness_level()
                 new_level = max(0, current - 10)
                 result = adjust_brightness(new_level)
-                return f"Brightness decreased to {new_level}%." if result.get("success") else "Failed to decrease brightness."
+                return (
+                    f"Brightness decreased to {new_level}%."
+                    if result.get("success")
+                    else f"Failed to decrease brightness.{_tool_error_suffix(result)}"
+                )
         
         if "shutdown" in action_lower or "shut down" in action_lower:
             result = shutdown_pc()
@@ -740,9 +765,10 @@ class FridayAgent:
         
         if "sleep" in action_lower:
             sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "good night"]
-            if any(phrase in query.lower() for phrase in sleep_phrases):
+            if any(phrase in action_lower for phrase in sleep_phrases):
                 return "FRIDAY_SLEEP"
-            return None
+            result = sleep_pc()
+            return "Putting the PC to sleep." if result.get("success") else "Failed to put the PC to sleep."
         
         if "info" in action_lower or "system" in action_lower:
             info = system_info()
@@ -808,6 +834,9 @@ class FridayAgent:
         
         # Catch time queries (misclassified as realtime)
         if any(kw in query_lower for kw in ["time", "clock", "what time"]):
+            return self._handle_time(query)
+
+        if any(kw in query_lower for kw in ["date", "what day", "today"]):
             return self._handle_time(query)
         
         # Catch weather queries (misclassified as realtime)
@@ -992,23 +1021,47 @@ class FridayAgent:
     
     def _handle_screenshot(self, action: str) -> str:
         """Handle screenshot commands."""
-        from backend.tools.screenshot import take_screenshot, take_region_screenshot, delete_screenshot, list_screenshots, open_screenshot
+        from backend.tools.screenshot import take_screenshot, take_region_screenshot, delete_screenshot, delete_all_screenshots, list_screenshots, open_screenshot
         
         action_lower = action.lower()
+        
+        # Handle canonical actions from intent router
+        if "list_screenshots" in action:
+            return self._handle_list_screenshots()
+        
+        if "take_and_open" in action:
+            result = take_screenshot()
+            if result.get("success"):
+                self.last_screenshot_path = result.get("path")
+                open_screenshot()
+                return "Screenshot taken and opening."
+            return "Screenshot failed."
+        
+        if "open_last" in action or (action == "screenshot open_last_screenshot"):
+            result = open_screenshot()
+            if result.get("success"):
+                return "Opening latest screenshot."
+            return "No screenshots found."
+        
+        if "close_viewer" in action:
+            from backend.tools.apps import close_window
+            result = close_window()
+            if result.get("success"):
+                return "Closed screenshot viewer."
+            return "No screenshot viewer to close."
+        
+        # Delete all screenshots
+        if "delete_all" in action:
+            result = delete_all_screenshots()
+            if result.get("success"):
+                count = result.get("deleted", 0)
+                return f"Deleted {count} screenshot(s)."
+            return result.get("error", "Failed to delete screenshots.")
         
         # Delete screenshot - requires explicit "delete" + "screenshot"
         if "delete" in action_lower and "screenshot" in action_lower:
             result = delete_screenshot()
             return "Screenshot deleted." if result.get("success") else "Failed to delete."
-        
-        # List screenshots - requires explicit "list" or "show"
-        if "list" in action_lower or "show" in action_lower:
-            result = list_screenshots()
-            if result.get("success"):
-                files = result.get("files", [])
-                count = result.get("count", 0)
-                return f"Found {count} screenshot(s)." if count > 0 else "No screenshots found."
-            return "Failed to list screenshots."
         
         # Open screenshot - requires explicit "open" + "screenshot"
         if "open" in action_lower and "screenshot" in action_lower:
@@ -1024,8 +1077,26 @@ class FridayAgent:
                 return "Screenshot taken."
             return "Screenshot failed."
         
-        # Default - don't take screenshot for ambiguous commands like "screen", "screens"
+        # Default - don't take screenshot for ambiguous commands
         return "Did not take screenshot. Use 'take a screenshot' to capture."
+    
+    def _handle_list_screenshots(self) -> str:
+        """Handle listing all screenshots with details."""
+        from backend.tools.screenshot import list_screenshots
+        result = list_screenshots()
+        if result.get("success"):
+            files = result.get("files", [])
+            count = result.get("count", 0)
+            if count == 0:
+                return "No screenshots found."
+            
+            lines = [f"Found {count} screenshot(s):"]
+            for f in files:
+                idx = f.get("index", "?")
+                name = f.get("name", "unknown")
+                lines.append(f"{idx}. {name}")
+            return "\n".join(lines)
+        return "Failed to list screenshots."
     
     def _handle_image(self, prompt: str) -> str:
         """Handle image generation - now also handles screenshots."""
@@ -1236,8 +1307,15 @@ class FridayAgent:
         """
         from backend.core.llm import chat_completion
         from backend.utils.prompts import FRIDAY_PERSONA
+        from datetime import datetime
         
-        tool_context = """
+        now = datetime.now()
+        current_date = now.strftime("%A, %B %d, %Y")
+        current_time = now.strftime("%I:%M %p")
+        
+        tool_context = f"""
+Current Date/Time: {current_date} at {current_time}
+
 You are a smart computer assistant. Your job is to understand user intent and execute the right action.
 
 IMPORTANT: Only use actions when the user explicitly requests a specific action. For questions, answers, or general statements, respond conversationally.
@@ -1335,9 +1413,12 @@ If uncertain what to do, ask for clarification or respond conversationally.
             # If no ACTION lines, check user query intent directly
             if not action_lines:
                 query_lower = query.lower()
+                routed_actions = route_simple_intents(query, source="text")
+                if routed_actions:
+                    action_lines = [route.canonical_action for route in routed_actions]
                 
                 # Check for screenshot/screen source - handle common misheard variations
-                if any(kw in query_lower for kw in ["screenshot", "screen source", "screen shot", "screen snap", "snap"]):
+                if not action_lines and any(kw in query_lower for kw in ["screenshot", "screen source", "screen shot", "screen snap", "snap"]):
                     if "delete" in query_lower:
                         action_lines = ["delete_screenshot"]
                     elif "open" in query_lower or "show" in query_lower:
@@ -1350,18 +1431,18 @@ If uncertain what to do, ask for clarification or respond conversationally.
                         action_lines = ["take_screenshot"]
                 
                 # Check for delete all screenshots
-                elif "delete" in query_lower and ("all" in query_lower or "clear" in query_lower):
+                elif not action_lines and "delete" in query_lower and ("all" in query_lower or "clear" in query_lower):
                     if "screenshot" in query_lower or "screen" in query_lower:
                         action_lines = ["delete_all_screenshots"]
                     else:
                         return self._handle_chat(query) if len(query.split()) > 3 else "I didn't catch that. What would you like to delete?"
                 
                 # Check for delete commands without screenshot keyword
-                elif "delete" in query_lower:
+                elif not action_lines and "delete" in query_lower:
                     return self._handle_chat(query) if len(query.split()) > 3 else "I didn't catch that. What would you like to delete?"
                 
                 # Check for open commands - direct match
-                elif query_lower.startswith("open ") or " open " in query_lower:
+                elif not action_lines and (query_lower.startswith("open ") or " open " in query_lower):
                     # Extract app name from "open X"
                     import re
                     match = re.search(r'open\s+(.+?)(?:\s+and|\s+then|$)', query_lower)
@@ -1373,7 +1454,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                         action_lines = [f"open_app {app_name}"]
                 
                 # Check for close commands
-                elif query_lower.startswith("close ") or " close " in query_lower:
+                elif not action_lines and (query_lower.startswith("close ") or " close " in query_lower):
                     import re
                     match = re.search(r'close\s+(.+?)(?:\s+and|\s+then|$)', query_lower)
                     if match:
@@ -1384,7 +1465,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                         action_lines = [f"close_app {app_name}"]
                 
                 # Check for switch to app / activate app
-                if "switch to " in query_lower or "activate " in query_lower:
+                if not action_lines and ("switch to " in query_lower or "activate " in query_lower):
                     import re
                     match = re.search(r'(?:switch to|activate)\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
                     if match:
@@ -1392,14 +1473,14 @@ If uncertain what to do, ask for clarification or respond conversationally.
                         action_lines = [f"window activate_app_by_name {app_name}"]
                 
                 # Check for minimize/maximize specific app
-                if "minimize " in query_lower:
+                if not action_lines and "minimize " in query_lower:
                     import re
                     match = re.search(r'minimize\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
                     if match:
                         app_name = match.group(1).strip()
                         action_lines = [f"window minimize_app_by_name {app_name}"]
                 
-                if "maximize " in query_lower or "expand " in query_lower:
+                if not action_lines and ("maximize " in query_lower or "expand " in query_lower):
                     import re
                     match = re.search(r'(?:maximize|expand)\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
                     if match:
@@ -1407,34 +1488,37 @@ If uncertain what to do, ask for clarification or respond conversationally.
                         action_lines = [f"window maximize_app_by_name {app_name}"]
                 
                 # Check for browser tab operations
-                if "close" in query_lower and ("tab" in query_lower or "browser" in query_lower):
+                if not action_lines and "close" in query_lower and ("tab" in query_lower or "browser" in query_lower):
                     action_lines = ["window close_browser_tab"]
-                elif "next tab" in query_lower or "switch tab" in query_lower:
+                elif not action_lines and ("next tab" in query_lower or "switch tab" in query_lower):
                     action_lines = ["window switch_browser_tab next"]
-                elif "previous tab" in query_lower:
+                elif not action_lines and "previous tab" in query_lower:
                     action_lines = ["window switch_browser_tab previous"]
-                elif "new tab" in query_lower or "open new tab" in query_lower:
+                elif not action_lines and ("new tab" in query_lower or "open new tab" in query_lower):
                     action_lines = ["window open_new_browser_tab"]
 
-                if any(kw in query_lower for kw in ["current", "system", "cpu", "ram", "memory", "battery", "stats"]):
-                    if "time" not in query_lower:
-                        from backend.tools.system import system_info
-                        stats = system_info()
-                        return f"CPU: {stats.get('cpu_percent', 'N/A')}%, RAM: {stats.get('memory_percent', 'N/A')}%, Battery: {stats.get('battery', 'N/A')}%"
+                if not action_lines and (
+                    any(kw in query_lower for kw in ["system info", "check stats", "check system", "system stats", "current system stats"])
+                    or ("battery" in query_lower and any(x in query_lower for x in ["status", "percent", "level"]))
+                    or ("cpu" in query_lower and any(x in query_lower for x in ["usage", "status", "percent", "stats", "info"]))
+                    or (any(x in query_lower for x in ["ram", "memory"]) and any(x in query_lower for x in ["usage", "status", "percent", "stats", "info"]))
+                ):
+                    routed_actions = route_simple_intents(query, source="text")
+                    if routed_actions:
+                        return self._handle_deterministic_routes(routed_actions)
                 
                 # Check for time queries
-                elif "time" in query_lower or "what time" in query_lower:
+                elif not action_lines and ("time" in query_lower or "what time" in query_lower):
                     from datetime import datetime
                     current_time = datetime.now().strftime("%I:%M %p")
                     return f"Current time is {current_time}."
                 
                 # Check for capabilities/questions about what FRIDAY can do
-                elif any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features"]):
-                    return ("I can: open/close apps, control volume & brightness, take screenshots, "
-                            "open camera, search the web, check system stats, and more.")
+                elif not action_lines and any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features"]):
+                    return self._get_capabilities_response()
                 
                 # Check for code/program creation - more strict
-                elif any(kw in query_lower for kw in ["write", "create", "make", "code", "program"]):
+                elif not action_lines and any(kw in query_lower for kw in ["write", "create", "make", "code", "program"]):
                     # Only take screenshot if explicitly "screenshot" or "capture"
                     if "screenshot" not in query_lower and "capture" not in query_lower:
                         return self._handle_code(query)
@@ -1445,9 +1529,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 
                 # System info query
                 if any(kw in query_lower for kw in ["system info", "check stats", "check system", "system stats"]):
-                    from backend.tools.system import get_system_stats
-                    stats = get_system_stats()
-                    return f"CPU: {stats.get('cpu', 'N/A')}%, RAM: {stats.get('ram', 'N/A')}%, Battery: {stats.get('battery', 'N/A')}%"
+                    return self._format_system_info("summary")
                 
                 # Time query
                 if "time" in query_lower:
@@ -1457,8 +1539,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 
                 # Capabilities question
                 if any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features", "things you"]):
-                    return ("I can: open/close apps, control volume & brightness, take screenshots, "
-                            "open camera, search the web, check system stats, and more.")
+                    return self._get_capabilities_response()
                 
                 # Just return the LLM response for other cases
                 return response
@@ -1483,6 +1564,10 @@ If uncertain what to do, ask for clarification or respond conversationally.
     def _execute_action(self, action_line: str) -> str:
         """Execute a single action and return result."""
         action_lower = action_line.lower()
+
+        if action_line.startswith("screenshot "):
+            action_line = action_line.replace("screenshot", "", 1).strip()
+            action_lower = action_line.lower()
         
         # Check for FRIDAY_SLEEP - explicit sleep commands only
         sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "friday goodnight"]
@@ -1493,27 +1578,29 @@ If uncertain what to do, ask for clarification or respond conversationally.
         
         # Open app
         if action_line.startswith("open_app ") or action_line.startswith("open "):
-            app = action_line.replace("open_app", "").replace("open", "").strip()
+            if action_line.startswith("open_app "):
+                app = action_line[len("open_app "):].strip()
+            else:
+                app = action_line[len("open "):].strip()
             from backend.tools.apps import open_app
             result = open_app(app)
             return f"Opening {app}." if result.get("success") else f"Could not open {app}."
-        
-        # Close app
+
         if action_line.startswith("close_app ") or action_line.startswith("close "):
-            app = action_line.replace("close_app", "").replace("close", "").strip()
+            if action_line.startswith("close_app "):
+                app = action_line[len("close_app "):].strip()
+            else:
+                app = action_line[len("close "):].strip()
             from backend.tools.apps import close_app
             result = close_app(app)
             return f"Closing {app}." if result.get("success") else f"Could not close {app}."
-        
-        # Close current window (for screenshot)
+
         if action_line == "close_current_window":
             from backend.tools.apps import close_window
             result = close_window()
             return f"Closed window." if result.get("success") else f"Could not close window."
-        
-        # Adjust volume - more flexible matching
+
         if any(x in action_line.lower() for x in ["volume", "adjust_volume"]):
-            import re
             match = re.search(r'(\d+)', action_line)
             if match:
                 from backend.tools.system import adjust_volume
@@ -1534,9 +1621,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 result = adjust_volume(max(0, current - 10))
                 return f"Volume decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
         
-        # Adjust brightness - more flexible matching
         if any(x in action_line.lower() for x in ["brightness", "adjust_brightness"]):
-            import re
             if "maximum" in action_line.lower() or "max" in action_line.lower() or "full" in action_line.lower():
                 from backend.tools.system import adjust_brightness
                 result = adjust_brightness(100)
@@ -1566,10 +1651,14 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 return f"Brightness decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
         
         # Mute/unmute
-        if "mute" in action_line:
+        if re.search(r"\bunmute\b", action_lower):
             from backend.tools.system import mute_audio
-            mute = "true" in action_line or "mute" in action_line
-            result = mute_audio(mute)
+            result = mute_audio(False)
+            return "Audio unmuted." if result.get("success") else "Failed."
+
+        if re.search(r"\bmute\b", action_lower):
+            from backend.tools.system import mute_audio
+            result = mute_audio(True)
             return "Audio muted." if result.get("success") else "Failed."
         
         # Web search
@@ -1719,6 +1808,13 @@ If uncertain what to do, ask for clarification or respond conversationally.
             from backend.tools.window import open_new_browser_tab
             result = open_new_browser_tab()
             return "New tab opened." if result.get("success") else f"Failed: {result.get('error')}"
+
+        if action_line.startswith("window switch_to_browser_tab "):
+            tab_number = action_line.replace("window switch_to_browser_tab", "").strip()
+            if tab_number.isdigit():
+                from backend.tools.window import switch_to_browser_tab
+                result = switch_to_browser_tab(int(tab_number))
+                return f"Switched to tab {tab_number}." if result.get("success") else f"Failed: {result.get('error')}"
         
         # Window operations - app control
         if action_line.startswith("window activate_app_by_name "):
@@ -1751,35 +1847,50 @@ If uncertain what to do, ask for clarification or respond conversationally.
             from backend.tools.window import switch_to_previous_app
             result = switch_to_previous_app()
             return "Switched to previous app." if result.get("success") else f"Failed: {result.get('error')}"
-        
-        # No recognized action - let chatbot handle it
-        return None
-        
+
+        if action_line == "window minimize_window":
+            from backend.tools.window import minimize_window
+            result = minimize_window()
+            return "Window minimized." if result.get("success") else f"Failed: {result.get('error')}"
+
+        if action_line == "window maximize_window":
+            from backend.tools.window import maximize_window
+            result = maximize_window()
+            return "Window maximized." if result.get("success") else f"Failed: {result.get('error')}"
+
+        if action_line == "window close_window":
+            from backend.tools.window import close_window
+            result = close_window()
+            return "Window closed." if result.get("success") else f"Failed: {result.get('error')}"
+
         # System info
-        if "system_info" in action_line or "system info" in action_line:
-            from backend.tools.system import system_info
-            info = system_info()
-            if info.get("success"):
-                return f"CPU: {info.get('cpu_percent')}%, RAM: {info.get('memory_percent')}%, Battery: {info.get('battery', 'N/A')}%"
+        if action_line.startswith("system_info") or "system info" in action_lower:
+            metric = action_line.replace("system_info", "", 1).strip() or "summary"
+            return self._format_system_info(metric)
         
         # Power commands
-        if "shutdown" in action_line:
+        if "shutdown" in action_lower:
             from backend.tools.system import shutdown_pc
             shutdown_pc()
             return "Shutting down."
         
-        if "restart" in action_line:
+        if "restart" in action_lower:
             from backend.tools.system import restart_pc
             restart_pc()
             return "Restarting."
         
-        if "lock" in action_line:
+        if "lock" in action_lower:
             from backend.tools.system import lock_pc
             lock_pc()
             return "Screen locked."
+
+        if re.search(r"\bsleep\b", action_lower):
+            from backend.tools.system import sleep_pc
+            result = sleep_pc()
+            return "Putting the PC to sleep." if result.get("success") else "Failed."
         
         # Unknown action
-        return f"I couldn't understand: {action_line}"
+        return None
     
     def _handle_chat(self, query: str) -> str:
         """Handle general conversation."""

@@ -39,6 +39,33 @@ def take_screenshot(save_path: str = None) -> dict:
         return {"success": False, "error": str(e)}
 
 
+def open_screenshot(filename: str = None) -> dict:
+    """Open a screenshot file in default viewer."""
+    try:
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
+        files.sort(reverse=True)
+        
+        if not files:
+            return {"success": False, "error": "No screenshots found"}
+        
+        # Use specified filename or latest
+        if filename:
+            if filename in files:
+                filepath = os.path.join(SCREENSHOT_DIR, filename)
+            else:
+                return {"success": False, "error": f"Screenshot '{filename}' not found"}
+        else:
+            filepath = os.path.join(SCREENSHOT_DIR, files[0])
+        
+        os.startfile(filepath)
+        logger.info(f"Opened screenshot: {filepath}")
+        return {"success": True, "path": filepath}
+    except Exception as e:
+        logger.error(f"Open screenshot error: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def take_region_screenshot(x: int, y: int, width: int, height: int, save_path: str = None) -> dict:
     """Take screenshot of specific region."""
     try:
@@ -58,12 +85,33 @@ def take_region_screenshot(x: int, y: int, width: int, height: int, save_path: s
 
 
 def list_screenshots() -> dict:
-    """List all saved screenshots."""
+    """List all saved screenshots with details."""
     try:
         os.makedirs(SCREENSHOT_DIR, exist_ok=True)
         files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
         files.sort(reverse=True)
-        return {"success": True, "files": files, "count": len(files), "dir": SCREENSHOT_DIR}
+        
+        file_details = []
+        for i, f in enumerate(files):
+            filepath = os.path.join(SCREENSHOT_DIR, f)
+            try:
+                stat = os.stat(filepath)
+                file_details.append({
+                    "index": i + 1,
+                    "name": f,
+                    "path": filepath,
+                    "size": stat.st_size,
+                    "created": stat.st_ctime,
+                    "modified": stat.st_mtime,
+                })
+            except:
+                file_details.append({
+                    "index": i + 1,
+                    "name": f,
+                    "path": filepath,
+                })
+        
+        return {"success": True, "files": file_details, "count": len(files), "dir": SCREENSHOT_DIR}
     except Exception as e:
         logger.error(f"List screenshots error: {e}")
         return {"success": False, "error": str(e)}

@@ -31,16 +31,48 @@ let state = {
 let recognition = null;
 let isFridayWakeWord = false;
 
+const TTS_INTERRUPT_PHRASES = new Set([
+    'stop',
+    'stop now',
+    'stop right now',
+    'stop it',
+    'stop talking',
+    'stop speaking',
+    'quiet',
+    'quit',
+    'quite',
+    'be quiet',
+    'shut up',
+    'silence',
+    'pause',
+    'shh',
+    'enough',
+    'thats enough',
+    'that is enough'
+]);
+
 // ==================== Initialization ====================
 document.addEventListener('DOMContentLoaded', () => {
     console.log('[JS] DOM loaded, initializing...');
     initUI();
     initEventListeners();
     startSystemPolling();
+    
+    // Load history and screenshots
     loadHistory();
-    initVoiceSelector();
+    loadScreenshots();
+    
+    // Clear history button
+    document.getElementById('clearHistory')?.addEventListener('click', clearHistory);
+    
+    loadVoiceCatalog();
     loadSettings();  // Load LLM settings
     console.log('[JS] Initialization complete');
+});
+
+// Also ensure screenshots load on window load (fallback)
+window.addEventListener('load', () => {
+    loadScreenshots();
 });
 
 // Load settings from backend
@@ -124,72 +156,49 @@ async function saveSettings() {
     }
 }
 
-// Initialize voice selector on page load
-function initVoiceSelector() {
-    console.log('[JS] initVoiceSelector called');
+async function loadVoiceCatalog() {
     const voiceSelect = document.getElementById('voiceSelect');
     if (!voiceSelect) {
-        console.log('[JS] voiceSelect not found in DOM');
         return;
     }
-    
-    // Edge-tts female voices - English & Indian
-    const edgeVoices = [
-        // English US Female
-        { name: 'aria', label: 'Aria (US)' },
-        { name: 'jenny', label: 'Jenny (US)' },
-        { name: 'ava', label: 'Ava (US)' },
-        { name: 'sophia', label: 'Sophia (US)' },
-        { name: 'michelle', label: 'Michelle (US)' },
-        { name: 'emma', label: 'Emma (US)' },
-        { name: 'ana', label: 'Ana (US)' },
-        // English UK Female
-        { name: 'sonia', label: 'Sonia (UK)' },
-        { name: 'libby', label: 'Libby (UK)' },
-        // Indian Female (Hindi)
-        { name: 'aishi', label: 'Aishi (Hindi)' },
-        { name: 'swara', label: 'Swara (Hindi)' },
-    ];
-    
-    voiceSelect.innerHTML = '';
-    edgeVoices.forEach(v => {
-        const option = document.createElement('option');
-        option.value = v.name;
-        option.textContent = v.label;
-        if (v.name === 'aria') option.selected = true;
-        voiceSelect.appendChild(option);
-    });
-    console.log('[JS] Voice selector initialized with', edgeVoices.length, 'voices');
-}
 
-function populateVoiceSelector() {
-    console.log('[JS] populateVoiceSelector called');
-    const voiceSelect = document.getElementById('voiceSelect');
-    if (!voiceSelect) {
-        console.log('[JS] voiceSelect not found');
-        return;
-    }
-    
-    const voices = speechSynthesis.getVoices();
-    console.log('[JS] Found', voices.length, 'voices');
-    
-    // Filter English and Hindi only
-    const allowedVoices = voices.filter(v => 
-        v.lang.startsWith('en') || v.lang.startsWith('hi')
-    );
-    
-    console.log('[JS] Filtered to', allowedVoices.length, 'voices');
-    
-    voiceSelect.innerHTML = '';
-    allowedVoices.forEach(v => {
-        const option = document.createElement('option');
-        option.value = v.name;
-        option.textContent = v.name;
-        if (v.name.includes('Zira') || v.name.includes('Heera')) {
-            option.selected = true;
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/voices`);
+        const data = await res.json();
+        if (!data.success || !Array.isArray(data.voices)) {
+            throw new Error(data.error || 'No voices available');
         }
-        voiceSelect.appendChild(option);
-    });
+
+        voiceSelect.innerHTML = '';
+        data.voices.forEach((voice, index) => {
+            const option = document.createElement('option');
+            option.value = voice.voice_id;
+            option.textContent = voice.label;
+            if (index === 0) option.selected = true;
+            voiceSelect.appendChild(option);
+        });
+
+        voiceSelect.addEventListener('change', () => {
+            console.log('Voice changed to:', voiceSelect.value);
+            localStorage.setItem('friday_voice', voiceSelect.value);
+        });
+
+        const testVoiceBtn = document.getElementById('testVoiceBtn');
+        if (testVoiceBtn) {
+            testVoiceBtn.addEventListener('click', () => {
+                const testText = 'Hello, this is a test of the selected voice.';
+                speakText(testText);
+            });
+        }
+
+        const savedVoice = localStorage.getItem('friday_voice');
+        if (savedVoice && data.voices.some(v => v.voice_id === savedVoice)) {
+            voiceSelect.value = savedVoice;
+        }
+    } catch (error) {
+        console.error('[JS] Voice catalog error:', error);
+        voiceSelect.innerHTML = '<option value="friday">FRIDAY Local</option>';
+    }
 }
 
 // ==================== UI Initialization ====================
@@ -239,6 +248,7 @@ function initEventListeners() {
     // Update sensitivity display
     document.getElementById('voiceSensitivity')?.addEventListener('input', (e) => {
         const val = document.getElementById('sensitivityValue');
+        CONFIG.voiceSensitivity = parseInt(e.target.value, 10);
         if (val) val.textContent = e.target.value;
     });
     const commandInput = document.getElementById('commandInput');
@@ -248,6 +258,25 @@ function initEventListeners() {
     
     // Send button
     document.getElementById('sendBtn')?.addEventListener('click', sendCommand);
+    
+    // Quick action buttons
+    document.querySelectorAll('.action-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const action = btn.dataset.action;
+            console.log('Quick action:', action);
+            try {
+                const res = await fetch(`/api/action/${action}`);
+                const data = await res.json();
+                if (data.success) {
+                    showResponse(`Action ${action} completed`);
+                } else {
+                    showResponse(`Action ${action} failed: ${data.error}`);
+                }
+            } catch (err) {
+                console.error('Quick action error:', err);
+            }
+        });
+    });
     
     // Volume slider
     const volumeSlider = document.getElementById('volumeSlider');
@@ -273,74 +302,69 @@ function initSpeechRecognition() {
     rec.interimResults = true;
     rec.lang = 'en-US';
     
-rec.onresult = (event) => {
-        // Skip while TTS is playing
-        if (state.ignoreNextResult) {
-            return;
-        }
-        
+    rec.onresult = async (event) => {
         // Get the latest result only
         const result = event.results[event.results.length - 1];
         const transcript = result[0].transcript.trim();
-        const transcriptLower = transcript.toLowerCase();
         
         console.log('--- onresult --- isFinal:', result.isFinal, '| transcript:', transcript, '| listeningForCommand:', state.listeningForCommand);
         
-        // Wake word detection - only on final results
-        if (result.isFinal && transcriptLower.includes('friday')) {
-            // If we heard "friday" but already in command mode, ignore (repeat wake word)
-            if (state.listeningForCommand) {
-                console.log('Ignoring repeat wake word');
+        if (!result.isFinal) {
+            if (isTtsInterruptPhrase(transcript)) {
+                await stopTtsPlayback();
+                flashVoiceStatus('Stopping speech...');
                 return;
             }
-            
+            if (state.listeningForCommand && transcript.length > 0 && !state.ignoreNextResult) {
+                flashVoiceStatus('Heard: ' + transcript + '...');
+            }
+            return;
+        }
+
+        const mode = state.listeningForCommand ? 'command' : 'wake';
+        const normalized = await normalizeVoiceText(transcript, mode);
+        if (!normalized.success) {
+            console.error('[JS] Normalize error:', normalized.error);
+            return;
+        }
+
+        if (normalized.interrupt_detected) {
+            console.log('>>> TTS INTERRUPT DETECTED <<<');
+            await stopTtsPlayback();
+            flashVoiceStatus('Stopping speech...');
+            return;
+        }
+
+        if (state.ignoreNextResult) {
+            return;
+        }
+
+        if (!state.listeningForCommand && normalized.wake_word_detected) {
             console.log('>>> WAKE WORD DETECTED <<<');
             state.listeningForCommand = true;
             state.ignoreNextResult = true;
-            
+
             flashVoiceStatus('Wake word detected!');
             speakText("I'm back, Boss.");
-            
+
             setTimeout(() => {
                 state.ignoreNextResult = false;
                 flashVoiceStatus('Listening for command...');
                 console.log('Ready for command - speak now!');
-            }, 2500);
-            
+            }, 2200);
             return;
         }
-        
-        // Command processing - only if in command mode AND result is final and not ignored
-        if (state.listeningForCommand && result.isFinal && transcript.length > 3 && !state.ignoreNextResult) {
-            console.log('>>> SENDING COMMAND:', transcript);
+
+        if (state.listeningForCommand && !normalized.should_ignore && normalized.normalized_text.length > 2 && !state.ignoreNextResult) {
+            console.log('>>> SENDING COMMAND:', normalized.normalized_text);
             flashVoiceStatus('Processing...');
-            
-            processVoiceCommand(transcript);
-            
-            // Stay in command mode for subsequent commands
+            processVoiceCommand(normalized.normalized_text);
             flashVoiceStatus('Say next command or say Friday to leave...');
             return;
         }
-        
-        // If in command mode but interim result - show what we heard
-        if (state.listeningForCommand && !result.isFinal && transcript.length > 0) {
+
+        if (state.listeningForCommand && normalized.should_ignore) {
             flashVoiceStatus('Heard: ' + transcript + '...');
-        }
-    };
-    
-    rec.onend = () => {
-        console.log('Recognition ended');
-        
-        // Auto-restart if still in FRIDAY listening mode OR command mode
-        if (state.fridayListening || state.listeningForCommand) {
-            console.log('Auto-restarting...');
-            setTimeout(() => {
-                try {
-                    recognition?.start();
-                } catch(e) {
-                    console.log('Restart error:', e.message);
-                }
-            }, 300);
         }
     };
     
@@ -374,6 +398,8 @@ function toggleFridayVoice() {
         // Stop
         console.log('Stopping recognition');
         state.fridayListening = false;
+        state.listeningForCommand = false;
+        state.ignoreNextResult = false;
         isFridayWakeWord = false;
         
         if (recognition) {
@@ -421,18 +447,33 @@ function toggleFridayVoice() {
 async function processVoiceCommand(text) {
     try {
         console.log('processVoiceCommand:', text);
+        if (isTtsInterruptPhrase(text)) {
+            await stopTtsPlayback();
+            showResponse('Stopping speech...');
+            flashVoiceStatus('Speech stopped.');
+            return;
+        }
         showResponse('Processing: ' + text);
         addToHistory(text, 'Processing...');
         
-        const res = await fetch(`${CONFIG.apiBase}/command`, {
+        const res = await fetch(`${CONFIG.apiBase}/voice/process`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: text })
+            body: JSON.stringify({ transcription: text, sensitivity: CONFIG.voiceSensitivity })
         });
         
         const data = await res.json();
         
         if (data.success) {
+            if (data.ignored) {
+                flashVoiceStatus('Didn\'t catch a command');
+                return;
+            }
+            if (data.interrupted_tts) {
+                showResponse(data.response || 'Stopping speech...');
+                flashVoiceStatus('Speech stopped.');
+                return;
+            }
             showResponse(data.response);
             addToHistory(text, data.response);
             
@@ -456,8 +497,7 @@ async function processVoiceCommand(text) {
                 return;
             }
             
-            speakText(data.response);
-            flashVoiceStatus('Say "Friday" to activate...');
+            flashVoiceStatus('Listening for next command...');
         } else {
             showResponse(data.error || 'Failed');
         }
@@ -473,39 +513,81 @@ function speakText(text) {
     
     // Get selected voice from dropdown
     const voiceSelect = document.getElementById('voiceSelect');
-    const voiceKey = voiceSelect ? voiceSelect.value : 'aria';
+    const voiceId = voiceSelect ? voiceSelect.value : 'friday';
+    console.log('[TTS] Using voice:', voiceId);
     
-    // Map dropdown keys to edge-tts voice IDs (female only)
-    const voiceMap = {
-        // English US Female
-        'aria': 'en-US-AriaNeural',
-        'jenny': 'en-US-JennyNeural', 
-        'ava': 'en-US-AvaNeural',
-        'sophia': 'en-US-SophiaNeural',
-        'michelle': 'en-US-MichelleNeural',
-        'emma': 'en-US-EmmaNeural',
-        'ana': 'en-US-AnaNeural',
-        // English UK Female
-        'sonia': 'en-GB-SoniaNeural',
-        'libby': 'en-GB-LibbyNeural',
-        // Indian Female (Hindi)
-        'aishi': 'en-IN-AishaNeural',
-        'swara': 'en-IN-SwaraNeural',
-    };
+    // Set ignore flag to prevent FRIDAY from hearing her own voice
+    state.ignoreNextResult = true;
     
-    // Use edge-tts API for better quality
+    // Reset after estimated TTS duration (approx 100ms per character + buffer)
+    const estimatedDuration = Math.max(1500, text.length * 80 + 1000);
+    setTimeout(() => {
+        state.ignoreNextResult = false;
+        console.log('[TTS] Ignore flag cleared');
+    }, estimatedDuration);
+    
     fetch(`${CONFIG.apiBase}/tts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text, voice: voiceMap[voiceKey] || 'en-US-AriaNeural' })
+        body: JSON.stringify({ text: text, voice: voiceId })
     })
     .then(r => {
         if (!r.ok) throw new Error('TTS failed');
-        console.log('[TTS] Playing via edge-tts');
+        console.log('[TTS] Playback requested');
     })
     .catch(e => {
         console.error('[TTS] Error:', e);
     });
+}
+
+function normalizeInterruptCandidate(text) {
+    return text
+        .toLowerCase()
+        .replace(/[’']/g, '')
+        .replace(/[^\w\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function isTtsInterruptPhrase(text) {
+    const normalized = normalizeInterruptCandidate(text);
+    if (!normalized) return false;
+
+    let candidate = normalized
+        .replace(/^(hey\s+)?friday\s+/, '')
+        .replace(/^(ok|okay|please)\s+/, '')
+        .replace(/\s+(please|friday|now|right now)$/, '')
+        .trim();
+
+    if (!candidate) return false;
+    return TTS_INTERRUPT_PHRASES.has(candidate);
+}
+
+async function stopTtsPlayback() {
+    state.ignoreNextResult = false;
+    try {
+        await fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST' });
+        console.log('[TTS] Stopped');
+    } catch (e) {
+        console.error('[TTS] Stop error:', e);
+    }
+}
+
+async function normalizeVoiceText(text, mode) {
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/voice/normalize`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text,
+                mode,
+                sensitivity: CONFIG.voiceSensitivity
+            })
+        });
+        return await res.json();
+    } catch (error) {
+        return { success: false, error: error.message };
+    }
 }
 
 function flashVoiceStatus(text) {
@@ -550,40 +632,29 @@ function drawIdleVoiceWave() {
 }
 
 // ==================== System Status ====================
-async function updateSystemStatus() {
-    try {
-        const res = await fetch(`${CONFIG.apiBase}/system`);
-        const data = await res.json();
-        
-        if (data.success) {
-            updateUI('volumeValue', data.volume + '%');
-            updateUI('volumeSlider', data.volume);
-            updateUI('brightnessValue', data.brightness + '%');
-            updateUI('brightnessSlider', data.brightness);
-            updateUI('cpuValue', data.cpu + '%');
-            updateUI('cpuBar', data.cpu + '%');
-            updateUI('ramValue', data.ram + '%');
-            updateUI('ramBar', data.ram + '%');
-            updateUI('batteryValue', data.battery + '%');
-            updateUI('batteryBar', data.battery + '%');
-        }
-    } catch (err) {
-        console.error('System status error:', err);
-    }
-}
-
-function updateUI(id, value) {
-    const el = document.getElementById(id);
-    if (el) {
-        if (el.tagName === 'INPUT') el.value = value;
-        else if (el.style) el.style.width = value;
-        else el.textContent = value;
-    }
-}
-
 function startSystemPolling() {
     updateSystemStatus();
     setInterval(updateSystemStatus, CONFIG.refreshInterval);
+}
+
+function updateSystemStatus() {
+    fetch('/api/system')
+        .then(res => res.json())
+        .then(data => {
+            if (data.success) {
+                document.getElementById('volumeSlider').value = data.volume;
+                document.getElementById('volumeValue').textContent = data.volume + '%';
+                document.getElementById('brightnessSlider').value = data.brightness;
+                document.getElementById('brightnessValue').textContent = data.brightness + '%';
+                document.getElementById('cpuBar').style.width = data.cpu + '%';
+                document.getElementById('cpuValue').textContent = Math.round(data.cpu) + '%';
+                document.getElementById('ramBar').style.width = data.ram + '%';
+                document.getElementById('ramValue').textContent = Math.round(data.ram) + '%';
+                document.getElementById('batteryBar').style.width = data.battery + '%';
+                document.getElementById('batteryValue').textContent = data.battery + '%';
+            }
+        })
+        .catch(err => console.error('System status error:', err));
 }
 
 // ==================== Command Handling ====================
@@ -598,13 +669,8 @@ async function sendCommand() {
 
 async function processCommand(text) {
     // Check for stop command - stop TTS first
-    const textLower = text.toLowerCase().trim();
-    const stopWords = ['stop', 'quit', 'exit', 'silence', 'be quiet', 'shut up', 'enough'];
-    if (stopWords.some(w => textLower === w || textLower.startsWith(w + ' '))) {
-        // Stop TTS
-        fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST' })
-            .then(() => console.log('[TTS] Stopped'))
-            .catch(e => console.error('[TTS] Stop error:', e));
+    if (isTtsInterruptPhrase(text)) {
+        await stopTtsPlayback();
         showResponse('Stopping...');
         return;
     }
@@ -648,6 +714,12 @@ function addToHistory(query, response) {
 }
 
 function loadHistory() {
+    renderHistory();
+}
+
+function clearHistory() {
+    if (!confirm('Clear all command history?')) return;
+    localStorage.removeItem('friday_history');
     renderHistory();
 }
 
@@ -700,6 +772,92 @@ function debounce(func, wait) {
     let timeout;
     return function(...args) {
         clearTimeout(timeout);
-        timeout = setTimeout(() => func.apply(this, args), wait);
+        setTimeout(() => func.apply(this, args), wait);
     };
 }
+
+// ==================== Screenshots Gallery ====================
+async function loadScreenshots() {
+    try {
+        console.log('[Screenshots] Fetching...');
+        const res = await fetch('/api/screenshots');
+        const data = await res.json();
+        console.log('[Screenshots] Response:', data);
+        
+        const grid = document.getElementById('screenshotsGrid');
+        
+        if (!data.success || !data.files || data.files.length === 0) {
+            grid.innerHTML = '<p class="empty-screenshots">No screenshots yet</p>';
+            return;
+        }
+        
+        // Load all screenshots with thumbnails
+        const screenshotItems = await Promise.all(data.files.map(async (s) => {
+            try {
+                const thumbRes = await fetch(`/api/screenshots/${s.index}/thumbnail`);
+                const thumbData = await thumbRes.json();
+                return { ...s, thumbnail: thumbData.success ? thumbData.data : null };
+            } catch {
+                return { ...s, thumbnail: null };
+            }
+        }));
+        
+        grid.innerHTML = screenshotItems.map(s => `
+            <div class="screenshot-item" data-index="${s.index}">
+                <span class="screenshot-index">#${s.index}</span>
+                <div class="screenshot-thumb">
+                    ${s.thumbnail 
+                        ? `<img src="${s.thumbnail}" alt="${s.name}">` 
+                        : '<span class="thumb-placeholder">📷</span>'}
+                </div>
+                <div class="screenshot-name">${s.name}</div>
+                <div class="screenshot-actions">
+                    <button class="open-btn" onclick="openScreenshot(${s.index})">Open</button>
+                    <button class="delete-btn" onclick="deleteScreenshot(${s.index})">Del</button>
+                </div>
+            </div>
+        `).join('');
+    } catch (err) {
+        console.error('[Screenshots] Load error:', err);
+        const grid = document.getElementById('screenshotsGrid');
+        if (grid) grid.innerHTML = '<p class="empty-screenshots">Error loading screenshots</p>';
+    }
+}
+
+async function openScreenshot(index) {
+    try {
+        await fetch(`/api/screenshots/${index}/open`, { method: 'POST' });
+    } catch (err) {
+        console.error('Open screenshot error:', err);
+    }
+}
+
+async function deleteScreenshot(index) {
+    try {
+        await fetch(`/api/screenshots/${index}/delete`, { method: 'POST' });
+        loadScreenshots();
+    } catch (err) {
+        console.error('Delete screenshot error:', err);
+    }
+}
+
+async function deleteAllScreenshots() {
+    if (!confirm('Delete all screenshots?')) return;
+    try {
+        await fetch('/api/screenshots/delete_all', { method: 'POST' });
+        loadScreenshots();
+    } catch (err) {
+        console.error('Delete all screenshots error:', err);
+    }
+}
+
+// Initialize screenshots on load
+document.addEventListener('DOMContentLoaded', () => {
+    loadScreenshots();
+    
+    const refreshBtn = document.getElementById('refreshScreenshots');
+    if (refreshBtn) refreshBtn.addEventListener('click', loadScreenshots);
+    
+    const deleteAllBtn = document.getElementById('deleteAllScreenshots');
+    if (deleteAllBtn) deleteAllBtn.addEventListener('click', deleteAllScreenshots);
+});
