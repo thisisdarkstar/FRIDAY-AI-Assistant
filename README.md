@@ -2,7 +2,7 @@
 
 FRIDAY is an all-rounder voice-operated AI agent capable of:
 - Voice I/O (STT/TTS)
-- Browsing, scraping, coding
+- Browsing, searching, downloading
 - Opening/closing any apps
 - System control (volume, brightness, etc.)
 - And everything you can do on a computer
@@ -40,11 +40,26 @@ FRIDAY is an all-rounder voice-operated AI agent capable of:
 - Delete: "delete screenshot", "delete all screenshots"
 - Close viewer: "close screenshot"
 
+### Search & Download (NEW)
+- Generic search: "search python tutorial", "find cat images"
+- Google search: "google search python", "search in google python"
+- Bing search: "bing search python", "search in bing python"
+- YouTube search: "youtube search funny cats" (opens in browser)
+- Image search: "image search cat", "search images dog"
+- File search: "file search pdf", "find python cheatsheet pdf"
+
+#### Search Result Actions
+- View result: "result 1", "open result 2", "open the first result"
+- Pagination: "more results", "show more results"
+- Download: "download result 1", "download the second result"
+- After download: "open that" (opens downloaded file)
+
 ### Queries
 - Time/Date: "what's the time?", "what day is it?"
 - Weather: "what's the weather in London?"
 - System info: "system info", "cpu usage", "battery status"
 - Web search: "search for Python tutorials", "who is Elon Musk"
+- Wikipedia: "who is Elon Musk", "what is Python"
 
 ## Setup
 
@@ -99,30 +114,38 @@ python_ai_agent/
 │   │   ├── stt.py              # Speech-to-text (Whisper)
 │   │   ├── tts.py              # Text-to-speech (edge-tts)
 │   │   ├── model.py            # LLM decision classifier (brain)
-│   │   └── chatbot.py          # FridayBot standalone chatbot
+│   │   ├── chatbot.py          # FridayBot standalone chatbot
+│   │   └── coding_agent.py    # Code generation agent
 │   ├── tools/
 │   │   ├── apps.py             # App launcher/closer
 │   │   ├── system.py           # Volume, brightness (pycaw)
 │   │   ├── window.py           # Window management
 │   │   ├── screenshot.py       # Screenshot tools
-│   │   └── ...
+│   │   ├── search.py           # Web/image/file/video search
+│   │   ├── downloader.py       # File downloader with clarification
+│   │   ├── clipboard.py        # Clipboard operations
+│   │   ├── automation.py       # Mouse/keyboard automation
+│   │   └── code.py            # Code execution
 │   ├── utils/
 │   │   ├── intent_router.py    # Deterministic intent routing
 │   │   ├── prompts.py           # LLM prompts & fewshots
-│   │   └── voices.py            # TTS voice selection (female only)
+│   │   ├── voices.py            # TTS voice selection (female only)
+│   │   └── voice_normalization.py  # Voice input processing
 │   ├── config/
-│   │   └── llm_config.py       # LLM configuration management
+│   │   └── llm_config.py       # LLM configuration
 │   └── data/
 │       ├── screenshots/        # Screenshot storage
 │       └── tts_cache/          # TTS audio cache
 ├── frontend/
+│   ├── __init__.py           # Flask API server
 │   ├── templates/index.html    # Web UI
-│   └── static/                 # CSS, JS
-├── electron/                   # Electron app
-├── tests/
-│   ├── test_intents_comprehensive.py  # Intent routing tests
-│   └── test_llm_benchmark.py          # LLM benchmark
-└── pyenv/                      # Virtual environment
+│   └── static/              # CSS, JS
+├── electron/                 # Electron app
+├── tests/                   # Test suite
+│   ├── test_intents_comprehensive.py
+│   ├── llm_benchmark*.py
+│   └── ...
+└── pyenv/                 # Virtual environment
 ```
 
 ## Configuration
@@ -132,8 +155,31 @@ python_ai_agent/
 - **Voice STT Models**: Use `WAKE_STT_*` for wake-word listening and `COMMAND_STT_*` for command transcription
 - **Edge TTS Speed**: Tune `EDGE_TTS_RATE` in `.env` if you want faster or slower speech
 - **Screenshots**: Saved to `backend/data/screenshots`
+- **Downloads**: Saved to `C:\Users\<user>\Downloads\Friday`
 - **Intent Routing**: `backend/utils/intent_router.py` (deterministic regex)
 - **LLM Prompts**: `backend/utils/prompts.py` (preamble + fewshots)
+
+## API Endpoints (Web UI)
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/command` | POST | Execute FRIDAY command |
+| `/api/search` | POST | Execute search, returns structured JSON |
+| `/api/results` | GET | Get cached search/download results |
+| `/api/results/1/open` | POST | Open result #1 in browser |
+| `/api/results/1/download` | POST | Download result #1 |
+| `/api/screenshots` | GET | List screenshots |
+| `/api/screenshots/<n>/thumbnail` | GET | Get screenshot thumbnail |
+| `/api/system` | GET | System stats |
+| `/api/tts` | POST | Text-to-speech |
+
+## Voice Response Optimization
+
+When using voice mode, FRIDAY gives short responses to avoid reading long lists:
+- Search results: "Found 3 results. Check the screen to view them."
+- Download options: "Found 3 options. Say download result 1, 2, or 3 to choose."
+
+Text mode shows full detailed results.
 
 ## Troubleshooting
 
@@ -153,3 +199,10 @@ python_ai_agent/
 - Piper stays local-first, but voices without a configured Piper model rely on Edge fallback
 - Check edge-tts is installed
 - Verify audio output device is working
+
+### Search not working
+- Install ddgs: `pip install duckduckgo-search`
+- Install beautifulsoup4: `pip install beautifulsoup4`
+
+### Download issues
+- For YouTube downloads, install yt-dlp: `pip install yt-dlp`
