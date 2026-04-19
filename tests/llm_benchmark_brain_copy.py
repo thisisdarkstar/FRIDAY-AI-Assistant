@@ -16,6 +16,7 @@ from tests.llm_benchmark_support import (
 
 KNOWN_TYPES = (
     "google search",
+    "bing search",
     "youtube search",
     "open_app",
     "close_app",
@@ -37,6 +38,8 @@ KNOWN_TYPES = (
     "close",
     "click",
     "double click",
+    "search result",
+    "search more results",
 )
 
 CANONICAL_MAP = {
@@ -210,10 +213,28 @@ def _canonicalize_action(action: str) -> str:
     if normalized.startswith("google search "):
         query = _normalize_search_query(normalized[len("google search "):])
         return f"google search {query}" if query else "general"
+    
+    if normalized.startswith("bing search "):
+        query = _normalize_search_query(normalized[len("bing search "):])
+        return f"bing search {query}" if query else "general"
 
     if normalized.startswith("youtube search "):
         query = _normalize_search_query(normalized[len("youtube search "):])
         return f"youtube search {query}" if query else "general"
+    
+    # search result X
+    result_match = re.fullmatch(r"(?:open\s+)?result\s+(\d+)", normalized)
+    if result_match:
+        return f"search result {result_match.group(1)}"
+    
+    # open result X (st/nd/rd)
+    open_result_match = re.fullmatch(r"open\s+(?:the\s+)?(\d+)(?:st|nd|rd|th)?\s+result", normalized)
+    if open_result_match:
+        return f"search result {open_result_match.group(1)}"
+    
+    # more results
+    if normalized in {"more results", "show more results", "next results", "more"}:
+        return "search more results"
 
     return canonicalize_action_line(normalized)
 
@@ -266,6 +287,14 @@ def _extract_google_search(text: str) -> str | None:
     return None
 
 
+def _extract_bing_search(text: str) -> str | None:
+    match = re.search(r"(?:search\s+in\s+bing|bing search)\s+(.+)$", text)
+    if match:
+        query = _normalize_search_query(match.group(1))
+        return query or None
+    return None
+
+
 def _extract_youtube_search(text: str) -> str | None:
     match = re.search(r"(?:search|find|play).*(?:on|in)?\s+youtube\s+(.+)$", text)
     if match:
@@ -305,6 +334,10 @@ def _classify_single_direct_segment(text: str) -> tuple[str, list[str]]:
     google_query = _extract_google_search(text)
     if google_query:
         return "explicit_google_search", [f"google search {google_query}"]
+
+    bing_query = _extract_bing_search(text)
+    if bing_query:
+        return "explicit_bing_search", [f"bing search {bing_query}"]
 
     youtube_query = _extract_youtube_search(text)
     if youtube_query:

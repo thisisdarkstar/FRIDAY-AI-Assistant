@@ -129,6 +129,8 @@ python_ai_agent/
 
 - **TTS Voice**: Edit `backend/utils/voices.py` - 14 female voices available
 - **LLM Model**: Configure in `backend/config/llm_config.py` or .env file
+- **Voice STT Models**: Use `WAKE_STT_*` for wake-word listening and `COMMAND_STT_*` for command transcription
+- **Edge TTS Speed**: Tune `EDGE_TTS_RATE` in `.env` if you want faster or slower speech
 - **Screenshots**: Saved to `backend/data/screenshots`
 - **Intent Routing**: `backend/utils/intent_router.py` (deterministic regex)
 - **LLM Prompts**: `backend/utils/prompts.py` (preamble + fewshots)
@@ -148,5 +150,6 @@ python_ai_agent/
 - Run as administrator for system-wide control
 
 ### TTS not speaking
+- Piper stays local-first, but voices without a configured Piper model rely on Edge fallback
 - Check edge-tts is installed
 - Verify audio output device is working

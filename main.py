@@ -23,6 +23,7 @@ warnings.filterwarnings("ignore", category=UserWarning, message=".*IUnknown.*")
 # Global variables for signal handling
 _shutdown_requested = False
 _stt_instance = None
+_voice_runtime = None
 
 
 # ---------------------------------------------------------------------------
@@ -344,10 +345,10 @@ def main():
         run_text_mode()
         return
     
-    global _shutdown_requested, _stt_instance
+    global _shutdown_requested, _stt_instance, _voice_runtime
     
     def _signal_handler(signum, frame):
-        global _shutdown_requested, _stt_instance
+        global _shutdown_requested, _stt_instance, _voice_runtime
         _shutdown_requested = True
         print("\n[*] Shutting down...", flush=True)
         # Flush logging
@@ -362,6 +363,11 @@ def main():
                 _stt_instance.stop()
         except:
             pass
+        try:
+            if _voice_runtime:
+                _voice_runtime.stop()
+        except:
+            pass
         # Force exit
         import os
         os._exit(0)
@@ -373,9 +379,11 @@ def main():
     print("Friday AI - Say 'Friday' to activate\n")
 
     try:
+        from backend.core.voice_runtime import VoiceRuntime
         from backend.utils.voice_trigger.listen import wait_for_trigger
-        stt, triggered = wait_for_trigger()
-        _stt_instance = stt
+        _voice_runtime = VoiceRuntime()
+        _stt_instance = _voice_runtime.command_stt
+        triggered = wait_for_trigger(runtime=_voice_runtime)
     except BaseException as e:
         logger.critical("Voice trigger failed: %s", e)
         sys.exit(1)
@@ -383,8 +391,10 @@ def main():
     if _shutdown_requested or triggered is False:
         sys.exit(0)
 
-    if not triggered or stt is None:
+    if not triggered or _voice_runtime is None:
         sys.exit(0)
+
+    stt = _voice_runtime.command_stt
 
     print("\nActivated!\n")
 
@@ -497,7 +507,7 @@ def main():
     while not _shutdown_requested:
         print(f"Listening...\n")
         try:
-            stt.start_listening(callback=on_user_speech, mode="command")
+            _voice_runtime.start_command_loop(callback=on_user_speech)
         except KeyboardInterrupt:
             print(f"\n{farewell}")
             stt.stop()
@@ -517,14 +527,16 @@ def main():
         print("\nFriday AI - Say 'Friday' to activate\n")
         try:
             from backend.utils.voice_trigger.listen import wait_for_trigger
-            stt, triggered = wait_for_trigger()
-            _stt_instance = stt
+            triggered = wait_for_trigger(runtime=_voice_runtime)
+            _stt_instance = _voice_runtime.command_stt
         except Exception as e:
             logger.error("Failed to re-enter trigger mode: %s", e)
             break
 
-        if not triggered or stt is None:
+        if not triggered or _voice_runtime is None:
             break
+
+        stt = _voice_runtime.command_stt
 
         print("\nActivated!\n")
         _state.is_speaking = True

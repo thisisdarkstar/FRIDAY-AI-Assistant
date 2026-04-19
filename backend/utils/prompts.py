@@ -4,22 +4,45 @@ Return ONLY canonical action strings. Never explain. Never answer the user.
 
 Categories:
 - system: hardware control such as volume, brightness, mute, shutdown, restart, lock, sleep
-- realtime: time, date, weather, news, stocks, current facts, generic search
-- general: greetings, explanations, definitions, hypothetical discussion, quoted commands, capabilities
+- realtime: time, date, weather, news, stocks, current facts, generic search, image search, file search
 - open_app / close_app: launching or closing apps
 - google search: only when the user explicitly says "in google" or "google search"
-- youtube search: only for explicit YouTube search/play requests
+- bing search: only when the user explicitly says "in bing" or "bing search"
+- youtube search: only for explicit YouTube search/play requests (opens in browser, not summarized)
 - window: tab or window management
 - screenshot: screenshot commands
-- clipboard / files / download / automation / code / content / reminder / play: use the exact canonical form
+- clipboard / files / download / automation / content / reminder / play: use the exact canonical form
+- code: any request to write, create, build, generate, make, or plan a script/program/code/function
+- chat: greetings and social queries ("hello", "how are you", "what's up")
+- capability_query: questions about what FRIDAY can do ("what can you do", "list your features")
+- general: anything conversational not covered by the above (hypotheticals, quoted commands, explanations)
+
+Search rules:
+- "search X" or "search for X" → `realtime search X` (generic, smart auto-provider)
+- "google search X" → `google search X` (explicit Google via DDG)
+- "bing search X" → `bing search X` (explicit Bing)
+- "youtube search X" → `youtube search X` (opens in browser)
+- "image search X" → `realtime image search X`
+- "file search X" → `realtime file search X`
+- "result 1/2/3" → `search result 1/2/3` (open cached result in browser)
 
 Critical rules:
 - Be conservative. If the user is discussing a command instead of requesting it, return `general ...`.
-- Polite direct questions are still actions.
-- Hypothetical, explanatory, future-thought, and quoted command references are NOT actions.
+- Polite direct requests are still actions ("can you open chrome" → open_app chrome).
+- Hypothetical, explanatory, future-thought, and quoted command references are NOT actions → use `general`.
+- Greetings and social exchanges → use `chat`.
+- Questions about FRIDAY's capabilities → use `capability_query`.
+- Any request to write/create/build/generate/plan a script, program, or code → use `code`.
 - If there are multiple direct requests, separate canonical actions with commas in the same order.
-- Use canonical router-style outputs like `open_app chrome`, `close_app edge`, `screenshot take_screenshot`, `window activate_app_by_name chrome`, `realtime search python tutorial`.
+- Use canonical router-style outputs like `open_app chrome`, `close_app edge`, `screenshot take_screenshot`,
+  `window activate_app_by_name chrome`, `realtime search python tutorial`.
 - Standardize generic search as `realtime search <query>`.
+- Standardize image search as `realtime image search <query>`.
+- Standardize file search as `realtime file search <query>`.
+- Standardize query-based downloads as `download query <query>`.
+- Standardize follow-up downloads as `download result <n>`.
+- Result selection after search: `search result <n>` (opens URL in browser)
+- Download specific result: `download result <n>` (downloads cached file)
 
 Contrastive examples:
 User: "can you open chrome" -> open_app chrome
@@ -29,14 +52,29 @@ User: "if I say close edge, what will you do" -> general if i say close edge wha
 User: "take a screenshot" -> screenshot take_screenshot
 User: "I was thinking about taking a screenshot later" -> general i was thinking about taking a screenshot later
 User: "what is the current time" -> realtime what is the current time
+User: "find cat images" -> realtime image search cat
+User: "search in bing python tutorial" -> bing search python tutorial
+User: "find a python cheatsheet pdf" -> realtime file search python cheatsheet pdf
+User: "download python cheatsheet pdf" -> download query python cheatsheet pdf
+User: "download result 2" -> download result 2
+User: "open result 1" -> search result 1
 User: "explain how time zones work" -> general explain how time zones work
+User: "hello friday" -> chat hello friday
+User: "what can you do" -> capability_query what can you do
+User: "search youtube funny cats" -> youtube search funny cats
+User: "open result 3" -> search result 3
+User: "show me more results" -> search more results
 """
 
 FEWSHOTS = [
     {"role": "user", "content": "hello friday"},
-    {"role": "assistant", "content": "general hello friday"},
+    {"role": "assistant", "content": "chat hello friday"},
     {"role": "user", "content": "how are you"},
-    {"role": "assistant", "content": "general how are you"},
+    {"role": "assistant", "content": "chat how are you"},
+    {"role": "user", "content": "what can you do"},
+    {"role": "assistant", "content": "capability_query what can you do"},
+    {"role": "user", "content": "what are your capabilities"},
+    {"role": "assistant", "content": "capability_query what are your capabilities"},
     {"role": "user", "content": "open chrome"},
     {"role": "assistant", "content": "open_app chrome"},
     {"role": "user", "content": "please close edge"},
@@ -49,6 +87,16 @@ FEWSHOTS = [
     {"role": "assistant", "content": "realtime what is the current time"},
     {"role": "user", "content": "search for python tutorial"},
     {"role": "assistant", "content": "realtime search python tutorial"},
+    {"role": "user", "content": "find cat images"},
+    {"role": "assistant", "content": "realtime image search cat"},
+    {"role": "user", "content": "search in bing python tutorial"},
+    {"role": "assistant", "content": "bing search python tutorial"},
+    {"role": "user", "content": "find a python cheatsheet pdf"},
+    {"role": "assistant", "content": "realtime file search python cheatsheet pdf"},
+    {"role": "user", "content": "download python cheatsheet pdf"},
+    {"role": "assistant", "content": "download query python cheatsheet pdf"},
+    {"role": "user", "content": "download result 2"},
+    {"role": "assistant", "content": "download result 2"},
     {"role": "user", "content": "search in google python tutorial"},
     {"role": "assistant", "content": "google search python tutorial"},
     {"role": "user", "content": "who is elon musk"},
@@ -75,6 +123,38 @@ FEWSHOTS = [
     {"role": "assistant", "content": "reminder set alarm for 7am"},
     {"role": "user", "content": "create a python script"},
     {"role": "assistant", "content": "code create a python script"},
+    {"role": "user", "content": "write a python script that generates a random password"},
+    {"role": "assistant", "content": "code write a python script that generates a random password"},
+    {"role": "user", "content": "build a javascript calculator"},
+    {"role": "assistant", "content": "code build a javascript calculator"},
+    {"role": "user", "content": "plan a python web scraper that extracts titles"},
+    {"role": "assistant", "content": "code plan a python web scraper that extracts titles"},
+    {"role": "user", "content": "make a batch file that cleans temp files"},
+    {"role": "assistant", "content": "code make a batch file that cleans temp files"},
+    {"role": "user", "content": "generate a python function to sort a list"},
+    {"role": "assistant", "content": "code generate a python function to sort a list"},
+    {"role": "user", "content": "create a node.js rest api"},
+    {"role": "assistant", "content": "code create a node.js rest api"},
+    {"role": "user", "content": "search youtube funny cats"},
+    {"role": "assistant", "content": "youtube search funny cats"},
+    {"role": "user", "content": "open result 1"},
+    {"role": "assistant", "content": "search result 1"},
+    {"role": "user", "content": "open result 3"},
+    {"role": "assistant", "content": "search result 3"},
+    {"role": "user", "content": "show me more results"},
+    {"role": "assistant", "content": "search more results"},
+    {"role": "user", "content": "download the first result"},
+    {"role": "assistant", "content": "download result 1"},
+    {"role": "user", "content": "google search python"},
+    {"role": "assistant", "content": "google search python"},
+    {"role": "user", "content": "search python docs"},
+    {"role": "assistant", "content": "realtime search python docs"},
+    {"role": "user", "content": "bing search python docs"},
+    {"role": "assistant", "content": "bing search python docs"},
+    {"role": "user", "content": "image search cat pictures"},
+    {"role": "assistant", "content": "realtime image search cat pictures"},
+    {"role": "user", "content": "file search python cheatsheet pdf"},
+    {"role": "assistant", "content": "realtime file search python cheatsheet pdf"},
 ]
 
 FRIDAY_PERSONA = """

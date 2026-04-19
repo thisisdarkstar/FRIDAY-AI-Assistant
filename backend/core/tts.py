@@ -14,7 +14,6 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 import uuid
 from typing import Optional
 
@@ -38,10 +37,21 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Singleton used only for availability checks — avoids repeated shutil.which() calls.
+_piper_check_singleton: PiperProvider | None = None
+
+
+def _piper_is_available() -> bool:
+    global _piper_check_singleton
+    if _piper_check_singleton is None:
+        _piper_check_singleton = PiperProvider()
+    return _piper_check_singleton.is_available()
+
+
 def resolve_provider_order(preferred_provider: str | None = None) -> list[str]:
     provider = (preferred_provider or os.getenv("TTS_PROVIDER", "piper")).strip().lower()
     allow_edge_fallback = _env_flag("TTS_ENABLE_EDGE_FALLBACK", default=True)
-    piper_available = PiperProvider().is_available()
+    piper_available = _piper_is_available()
 
     if provider == "edge_fallback":
         return ["edge_fallback"]
@@ -110,6 +120,72 @@ def clean_for_tts(text: str) -> str:
     return text.strip()
 
 
+_CODE_FENCE_RE = re.compile(r"```(?:[\w.+-]+)?\s*\n", re.IGNORECASE)
+_CODEISH_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"def\s+\w+|class\s+\w+|function\s+\w+|const\s+\w+|let\s+\w+|var\s+\w+|"
+    r"import\s+\w+|from\s+\w+\s+import|return\b|if\b.+:|if\s*\(|for\b.+:|for\s*\(|while\b.+:|while\s*\(|"
+    r"#include\s+[<\"]|public\s+class\s+\w+|module\.exports\b|export\s+default\b|"
+    r"<(?:div|html|body|script|style|main|section|header|footer)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _is_code_heavy_response(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw:
+        return False
+
+    if raw.count("```") >= 2 or _CODE_FENCE_RE.search(raw):
+        return True
+
+    codeish_lines = sum(
+        1
+        for line in raw.splitlines()
+        if _CODEISH_LINE_RE.search(line.strip())
+    )
+    return codeish_lines >= 2
+
+
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+')
+
+
+def _first_sentences(text: str, n: int = 2) -> str:
+    """Return up to n sentences from text."""
+    parts = _SENTENCE_SPLIT_RE.split(text.strip())
+    return " ".join(parts[:n])
+
+
+def prepare_text_for_tts(text: str, summarize: bool = True) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+
+    normalized = raw.lower()
+
+    if (
+        "## plan:" in normalized
+        or "### steps" in normalized
+        or "*plan saved to" in normalized
+    ):
+        return "The plan is complete and has been saved."
+
+    if "saved to `" in raw and _is_code_heavy_response(raw):
+        return "Done. I have generated the code and saved the file."
+
+    if _is_code_heavy_response(raw):
+        return "The code is ready. Check the screen for the full details."
+
+    cleaned = clean_for_tts(raw)
+
+    if summarize and len(cleaned) > 280:
+        summary = _first_sentences(cleaned, n=2)
+        return summary + " — check the screen for the full response."
+
+    return cleaned
+
+
 @dataclass
 class SpeechRequest:
     text: str
@@ -129,8 +205,95 @@ class BaseTTSProvider:
     def is_available(self) -> bool:
         raise NotImplementedError
 
-    def generate(self, request: SpeechRequest, voice_profile) -> Optional[str]:
+    def generate(self, request: SpeechRequest, voice_profile, event_loop: asyncio.AbstractEventLoop | None = None) -> Optional[str]:
         raise NotImplementedError
+
+
+class _PersistentPiperSession:
+    def __init__(self, process: subprocess.Popen, command: list[str]):
+        self.process = process
+        self.command = command
+        self.ever_succeeded = False
+
+    def _read_exact(self, size: int) -> bytes:
+        stream = self.process.stdout
+        if stream is None:
+            raise RuntimeError("Persistent Piper session has no stdout stream")
+
+        chunks = []
+        remaining = size
+        while remaining > 0:
+            chunk = stream.read(remaining)
+            if not chunk:
+                raise RuntimeError("Persistent Piper process ended before emitting a full WAV payload")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _read_single_wav(self) -> bytes:
+        header = self._read_exact(12)
+        if header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+            raise RuntimeError("Persistent Piper session did not emit WAV output")
+
+        total_size = 8 + int.from_bytes(header[4:8], "little")
+        if total_size < 12:
+            raise RuntimeError("Persistent Piper session emitted an invalid WAV header")
+
+        return header + self._read_exact(total_size - 12)
+
+    def synthesize_to_file(self, text: str, output_file: str, timeout: int):
+        if self.process.poll() is not None:
+            raise RuntimeError("Persistent Piper session exited unexpectedly")
+        if self.process.stdin is None:
+            raise RuntimeError("Persistent Piper session has no stdin stream")
+
+        normalized_text = " ".join(text.splitlines()).strip()
+        if not normalized_text:
+            raise RuntimeError("Cannot synthesize empty Piper text")
+
+        result_queue: queue.Queue[bytes | Exception] = queue.Queue(maxsize=1)
+
+        def _reader():
+            try:
+                result_queue.put(self._read_single_wav())
+            except Exception as exc:  # pragma: no cover - exercised via timeout/error handling
+                result_queue.put(exc)
+
+        reader_thread = threading.Thread(target=_reader, daemon=True, name="Piper-WAV-Reader")
+        reader_thread.start()
+
+        self.process.stdin.write((normalized_text + "\n").encode("utf-8"))
+        self.process.stdin.flush()
+
+        try:
+            result = result_queue.get(timeout=timeout)
+        except queue.Empty as exc:
+            raise TimeoutError("Timed out waiting for persistent Piper audio") from exc
+
+        if isinstance(result, Exception):
+            raise result
+
+        with open(output_file, "wb") as handle:
+            handle.write(result)
+
+        self.ever_succeeded = True
+
+    def close(self):
+        try:
+            if self.process.stdin:
+                self.process.stdin.close()
+        except Exception:
+            pass
+
+        try:
+            if self.process.poll() is None:
+                self.process.terminate()
+                self.process.wait(timeout=2)
+        except Exception:
+            try:
+                self.process.kill()
+            except Exception:
+                pass
 
 
 class PiperProvider(BaseTTSProvider):
@@ -138,6 +301,10 @@ class PiperProvider(BaseTTSProvider):
 
     def __init__(self):
         self._executable = None
+        self._lock = threading.Lock()
+        self._persistent_session: _PersistentPiperSession | None = None
+        self._persistent_key: tuple[str, str, str, str, str] | None = None
+        self._unsupported_persistent_keys: set[tuple[str, str, str, str, str]] = set()
 
     def _find_executable(self) -> Optional[str]:
         if self._executable:
@@ -158,36 +325,61 @@ class PiperProvider(BaseTTSProvider):
     def is_available(self) -> bool:
         return bool(self._find_executable())
 
-    def generate(self, request: SpeechRequest, voice_profile) -> Optional[str]:
-        executable = self._find_executable()
-        if not executable:
-            logger.info("Piper executable not found; local TTS unavailable")
-            return None
+    def _cache_path(self, request: SpeechRequest, voice_profile) -> str:
+        cache_key = hashlib.md5(
+            f"piper::{voice_profile.voice_id}::{voice_profile.piper_model}::{request.text}".encode("utf-8")
+        ).hexdigest()
+        return os.path.join(CACHE_DIR, f"{cache_key}.wav")
 
-        cache_key = hashlib.md5(f"piper::{voice_profile.voice_id}::{voice_profile.piper_model}::{request.text}".encode("utf-8")).hexdigest()
-        output_file = os.path.join(CACHE_DIR, f"{cache_key}.wav")
-        if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
-            return output_file
+    def _voice_runtime_options(self) -> tuple[str, str, str]:
+        return (
+            os.getenv("PIPER_DATA_DIR", "").strip(),
+            os.getenv("PIPER_DOWNLOAD_DIR", "").strip(),
+            os.getenv("PIPER_SPEAKER_ID", "").strip(),
+        )
 
+    def _base_command(self, executable: str, voice_profile, output_target: str) -> list[str]:
         cmd = [
             executable,
             "--model",
             voice_profile.piper_model,
             "--output_file",
-            output_file,
+            output_target,
         ]
 
-        data_dir = os.getenv("PIPER_DATA_DIR", "").strip()
-        download_dir = os.getenv("PIPER_DOWNLOAD_DIR", "").strip()
-        speaker_id = os.getenv("PIPER_SPEAKER_ID", "").strip()
+        data_dir, download_dir, speaker_id = self._voice_runtime_options()
         if data_dir:
             cmd.extend(["--data-dir", data_dir])
         if download_dir:
             cmd.extend(["--download-dir", download_dir])
         if speaker_id:
             cmd.extend(["--speaker", speaker_id])
+        return cmd
 
+    def _persistent_key_for(self, executable: str, voice_profile) -> tuple[str, str, str, str, str]:
+        return (executable, voice_profile.piper_model, *self._voice_runtime_options())
+
+    def _start_persistent_session(self, executable: str, voice_profile) -> _PersistentPiperSession:
+        cmd = self._base_command(executable, voice_profile, "-")
+        process = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        return _PersistentPiperSession(process=process, command=cmd)
+
+    def _reset_persistent_session(self):
+        if self._persistent_session is not None:
+            self._persistent_session.close()
+        self._persistent_session = None
+        self._persistent_key = None
+
+    def _generate_one_off(self, executable: str, request: SpeechRequest, voice_profile, output_file: str) -> bool:
+        cmd = self._base_command(executable, voice_profile, output_file)
         timeout = int(os.getenv("PIPER_TIMEOUT_SECONDS", "60"))
+
         try:
             result = subprocess.run(
                 cmd,
@@ -198,18 +390,83 @@ class PiperProvider(BaseTTSProvider):
                 check=False,
             )
         except Exception as exc:
-            logger.warning("Piper generation failed: %s", exc)
-            return None
+            logger.warning("Piper one-off generation failed: %s", exc)
+            return False
 
         if result.returncode != 0:
             logger.warning("Piper exited with code %s: %s", result.returncode, result.stderr.strip())
-            return None
+            return False
 
         if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
             logger.warning("Piper did not produce a usable output file")
+            return False
+
+        return True
+
+    def _generate_via_persistent_session(self, executable: str, request: SpeechRequest, voice_profile, output_file: str) -> bool:
+        session_key = self._persistent_key_for(executable, voice_profile)
+        timeout = int(os.getenv("PIPER_TIMEOUT_SECONDS", "60"))
+
+        with self._lock:
+            if session_key in self._unsupported_persistent_keys:
+                return False
+
+            if self._persistent_session is None or self._persistent_key != session_key:
+                self._reset_persistent_session()
+                self._persistent_session = self._start_persistent_session(executable, voice_profile)
+                self._persistent_key = session_key
+            elif self._persistent_session.process.poll() is not None:
+                self._reset_persistent_session()
+                self._persistent_session = self._start_persistent_session(executable, voice_profile)
+                self._persistent_key = session_key
+
+            session = self._persistent_session
+            if session is None:
+                return False
+
+            try:
+                session.synthesize_to_file(request.text, output_file, timeout=timeout)
+                return True
+            except Exception as exc:
+                logger.warning("Persistent Piper generation failed: %s", exc)
+                had_success = session.ever_succeeded
+                self._reset_persistent_session()
+
+                if not had_success:
+                    self._unsupported_persistent_keys.add(session_key)
+                    return False
+
+                try:
+                    self._persistent_session = self._start_persistent_session(executable, voice_profile)
+                    self._persistent_key = session_key
+                    self._persistent_session.synthesize_to_file(request.text, output_file, timeout=timeout)
+                    return True
+                except Exception as retry_exc:
+                    logger.warning("Persistent Piper restart failed: %s", retry_exc)
+                    self._reset_persistent_session()
+                    return False
+
+    def generate(self, request: SpeechRequest, voice_profile, event_loop: asyncio.AbstractEventLoop | None = None) -> Optional[str]:
+        executable = self._find_executable()
+        if not executable:
+            logger.info("Piper executable not found; local TTS unavailable")
             return None
 
-        return output_file
+        if not voice_profile.piper_model:
+            logger.info("No Piper model configured for voice %s; skipping local TTS", voice_profile.voice_id)
+            return None
+
+        output_file = self._cache_path(request, voice_profile)
+        if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
+            return output_file
+
+        if self._generate_via_persistent_session(executable, request, voice_profile, output_file):
+            return output_file
+
+        if self._generate_one_off(executable, request, voice_profile, output_file):
+            return output_file
+
+        return None
 
 
 class EdgeTTSProvider(BaseTTSProvider):
@@ -218,7 +475,7 @@ class EdgeTTSProvider(BaseTTSProvider):
     def is_available(self) -> bool:
         return True
 
-    def generate(self, request: SpeechRequest, voice_profile) -> Optional[str]:
+    def generate(self, request: SpeechRequest, voice_profile, event_loop: asyncio.AbstractEventLoop | None = None) -> Optional[str]:
         logger.info(f"[Edge TTS] Generating with voice: {voice_profile.edge_voice}")
         cache_key = hashlib.md5(f"edge::{voice_profile.voice_id}::{voice_profile.edge_voice}::{request.text}".encode("utf-8")).hexdigest()
         output_file = os.path.join(CACHE_DIR, f"{cache_key}.mp3")
@@ -227,14 +484,24 @@ class EdgeTTSProvider(BaseTTSProvider):
             return output_file
 
         async def _generate():
-            communicate = edge_tts.Communicate(request.text, voice_profile.edge_voice, rate="+5%", pitch="+0Hz")
+            communicate = edge_tts.Communicate(
+                request.text,
+                voice_profile.edge_voice,
+                rate=os.getenv("EDGE_TTS_RATE", "+15%"),
+                pitch="+0Hz",
+            )
             await communicate.save(output_file)
 
+        owns_loop = event_loop is None
+        loop = event_loop or asyncio.new_event_loop()
         try:
-            asyncio.run(_generate())
+            loop.run_until_complete(_generate())
         except Exception as exc:
             logger.warning("Edge TTS generation failed: %s", exc)
             return None
+        finally:
+            if owns_loop:
+                loop.close()
 
         if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
             return None
@@ -251,12 +518,21 @@ class SpeechManager:
             "edge_fallback": EdgeTTSProvider(),
         }
         self._current_request: SpeechRequest | None = None
+        self._current_generation_request: SpeechRequest | None = None
         self._current_voice_id: str | None = None
+        self._current_text: str | None = None
+        self._previous_request_text: str | None = None
         self._playing_event = threading.Event()
         self._lock = threading.Lock()
         self._generator_thread: threading.Thread | None = None
         self._player_thread: threading.Thread | None = None
         self._mixer_initialized = False
+        self._playback_complete_event = threading.Event()
+        self._pygame_event_thread: threading.Thread | None = None
+        self._music_end_event_type: int | None = None
+        self._barge_in_active = False
+        self._barge_in_timer: threading.Timer | None = None
+        self._barge_in_token = 0
 
     def _init_mixer(self):
         if self._mixer_initialized and pygame.mixer.get_init():
@@ -269,6 +545,7 @@ class SpeechManager:
             pygame.init()
             pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
             self._mixer_initialized = True
+            self._ensure_pygame_event_pump()
         except pygame.error as exc:
             logger.warning("Mixer init failed (%s): %s", driver, exc)
             os.environ["SDL_AUDIODRIVER"] = "directsound"
@@ -276,8 +553,33 @@ class SpeechManager:
                 pygame.init()
                 pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
                 self._mixer_initialized = True
+                self._ensure_pygame_event_pump()
             except pygame.error as fallback_exc:
                 logger.error("Mixer fallback failed: %s", fallback_exc)
+
+    def _ensure_pygame_event_pump(self):
+        if self._music_end_event_type is None:
+            self._music_end_event_type = pygame.USEREVENT + 1
+            pygame.mixer.music.set_endevent(self._music_end_event_type)
+
+        if self._pygame_event_thread is None or not self._pygame_event_thread.is_alive():
+            self._pygame_event_thread = threading.Thread(
+                target=self._pygame_event_worker,
+                daemon=True,
+                name="TTS-PygameEvents",
+            )
+            self._pygame_event_thread.start()
+
+    def _pygame_event_worker(self):
+        while True:
+            try:
+                event = pygame.event.wait()
+            except pygame.error as exc:  # pragma: no cover - depends on local mixer/event state
+                logger.debug("Pygame event worker stopped: %s", exc)
+                return
+
+            if self._music_end_event_type is not None and event.type == self._music_end_event_type:
+                self._playback_complete_event.set()
 
     def _ensure_workers(self):
         if self._generator_thread is None or not self._generator_thread.is_alive():
@@ -293,13 +595,13 @@ class SpeechManager:
         logger.info(f"[TTS] Selected voice_id={voice_id}, edge_voice={profile.edge_voice}")
         return profile.voice_id, profile
 
-    def _generate_with_fallback(self, request: SpeechRequest, voice_profile) -> Optional[str]:
+    def _generate_with_fallback(self, request: SpeechRequest, voice_profile, event_loop: asyncio.AbstractEventLoop | None = None) -> Optional[str]:
         for provider_name in resolve_provider_order(request.provider_preference):
             provider = self._providers.get(provider_name)
             if not provider or not provider.is_available():
                 continue
 
-            audio_path = provider.generate(request, voice_profile)
+            audio_path = provider.generate(request, voice_profile, event_loop=event_loop)
             if audio_path:
                 request.provider_used = provider_name
                 if provider_name != "piper":
@@ -308,7 +610,43 @@ class SpeechManager:
 
         return None
 
+    def _cancel_barge_in_timer_locked(self):
+        if self._barge_in_timer is not None:
+            self._barge_in_timer.cancel()
+            self._barge_in_timer = None
+
+    def _clear_barge_in_locked(self, *, cancel_timer: bool = True):
+        if cancel_timer:
+            self._cancel_barge_in_timer_locked()
+        self._barge_in_active = False
+
+    def _resume_from_barge_in(self, request_id: str, token: int):
+        with self._lock:
+            if token != self._barge_in_token:
+                return
+
+            request = self._current_request
+            if not self._barge_in_active:
+                self._barge_in_timer = None
+                return
+
+            if request is None or request.cancel_event.is_set() or request.request_id != request_id:
+                self._barge_in_active = False
+                self._barge_in_timer = None
+                return
+
+            self._barge_in_active = False
+            self._barge_in_timer = None
+
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.unpause()
+        except Exception as exc:
+            logger.debug("TTS barge-in resume failed: %s", exc)
+
     def _generation_worker(self):
+        event_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(event_loop)
         while True:
             request = self._generation_queue.get()
             try:
@@ -316,8 +654,11 @@ class SpeechManager:
                     request.done_event.set()
                     continue
 
+                with self._lock:
+                    self._current_generation_request = request
+
                 _, voice_profile = self._select_voice_profile(request.voice_id)
-                audio_path = self._generate_with_fallback(request, voice_profile)
+                audio_path = self._generate_with_fallback(request, voice_profile, event_loop=event_loop)
                 if not audio_path:
                     request.error = "No TTS provider could synthesize this request."
                     request.done_event.set()
@@ -334,6 +675,9 @@ class SpeechManager:
                 request.error = str(exc)
                 request.done_event.set()
             finally:
+                with self._lock:
+                    if self._current_generation_request is request:
+                        self._current_generation_request = None
                 self._generation_queue.task_done()
 
     def _play_file(self, request: SpeechRequest):
@@ -348,26 +692,46 @@ class SpeechManager:
         file_exists = os.path.exists(request.audio_path)
         file_size = os.path.getsize(request.audio_path) if file_exists else 0
         logger.info(f"[TTS Playback] Playing: {request.audio_path} (exists: {file_exists}, size: {file_size} bytes)")
-        
+
+        self._playback_complete_event.clear()
+        if self._music_end_event_type is not None:
+            try:
+                pygame.event.clear(self._music_end_event_type)
+            except pygame.error:
+                pass
+
         # Stop any currently playing audio first
         try:
             if pygame.mixer.music.get_busy():
                 pygame.mixer.music.stop()
                 pygame.mixer.music.unload()
                 logger.info("[TTS Playback] Stopped previous audio")
-        except:
+        except Exception:
             pass
-        
+
         pygame.mixer.music.load(request.audio_path)
         pygame.mixer.music.play()
-        
-        # Wait for playback to finish
-        while pygame.mixer.music.get_busy():
-            if request.cancel_event.is_set():
+        with self._lock:
+            pause_for_barge_in = (
+                self._barge_in_active
+                and self._current_request is request
+                and not request.cancel_event.is_set()
+            )
+        if pause_for_barge_in:
+            try:
+                pygame.mixer.music.pause()
+            except Exception as exc:
+                logger.debug("TTS barge-in pause after play failed: %s", exc)
+
+        # 120 s hard cap: guards against MUSIC_END never firing (e.g. corrupt audio)
+        if not self._playback_complete_event.wait(timeout=120):
+            logger.warning("[TTS Playback] Completion event timed out — assuming finished")
+        if request.cancel_event.is_set():
+            try:
                 pygame.mixer.music.stop()
-                break
-            time.sleep(0.02)
-        
+            except Exception:
+                pass
+
         logger.info("[TTS Playback] Finished")
 
     def _playback_worker(self):
@@ -379,8 +743,10 @@ class SpeechManager:
                     continue
 
                 with self._lock:
+                    self._clear_barge_in_locked(cancel_timer=True)
                     self._current_request = request
                     self._current_voice_id = request.voice_id
+                    self._current_text = request.text
                     self._playing_event.set()
 
                 self._play_file(request)
@@ -390,9 +756,12 @@ class SpeechManager:
             finally:
                 with self._lock:
                     if self._current_request is request:
+                        self._previous_request_text = request.text
                         self._current_request = None
                         self._current_voice_id = None
+                        self._current_text = None
                         self._playing_event.clear()
+                        self._clear_barge_in_locked(cancel_timer=True)
                 request.done_event.set()
                 self._playback_queue.task_done()
 
@@ -406,11 +775,43 @@ class SpeechManager:
             requests.append(request)
         return requests
 
+    def request_barge_in_hold(self, hold_ms: int = 1200) -> dict:
+        hold_ms = max(150, min(5000, int(hold_ms or 1200)))
+
+        with self._lock:
+            request = self._current_request
+            if request is None or request.cancel_event.is_set() or not self._playing_event.is_set():
+                pass
+            else:
+                self._barge_in_token += 1
+                token = self._barge_in_token
+                self._barge_in_active = True
+                self._cancel_barge_in_timer_locked()
+                self._barge_in_timer = threading.Timer(
+                    hold_ms / 1000.0,
+                    self._resume_from_barge_in,
+                    args=(request.request_id, token),
+                )
+                self._barge_in_timer.daemon = True
+                self._barge_in_timer.start()
+
+                try:
+                    if pygame.mixer.get_init():
+                        pygame.mixer.music.pause()
+                except Exception as exc:
+                    logger.debug("TTS barge-in pause failed: %s", exc)
+
+        return self.get_status()
+
     def stop_current(self):
         logger.info("TTS stop triggered")
         with self._lock:
+            self._clear_barge_in_locked(cancel_timer=True)
             if self._current_request:
                 self._current_request.cancel_event.set()
+            if self._current_generation_request:
+                self._current_generation_request.cancel_event.set()
+                self._current_generation_request.done_event.set()
             self._playing_event.clear()
         try:
             if pygame.mixer.get_init():
@@ -418,6 +819,7 @@ class SpeechManager:
                 pygame.mixer.music.unload()
         except Exception:
             pass
+        self._playback_complete_event.set()
 
         while not self._generation_queue.empty():
             try:
@@ -442,14 +844,25 @@ class SpeechManager:
 
     def get_status(self) -> dict:
         with self._lock:
-            current_provider = self._current_request.provider_used if self._current_request else None
-            current_request_id = self._current_request.request_id if self._current_request else None
+            current_request = self._current_request
+            current_provider = current_request.provider_used if current_request else None
+            current_request_id = current_request.request_id if current_request else None
+            current_text = current_request.text if current_request else None
+            echo_reference_parts = [part for part in (self._previous_request_text, current_text) if part] if current_text else []
+            barge_in_active = bool(
+                self._barge_in_active
+                and current_request is not None
+                and not current_request.cancel_event.is_set()
+            )
 
         return {
             "playing": self.is_playing(),
             "queued": self._generation_queue.qsize() + self._playback_queue.qsize(),
             "active_provider": current_provider,
             "current_request_id": current_request_id,
+            "current_text": current_text,
+            "echo_reference_text": " ".join(echo_reference_parts).strip(),
+            "barge_in_active": barge_in_active,
             "current_voice_id": self._current_voice_id,
         }
 
@@ -469,6 +882,7 @@ class SpeechManager:
 
 
 _speech_manager = SpeechManager()
+_last_full_response: str = ""
 
 
 def speak(
@@ -476,21 +890,42 @@ def speak(
     voice: str | None = None,
     block: bool = False,
     provider: str | None = None,
+    gender: str | None = None,
+    summarize: bool = True,
 ):
     """Queue speech and optionally wait until playback is finished."""
-    text = clean_for_tts(text)
-    if not text:
+    global _last_full_response
+    raw = (text or "").strip()
+    if not raw:
         return None
 
-    requests = _speech_manager.enqueue(text, voice, provider=provider)
+    _last_full_response = raw
+    prepared = prepare_text_for_tts(raw, summarize=summarize)
+    if not prepared:
+        return None
+
+    # Legacy compatibility: older call sites still pass gender rather than a voice id.
+    _ = gender
+    requests = _speech_manager.enqueue(prepared, voice, provider=provider)
     if block:
         for request in requests:
             request.done_event.wait()
     return requests[-1].request_id if requests else None
 
 
+def speak_full(voice: str | None = None, provider: str | None = None) -> str | None:
+    """Speak the last response in full, bypassing summarization."""
+    if not _last_full_response:
+        return None
+    return speak(_last_full_response, voice=voice, provider=provider, summarize=False)
+
+
 def stop_current():
     _speech_manager.stop_current()
+
+
+def request_barge_in(hold_ms: int = 1200) -> dict:
+    return _speech_manager.request_barge_in_hold(hold_ms=hold_ms)
 
 
 def stop():

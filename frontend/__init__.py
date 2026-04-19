@@ -278,6 +278,149 @@ def execute_action(action):
         logger.error(f"Action error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
+
+# ---------------------------------------------------------------------------
+# Search API Endpoints
+# ---------------------------------------------------------------------------
+
+@app.route('/api/search', methods=['POST'])
+def api_search():
+    """Execute search and return structured results"""
+    try:
+        from backend.tools.search import search, image_search, file_search
+        from backend.tools.downloader import set_download_cache
+        
+        data = request.get_json() or {}
+        query = data.get('query', '')
+        kind = data.get('kind', 'web')  # web, image, file, video
+        max_results = data.get('max_results', 5)
+        
+        if not query:
+            return jsonify({'success': False, 'error': 'Empty query'}), 400
+        
+        # Perform search based on kind
+        if kind == 'image':
+            result = image_search(query, max_results=max_results)
+        elif kind == 'file':
+            result = file_search(query, max_results=max_results)
+        elif kind == 'video':
+            result = search(query, kind='video', provider='ddg', max_results=max_results)
+        else:
+            result = search(query, kind='web', max_results=max_results)
+        
+        # Store in cache for download
+        if result.get('success') and result.get('results'):
+            set_download_cache(result.get('results', []))
+        
+        return jsonify({
+            'success': result.get('success', False),
+            'query': query,
+            'kind': kind,
+            'results': result.get('results', []),
+            'count': len(result.get('results', []))
+        })
+    except Exception as e:
+        logger.error(f"Search API error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/results', methods=['GET'])
+def api_get_results():
+    """Get cached search/download results"""
+    try:
+        from backend.tools.downloader import get_download_cache
+        from backend.agent.friday_agent import FridayAgent
+        
+        # Get from agent's last search
+        if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+            app._friday_agent = FridayAgent()
+        
+        agent = app._friday_agent
+        search_results = getattr(agent, '_last_search_results', []) or []
+        download_results = get_download_cache() or []
+        
+        # Use search results if available, otherwise download cache
+        results = search_results if search_results else download_results
+        
+        return jsonify({
+            'success': True,
+            'results': results,
+            'count': len(results)
+        })
+    except Exception as e:
+        logger.error(f"Results API error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/results/<int:result_index>/open', methods=['POST'])
+def api_open_result(result_index):
+    """Open a specific result by index in browser"""
+    try:
+        from backend.tools.downloader import get_download_cache
+        from backend.agent.friday_agent import FridayAgent
+        import webbrowser
+        
+        # Get agent
+        if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+            app._friday_agent = FridayAgent()
+        
+        agent = app._friday_agent
+        results = getattr(agent, '_last_search_results', []) or get_download_cache()
+        
+        if not results or result_index < 1 or result_index > len(results):
+            return jsonify({'success': False, 'error': 'Result not found'}), 404
+        
+        result = results[result_index - 1]
+        url = result.get('href') or result.get('url')
+        
+        if url:
+            webbrowser.open(url)
+            return jsonify({
+                'success': True,
+                'index': result_index,
+                'title': result.get('title'),
+                'url': url
+            })
+        return jsonify({'success': False, 'error': 'No URL'}), 404
+    except Exception as e:
+        logger.error(f"Open result API error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/results/<int:result_index>/download', methods=['POST'])
+def api_download_result(result_index):
+    """Download a specific result by index"""
+    try:
+        from backend.tools.downloader import download_from_cache
+        from backend.tools.downloader import get_download_cache
+        from backend.agent.friday_agent import FridayAgent
+        
+        # Get agent
+        if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+            app._friday_agent = FridayAgent()
+        
+        agent = app._friday_agent
+        results = getattr(agent, '_last_search_results', []) or get_download_cache()
+        
+        if not results or result_index < 1 or result_index > len(results):
+            return jsonify({'success': False, 'error': 'Result not found'}), 404
+        
+        # Use the download cache mechanism
+        result = download_from_cache(result_index)
+        
+        if result.get('success'):
+            agent._last_downloaded_path = result.get('path')
+            return jsonify({
+                'success': True,
+                'index': result_index,
+                'filename': result.get('filename'),
+                'path': result.get('path')
+            })
+        return jsonify({'success': False, 'error': result.get('error', 'Download failed')}), 500
+    except Exception as e:
+        logger.error(f"Download result API error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 # ---------------------------------------------------------------------------
 # Voice Trigger API
 # ---------------------------------------------------------------------------
@@ -405,6 +548,22 @@ def tts_stop():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/tts/barge-in', methods=['POST'])
+def tts_barge_in():
+    """Temporarily pause TTS playback so a stop phrase can cut through."""
+    try:
+        data = request.get_json(silent=True) or {}
+        hold_ms = int(data.get('hold_ms', 1200))
+
+        from backend.core.tts import request_barge_in
+
+        status = request_barge_in(hold_ms=hold_ms)
+        return jsonify({'success': True, **status})
+    except Exception as e:
+        logger.error(f"TTS barge-in error: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @app.route('/api/tts/status')
 def tts_status():
     """Get current TTS playback state."""
@@ -435,8 +594,13 @@ def normalize_voice_text():
         text = data.get('text', '')
         mode = data.get('mode', 'command')
         sensitivity = int(data.get('sensitivity', 5))
+        tts_reference_text = data.get('tts_reference_text', '')
 
-        from backend.utils.voice_normalization import analyze_transcript, is_tts_interrupt
+        from backend.utils.voice_normalization import (
+            analyze_transcript,
+            is_probable_tts_echo,
+            is_tts_interrupt,
+        )
 
         analysis = analyze_transcript(text, mode=mode, sensitivity=sensitivity)
         return jsonify({
@@ -447,6 +611,7 @@ def normalize_voice_text():
             'ignore_reason': analysis.ignore_reason,
             'wake_word_detected': analysis.wake_word_detected,
             'interrupt_detected': is_tts_interrupt(analysis.normalized_text or text, source='voice'),
+            'probable_tts_echo': is_probable_tts_echo(text, tts_reference_text, source='voice'),
         })
     except Exception as e:
         logger.error(f"Voice normalize error: {e}")

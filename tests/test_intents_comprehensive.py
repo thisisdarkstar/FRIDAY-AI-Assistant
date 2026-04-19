@@ -301,7 +301,7 @@ class TestSingleIntentRouting(unittest.TestCase):
             "hello friday",
             "tell me about ai",
             "write an email",
-            "search for python tutorial",
+            # NOTE: "search for X" IS routed (generic search) — see test_search_variants
             "play some music",
         ]
         for text in cases:
@@ -591,6 +591,86 @@ class TestEdgeCaseRouting(unittest.TestCase):
             "turn off": "system shutdown",
             "sleep": "FRIDAY_SLEEP",  # "sleep" routes to FRIDAY_SLEEP (special)
             "go to sleep": "FRIDAY_SLEEP",  # "go to sleep" routes to FRIDAY_SLEEP
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                routes = route_simple_intents(text, source="text")
+                self.assertEqual([r.canonical_action for r in routes], [expected])
+
+    def test_search_variants(self):
+        """Search commands should route correctly."""
+        cases = {
+            "search python": "realtime search python",
+            "search for python": "realtime search python",
+            "search for python tutorial": "realtime search python tutorial",
+            "find python": "realtime search python",
+            "google search python": "google search python",
+            "bing search python": "bing search python",
+            "search in google python": "google search python",
+            "search in bing python": "bing search python",
+            "youtube search cats": "youtube search cats",
+            "search youtube cats": "youtube search cats",
+            "image search cat": "realtime image search cat",
+            "file search pdf": "realtime file search pdf",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                routes = route_simple_intents(text, source="text")
+                self.assertEqual([r.canonical_action for r in routes], [expected])
+
+    def test_search_result_variants(self):
+        """Search result commands should route correctly."""
+        cases = {
+            "result 1": "search result 1",
+            "result 2": "search result 2",
+            "open result 1": "search result 1",
+            "open result 3": "search result 3",
+            "more results": "search more results",
+            "show more results": "search more results",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                routes = route_simple_intents(text, source="text")
+                self.assertEqual([r.canonical_action for r in routes], [expected])
+
+    def test_download_routing(self):
+        """Download commands should route deterministically without hitting the brain."""
+        cases = {
+            "download result 2": "download result 2",
+            "download result 1": "download result 1",
+            "download 3": "download result 3",
+            "download the first result": "download result 1",
+            "download second result": "download result 2",
+            "download the third result": "download result 3",
+            "download python cheatsheet pdf": "download query python cheatsheet pdf",
+            "download cat photo": "download query cat photo",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                routes = route_simple_intents(text, source="text")
+                self.assertEqual([r.canonical_action for r in routes], [expected])
+
+    def test_image_search_via_find(self):
+        """'find X images/photos/pictures' should route to image search, not generic search."""
+        cases = {
+            "find cat images": "realtime image search cat",
+            "find cat photos": "realtime image search cat",
+            "find pictures of dogs": "realtime image search of dogs",
+            "image search sunset": "realtime image search sunset",
+            "search images of mountains": "realtime image search of mountains",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                routes = route_simple_intents(text, source="text")
+                self.assertEqual(len(routes), 1, f"Expected exactly 1 route for '{text}'")
+                self.assertIn("image search", routes[0].canonical_action)
+
+    def test_file_search_via_find(self):
+        """'find X pdf/doc/file' should route to file search, not generic search."""
+        cases = {
+            "file search python cheatsheet": "realtime file search python cheatsheet",
+            "find python cheatsheet pdf": "realtime file search python cheatsheet pdf",
+            "find machine learning epub": "realtime file search machine learning epub",
         }
         for text, expected in cases.items():
             with self.subTest(text=text):

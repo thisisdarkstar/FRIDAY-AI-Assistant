@@ -23,7 +23,6 @@ IS_LINUX = platform.system() == "Linux"
 WEBSITE_MAP = {
     "facebook": "https://facebook.com",
     "fb": "https://facebook.com",
-    "whatsapp": "https://web.whatsapp.com",
     "instagram": "https://instagram.com",
     "insta": "https://instagram.com",
     "twitter": "https://twitter.com",
@@ -308,34 +307,34 @@ class AppManager:
             webbrowser.open(app_name)
             return {"success": True, "method": "url", "url": app_name}
         
-        # Priority desktop apps - try these explicitly before generic search
+        # Priority desktop apps — checked BEFORE the website map so that installed
+        # desktop apps (e.g. WhatsApp) are opened instead of their web counterpart.
         priority_desktop = {
             "whatsapp": ["WhatsApp.exe", "WhatsApp"],
             "whats app": ["WhatsApp.exe", "WhatsApp"],
             "whatsup": ["WhatsApp.exe", "WhatsApp"],
             "watsapp": ["WhatsApp.exe", "WhatsApp"],
         }
-        
-        # Check WEBSITE_MAP first for known sites - skip desktop app search
-        for site, url in WEBSITE_MAP.items():
-            if app_lower == site or site in app_lower:
-                webbrowser.open(url)
-                return {"success": True, "method": "website", "app": site, "url": url}
-        
+
         if app_lower in priority_desktop:
             for exe in priority_desktop[app_lower]:
                 if not exe:
                     break
                 try:
-                    import subprocess
                     result = subprocess.run(["where", exe], capture_output=True, text=True, timeout=5)
                     if result.returncode == 0:
                         exe_path = result.stdout.strip().split('\n')[0]
                         if exe_path:
                             os.startfile(exe_path)
                             return {"success": True, "method": "desktop_priority", "app": app_name, "path": exe_path}
-                except:
+                except Exception:
                     pass
+
+        # Check WEBSITE_MAP for known sites (only reached if no desktop priority match)
+        for site, url in WEBSITE_MAP.items():
+            if app_lower == site or site in app_lower:
+                webbrowser.open(url)
+                return {"success": True, "method": "website", "app": site, "url": url}
         
         # FIRST: Try to find and launch desktop app using AppLauncher
         launcher = get_launcher()

@@ -126,12 +126,15 @@ client = OpenAI(
 
 KNOWN_TYPES = (
     "google search",
+    "bing search",
     "youtube search",
     "open_app",
     "close_app",
     "system_info",
     "realtime",
     "general",
+    "chat",
+    "capability_query",
     "system",
     "window",
     "screenshot",
@@ -187,6 +190,15 @@ CONVERSATIONAL_REFERENCE_PATTERNS = (
     ("thinking_about", re.compile(r"\b(?:i\s+was\s+thinking\s+about|thinking\s+about)\b")),
     ("tell_me_about", re.compile(r"\btell me about\b")),
     ("explain", re.compile(r"\bexplain\b")),
+    # Additional hypothetical / reference patterns
+    ("wondering_if", re.compile(r"\bi\s+(?:was\s+)?wondering\s+(?:if|about)\b")),
+    ("what_if_scenario", re.compile(r"\bwhat\s+if\s+(?:i|you|we|someone)\b")),
+    ("just_wondering", re.compile(r"\bjust\s+wondering\b")),
+    ("walk_me_through", re.compile(r"\bwalk\s+me\s+through\b")),
+    ("curious_about", re.compile(r"\bcurious\s+(?:about|if|whether)\b")),
+    ("suppose", re.compile(r"\bsuppose\s+(?:i|you|we)\b")),
+    ("imagine_if", re.compile(r"\bimagine\s+if\b")),
+    ("show_me_how", re.compile(r"\bshow\s+me\s+how\s+to\b")),
 )
 
 DIRECT_COMMAND_PREFIX_PATTERNS = (
@@ -211,18 +223,78 @@ REALTIME_TOPICS = (
     "current events",
 )
 
-GENERAL_PROMPT_PREFIXES = (
+ORDINAL_WORDS = {
+    "first": 1,
+    "1st": 1,
+    "second": 2,
+    "2nd": 2,
+    "third": 3,
+    "3rd": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+}
+
+FILE_EXTENSION_KEYWORDS = (
+    "pdf",
+    "doc",
+    "docx",
+    "ppt",
+    "pptx",
+    "xls",
+    "xlsx",
+    "csv",
+    "txt",
+    "zip",
+)
+
+# Greeting / social openers → routed to chat mode
+GREETING_PREFIXES = (
     "hello",
     "hi",
     "hey",
-    "how are you",
-    "who are you",
+    "howdy",
+    "greetings",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "good night",
+    "what's up",
+    "whats up",
+    "sup",
+)
+
+# Regex patterns for social / identity questions
+SOCIAL_PATTERNS = (
+    re.compile(r"^how are you"),
+    re.compile(r"^who are you"),
+    re.compile(r"^what(?:'s| is) your name"),
+    re.compile(r"^are you (?:there|alive|real|ok|okay)"),
+)
+
+# Capability questions → return capabilities list directly
+CAPABILITY_PREFIXES = (
     "what can you do",
+    "what can you help",
+    "what are your capabilities",
     "your capabilities",
-    "tell me about",
-    "explain",
-    "what is ",
-    "define ",
+    "what all can you",
+    "everything you can do",
+    "show me what you can",
+    "what things can you",
+)
+
+# General knowledge / factual starters — routes to conversational_query, avoids LLM call
+# Note: "explain" and "tell me about" are caught earlier by CONVERSATIONAL_REFERENCE_PATTERNS
+GENERAL_PROMPT_PREFIXES = (
+    "what is ", "what are ", "what was ", "what were ",
+    "why is ", "why are ", "why was ", "why were ", "why do ", "why does ",
+    "where is ", "where are ", "where can ",
+    "when did ", "when does ", "when is ",
+    "who is ", "who was ", "who are ",
+    "how does ", "how do ",
+    "describe ", "tell me what ", "define ",
 )
 
 
@@ -304,6 +376,13 @@ def _normalize_search_query(query: str) -> str:
     return cleaned
 
 
+def _normalize_download_query(query: str) -> str:
+    cleaned = _collapse_whitespace(query.lower().strip())
+    cleaned = re.sub(r"^(?:for\s+)", "", cleaned)
+    cleaned = _strip_terminal_punctuation(cleaned)
+    return cleaned
+
+
 def _default_general_action(normalized_prompt: str) -> str:
     return f"general {normalized_prompt}" if normalized_prompt else "general"
 
@@ -320,6 +399,12 @@ def _canonicalize_action(action: str) -> str:
 
     if normalized.startswith("general "):
         return f"general {_collapse_whitespace(normalized[len('general '):])}"
+
+    if normalized.startswith("chat "):
+        return f"chat {_collapse_whitespace(normalized[len('chat '):])}"
+
+    if normalized.startswith("capability_query "):
+        return f"capability_query {_collapse_whitespace(normalized[len('capability_query '):])}"
 
     if normalized.startswith("open_app "):
         target = _normalize_target(normalized[len("open_app "):])
@@ -370,9 +455,25 @@ def _canonicalize_action(action: str) -> str:
         query = _normalize_search_query(normalized[len("google search "):])
         return f"google search {query}" if query else "general"
 
+    if normalized.startswith("bing search "):
+        query = _normalize_search_query(normalized[len("bing search "):])
+        return f"bing search {query}" if query else "general"
+
     if normalized.startswith("youtube search "):
         query = _normalize_search_query(normalized[len("youtube search "):])
         return f"youtube search {query}" if query else "general"
+
+    if normalized.startswith("download query "):
+        query = _normalize_download_query(normalized[len("download query "):])
+        return f"download query {query}" if query else "general"
+
+    if normalized.startswith("download result "):
+        tail = _collapse_whitespace(normalized[len("download result "):])
+        return f"download result {tail}" if tail else "general"
+
+    if normalized.startswith("download "):
+        query = _normalize_download_query(normalized[len("download "):])
+        return f"download {query}" if query else "general"
 
     return normalized
 
@@ -424,8 +525,26 @@ def _match_conversational_reference(text: str) -> str | None:
 
 
 def _classify_general_guard(prompt_text: str) -> List[str]:
+    # Greetings and social queries → chat mode
+    if prompt_text.startswith(GREETING_PREFIXES):
+        return [f"chat {prompt_text}"]
+    for pattern in SOCIAL_PATTERNS:
+        if pattern.search(prompt_text):
+            return [f"chat {prompt_text}"]
+
+    # Capability questions → capability_query mode (avoids LLM call)
+    # Guard: "what can you do with files" starts with "what can you do" but is a specific question
+    for cap_prefix in CAPABILITY_PREFIXES:
+        if prompt_text.startswith(cap_prefix):
+            tail = prompt_text[len(cap_prefix):].strip(" ?.")
+            if not tail or tail in ("for me", "today", "right now", "now"):
+                return [f"capability_query {prompt_text}"]
+            break  # matched a prefix but tail was specific — fall through
+
+    # General knowledge/factual starters → conversational_query (general)
     if prompt_text.startswith(GENERAL_PROMPT_PREFIXES):
         return [_default_general_action(prompt_text)]
+
     return []
 
 
@@ -437,11 +556,49 @@ def _extract_google_search(text: str) -> str | None:
     return None
 
 
+def _extract_bing_search(text: str) -> str | None:
+    match = re.search(r"(?:search\s+(?:in\s+)?bing|bing search)\s+(.+)$", text)
+    if match:
+        query = _normalize_search_query(match.group(1))
+        return query or None
+    return None
+
+
 def _extract_youtube_search(text: str) -> str | None:
     match = re.search(r"(?:search|find|play).*(?:on|in)?\s+youtube\s+(.+)$", text)
     if match:
         query = _normalize_search_query(match.group(1))
         return query or None
+    return None
+
+
+def _extract_image_search(text: str) -> str | None:
+    patterns = (
+        r"^(?:image search|search (?:for )?images? of|search images? for)\s+(.+)$",
+        r"^(?:find|show me)\s+(.+?)\s+(?:images|image|pictures|picture|photos|photo)$",
+        r"^find\s+(?:images|pictures|photos)\s+of\s+(.+)$",
+    )
+    for pattern in patterns:
+        match = re.match(pattern, text)
+        if match:
+            query = _normalize_search_query(match.group(1))
+            if query:
+                return re.sub(r"\b(?:images?|pictures?|photos?)\b", "", query).strip() or query
+    return None
+
+
+def _extract_file_search(text: str) -> tuple[str, str | None] | None:
+    match = re.match(r"^(?:file search|search for files?|find files?)\s+(.+)$", text)
+    if match:
+        query = _normalize_search_query(match.group(1))
+        file_ext = next((ext for ext in FILE_EXTENSION_KEYWORDS if re.search(rf"\b{ext}\b", query)), None)
+        return (query, file_ext) if query else None
+
+    if any(re.search(rf"\b{ext}\b", text) for ext in FILE_EXTENSION_KEYWORDS) and text.startswith(("search", "find", "look up")):
+        query = _extract_generic_search(text)
+        if query:
+            file_ext = next((ext for ext in FILE_EXTENSION_KEYWORDS if re.search(rf"\b{ext}\b", query)), None)
+            return query, file_ext
     return None
 
 
@@ -468,6 +625,40 @@ def _extract_realtime_query(text: str) -> str | None:
     return None
 
 
+def _extract_download_action(text: str) -> str | None:
+    direct_result = re.match(r"^download result (\d+)(?:\s+([a-z0-9]+))?$", text)
+    if direct_result:
+        index = direct_result.group(1)
+        suffix = f" {direct_result.group(2)}" if direct_result.group(2) else ""
+        return f"download result {index}{suffix}"
+
+    ordinal_result = re.match(
+        r"^download(?: the)?\s+(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)(?:\s+([a-z0-9]+))?$",
+        text,
+    )
+    if ordinal_result:
+        index = ORDINAL_WORDS[ordinal_result.group(1)]
+        suffix = f" {ordinal_result.group(2)}" if ordinal_result.group(2) else ""
+        return f"download result {index}{suffix}"
+
+    url_match = re.match(r"^download\s+(https?://\S+)$", text)
+    if url_match:
+        return f"download {url_match.group(1)}"
+
+    query_match = re.match(r"^download(?: query)?\s+(.+)$", text)
+    if query_match:
+        query = _normalize_download_query(query_match.group(1))
+        return f"download query {query}" if query else None
+
+    return None
+
+
+def _extract_show_more_results(text: str) -> str | None:
+    if text in {"show more results", "more results", "show more"}:
+        return "show more results"
+    return None
+
+
 def _classify_single_direct_segment(text: str) -> tuple[str, List[str]]:
     routes = route_simple_intents(text, source="text")
     if routes:
@@ -477,13 +668,34 @@ def _classify_single_direct_segment(text: str) -> tuple[str, List[str]]:
     if google_query:
         return "explicit_google_search", [f"google search {google_query}"]
 
+    bing_query = _extract_bing_search(text)
+    if bing_query:
+        return "explicit_bing_search", [f"bing search {bing_query}"]
+
     youtube_query = _extract_youtube_search(text)
     if youtube_query:
         return "explicit_youtube_search", [f"youtube search {youtube_query}"]
 
+    image_query = _extract_image_search(text)
+    if image_query:
+        return "image_search", [f"realtime image search {image_query}"]
+
+    file_search = _extract_file_search(text)
+    if file_search:
+        query, _file_ext = file_search
+        return "file_search", [f"realtime file search {query}"]
+
     search_query = _extract_generic_search(text)
     if search_query:
         return "generic_search", [f"realtime search {search_query}"]
+
+    download_action = _extract_download_action(text)
+    if download_action:
+        return "download_action", [download_action]
+
+    show_more = _extract_show_more_results(text)
+    if show_more:
+        return "search_followup", [f"realtime {show_more}"]
 
     realtime_query = _extract_realtime_query(text)
     if realtime_query:
@@ -645,7 +857,13 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
     source, actions = _classify_single_direct_segment(direct_candidate)
     normalized_actions = normalize_response(actions)
     if normalized_actions:
-        mode = "direct_query" if normalized_actions[0].startswith(("realtime ", "google search ", "youtube search ", "system_info ")) else "direct_command"
+        mode = (
+            "direct_query"
+            if normalized_actions[0].startswith(
+                ("realtime ", "google search ", "bing search ", "youtube search ", "system_info ")
+            )
+            else "direct_command"
+        )
         detail = ClassificationDetail(
             prompt=prompt,
             normalized_prompt=normalized_prompt,
@@ -660,13 +878,20 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
 
     general_actions = normalize_response(_classify_general_guard(normalized_prompt))
     if general_actions:
+        first_action = general_actions[0]
+        if first_action.startswith("chat "):
+            conv_mode, conf = "greeting", "high"
+        elif first_action.startswith("capability_query "):
+            conv_mode, conf = "capability_query", "high"
+        else:
+            conv_mode, conf = "conversational_query", "medium"
         detail = ClassificationDetail(
             prompt=prompt,
             normalized_prompt=normalized_prompt,
-            mode="conversational_query",
+            mode=conv_mode,
             actions=tuple(general_actions),
             source="general_guard",
-            confidence="medium",
+            confidence=conf,
             reason="obvious_general_prompt",
         )
         _log_classification(detail)

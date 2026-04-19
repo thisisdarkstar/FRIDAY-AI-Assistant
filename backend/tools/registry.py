@@ -161,12 +161,19 @@ def register_all_tools():
     # Download
     from backend.tools import downloader
     registry.register("download_file", downloader.download_file, "Download file from URL", "download")
+    registry.register("find_download_candidates", downloader.find_download_candidates, "Find downloadable files or images from a query", "download")
+    registry.register("download_candidate", downloader.download_candidate, "Download a previously resolved candidate", "download")
+    registry.register("download_from_query", downloader.download_from_query, "Search for a downloadable asset and optionally download it", "download")
     registry.register("download_youtube", downloader.download_youtube, "Download YouTube video", "download")
     registry.register("get_download_path", downloader.get_download_path, "Get download path", "download")
     
     # Search
     from backend.tools import search
+    registry.register("search", search.search, "Unified free-provider search", "search")
     registry.register("web_search", search.web_search, "Search the web", "search")
+    registry.register("bing_search", search.bing_search, "Search Bing", "search")
+    registry.register("image_search", search.image_search, "Search images", "search")
+    registry.register("file_search", search.file_search, "Search downloadable files", "search")
     registry.register("youtube_search", search.youtube_search, "Search YouTube", "search")
     registry.register("wikipedia_search", search.wikipedia_search, "Search Wikipedia", "search")
     registry.register("news_search", search.news_search, "Search news", "search")

@@ -68,6 +68,16 @@ class SimpleIntentRoute:
     matched_rule: str
 
 
+FRIDAY_SLEEP_PHRASES: frozenset = frozenset({
+    "go to sleep", "friday go to sleep", "friday sleep", "sleep friday",
+    "go back to sleep", "goodnight", "good night", "friday goodnight",
+})
+
+_NEGATION_PREFIX = re.compile(
+    r"^(?:don'?t|do not|never|stop|cancel|abort|no)\s+", re.IGNORECASE
+)
+
+
 def _collapse_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
@@ -80,8 +90,16 @@ def normalize_intent_text(text: str, source: Literal["voice", "text"] = "voice")
     if stripped != normalized and POLITE_COMMAND_VERB_RE.match(stripped):
         normalized = stripped
     normalized = re.sub(r"(?:\s+please)+$", "", normalized)
+    # Strip trailing punctuation that STT engines (Whisper) commonly append.
+    # "go to sleep." must match FRIDAY_SLEEP_PHRASES just like "go to sleep".
+    normalized = re.sub(r"[.,!?;:]+$", "", normalized)
     normalized = _collapse_whitespace(normalized)
     return normalized
+
+
+def is_negated_command(text: str) -> bool:
+    """Return True if the text opens with a negation — should not be executed."""
+    return bool(_NEGATION_PREFIX.match(text.strip()))
 
 
 def _make_route(
@@ -494,6 +512,238 @@ def _route_system_command(text: str) -> SimpleIntentRoute | None:
     return None
 
 
+def _route_search_command(text: str) -> SimpleIntentRoute | None:
+    """Handle search commands - generic and explicit providers."""
+    # youtube search X
+    yt_match = re.fullmatch(r"(?:youtube\s+)?search\s+(?:on\s+)?youtube\s+(?P<query>.+)", text)
+    if yt_match or text.startswith("youtube search ") or text.startswith("search youtube "):
+        query = yt_match.group("query") if yt_match else text.replace("youtube search ", "").replace("search youtube ", "").strip()
+        return _make_route(
+            category="realtime",
+            canonical_action=f"youtube search {query}",
+            target=query,
+            normalized_text=text,
+            matched_rule="youtube_search",
+        )
+    
+    # google search X
+    if text.startswith("google search ") or text.startswith("search in google "):
+        query = text.replace("google search ", "").replace("search in google ", "").strip()
+        return _make_route(
+            category="realtime",
+            canonical_action=f"google search {query}",
+            target=query,
+            normalized_text=text,
+            matched_rule="google_search",
+        )
+    
+    # bing search X
+    if text.startswith("bing search ") or text.startswith("search in bing "):
+        query = text.replace("bing search ", "").replace("search in bing ", "").strip()
+        return _make_route(
+            category="realtime",
+            canonical_action=f"bing search {query}",
+            target=query,
+            normalized_text=text,
+            matched_rule="bing_search",
+        )
+    
+    # image search X — must come before generic "find/search" to avoid being swallowed
+    _IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif"})
+    _IMAGE_WORDS = frozenset({"image", "images", "photo", "photos", "picture", "pictures", "wallpaper", "wallpapers", "pics"})
+    if text.startswith("image search ") or text.startswith("search images "):
+        query = text.replace("image search ", "").replace("search images ", "").strip()
+        if query:
+            return _make_route(
+                category="realtime",
+                canonical_action=f"realtime image search {query}",
+                target=query,
+                normalized_text=text,
+                matched_rule="image_search",
+            )
+    if (text.startswith("find ") or text.startswith("search ") or text.startswith("search for ")):
+        words = set(text.split())
+        if words & _IMAGE_WORDS:
+            query = text.replace("search for ", "").replace("search ", "").replace("find ", "").strip()
+            for word in _IMAGE_WORDS:
+                query = re.sub(rf"\b{word}\b", "", query, flags=re.IGNORECASE).strip()
+            query = query or text.replace("search for ", "").replace("search ", "").replace("find ", "").strip()
+            if query:
+                return _make_route(
+                    category="realtime",
+                    canonical_action=f"realtime image search {query}",
+                    target=query,
+                    normalized_text=text,
+                    matched_rule="image_search",
+                )
+
+    # file search X — must come before generic "find/search"
+    _FILE_EXTS = frozenset({"pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "txt", "zip", "json", "xml", "md", "epub", "rtf"})
+    if text.startswith("file search "):
+        query = text[len("file search "):].strip()
+        if query:
+            return _make_route(
+                category="realtime",
+                canonical_action=f"realtime file search {query}",
+                target=query,
+                normalized_text=text,
+                matched_rule="file_search",
+            )
+    if text.startswith("search for ") or text.startswith("find "):
+        words_lower = set(text.lower().split())
+        if words_lower & _FILE_EXTS or "file" in words_lower or "document" in words_lower:
+            query = text.replace("search for ", "").replace("find ", "").strip()
+            if query:
+                return _make_route(
+                    category="realtime",
+                    canonical_action=f"realtime file search {query}",
+                    target=query,
+                    normalized_text=text,
+                    matched_rule="file_search",
+                )
+
+    # generic search X (auto smart provider) — fallback after specific kinds
+    if text.startswith("search ") or text.startswith("search for ") or text.startswith("find "):
+        query = text.replace("search for ", "").replace("search ", "").replace("find ", "").strip()
+        if query:
+            return _make_route(
+                category="realtime",
+                canonical_action=f"realtime search {query}",
+                target=query,
+                normalized_text=text,
+                matched_rule="generic_search",
+            )
+    
+    # search result 1/2/3
+    result_match = re.fullmatch(r"(?:open\s+)?result\s+(?P<num>[1-5])", text)
+    if result_match:
+        num = result_match.group("num")
+        return _make_route(
+            category="realtime",
+            canonical_action=f"search result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="search_result",
+        )
+    
+    # open result 1/2/3 (alias)
+    open_result_match = re.fullmatch(r"open\s+(?:the\s+)?(?P<num>[1-5])(?:st|nd|rd|th)?\s+result", text)
+    if open_result_match:
+        num = open_result_match.group("num")
+        return _make_route(
+            category="realtime",
+            canonical_action=f"search result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="search_result",
+        )
+    
+    # more results
+    if text in {"more results", "show more results", "next results", "more"}:
+        return _make_route(
+            category="realtime",
+            canonical_action="search more results",
+            normalized_text=text,
+            matched_rule="more_results",
+        )
+    
+    # open that / open the file (after download)
+    if text in {"open that", "open the file", "open downloaded", "open last download", "open last downloaded"}:
+        return _make_route(
+            category="realtime",
+            canonical_action="open that",
+            normalized_text=text,
+            matched_rule="open_downloaded",
+        )
+    
+    return None
+
+
+_ORDINAL_TO_NUM = {
+    "first": "1", "1st": "1",
+    "second": "2", "2nd": "2",
+    "third": "3", "3rd": "3",
+    "fourth": "4", "4th": "4",
+    "fifth": "5", "5th": "5",
+}
+
+
+def _route_download_command(text: str) -> SimpleIntentRoute | None:
+    """Handle download commands deterministically."""
+    # "download result 2" / "download 3"
+    result_match = re.fullmatch(r"download\s+(?:result\s+)?(?P<num>[1-5])", text)
+    if result_match:
+        num = result_match.group("num")
+        return _make_route(
+            category="download",
+            canonical_action=f"download result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="download_result_num",
+        )
+
+    # "download the first result" / "download second result"
+    ordinal_match = re.search(
+        r"download\s+(?:the\s+)?(?P<ord>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+result",
+        text,
+        re.IGNORECASE,
+    )
+    if ordinal_match:
+        num = _ORDINAL_TO_NUM[ordinal_match.group("ord").lower()]
+        return _make_route(
+            category="download",
+            canonical_action=f"download result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="download_result_ordinal",
+        )
+
+    # "download X" — query-based download
+    if text.startswith("download "):
+        query = text[len("download "):].strip()
+        if query:
+            return _make_route(
+                category="download",
+                canonical_action=f"download query {query}",
+                target=query,
+                normalized_text=text,
+                matched_rule="download_query",
+            )
+
+    return None
+
+
+_READ_FULL_RE = re.compile(
+    r"^(?:read|say|speak|tell me)\s+(?:the\s+)?(?:full|whole|entire|complete|rest\s+of\s+(?:the\s+)?|all\s+of\s+(?:the\s+)?)?(?:response|answer|message|text|result|that|it|again)s?$",
+    re.IGNORECASE,
+)
+_READ_FULL_EXACT = frozenset({
+    "read full response",
+    "read the full response",
+    "read everything",
+    "read it all",
+    "read all",
+    "read again",
+    "say it again",
+    "read it again",
+    "speak it again",
+    "repeat that",
+    "read the whole thing",
+    "read that again",
+})
+
+
+def _route_read_full_response(text: str) -> SimpleIntentRoute | None:
+    if text in _READ_FULL_EXACT or _READ_FULL_RE.match(text):
+        return _make_route(
+            category="tts",
+            canonical_action="READ_FULL_RESPONSE",
+            normalized_text=text,
+            matched_rule="read_full_response",
+        )
+    return None
+
+
 def _route_open_close_command(text: str) -> SimpleIntentRoute | None:
     open_target = _extract_target(text, r"(?:open|launch|start)\s+(?P<target>.+)")
     if open_target and open_target not in IGNORED_TARGETS and "tab" not in open_target:
@@ -525,11 +775,14 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
 
     for router in (
         _route_capabilities_command,
+        _route_read_full_response,
         _route_tab_command,
         _route_window_command,
         _route_screenshot_command,
         _route_system_info_command,
         _route_system_command,
+        _route_download_command,
+        _route_search_command,
         _route_open_close_command,
     ):
         route = router(normalized)
@@ -549,10 +802,7 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
         return [combined_screenshot]
     
     # Check for FRIDAY sleep commands first
-    friday_sleep_phrases = {"go to sleep", "friday go to sleep", "friday sleep", "sleep friday", "go back to sleep", "goodnight", "good night", "friday goodnight"}
-    if normalized in friday_sleep_phrases:
-        return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
-    if normalized in {"you go to sleep", "sleep"}:
+    if normalized in FRIDAY_SLEEP_PHRASES or normalized in {"you go to sleep", "sleep"}:
         return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
     
     segments = [part.strip() for part in COMMAND_SPLIT_RE.split(normalized) if part.strip()]

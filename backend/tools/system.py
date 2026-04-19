@@ -7,6 +7,7 @@ import platform
 import subprocess
 import logging
 import warnings
+from contextlib import contextmanager, redirect_stderr
 from typing import Dict, Any
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,21 @@ warnings.filterwarnings("ignore", message=".*Win32 exception.*")
 IS_WINDOWS = platform.system() == "Windows"
 IS_MAC = platform.system() == "Darwin"
 IS_LINUX = platform.system() == "Linux"
+
+
+@contextmanager
+def _suppress_windows_com_stderr():
+    """
+    Suppress noisy COM teardown messages such as:
+    "Win32 exception occurred releasing IUnknown ..."
+    """
+    if not IS_WINDOWS:
+        yield
+        return
+
+    with open(os.devnull, "w", encoding="utf-8") as devnull:
+        with redirect_stderr(devnull):
+            yield
 
 
 class _SystemController:
@@ -39,14 +55,16 @@ class _SystemController:
         """Get current volume (0-100)."""
         if IS_WINDOWS:
             try:
-                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                from comtypes import CLSCTX_ALL
-                
-                device = AudioUtilities.GetSpeakers()
-                # Activate the endpoint volume interface
-                endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                volume = endpoint.QueryInterface(IAudioEndpointVolume)
-                return int(volume.GetMasterVolumeLevelScalar() * 100)
+                with _suppress_windows_com_stderr():
+                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                    from comtypes import CLSCTX_ALL
+
+                    device = AudioUtilities.GetSpeakers()
+                    endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                    volume = endpoint.QueryInterface(IAudioEndpointVolume)
+                    level = int(volume.GetMasterVolumeLevelScalar() * 100)
+                    del volume, endpoint, device
+                    return level
             except Exception as e:
                 logger.warning(f"pycaw get_volume failed: {e}")
                 pass
@@ -68,23 +86,24 @@ class _SystemController:
         
         if IS_WINDOWS:
             try:
-                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                from comtypes import CLSCTX_ALL
-                
-                device = AudioUtilities.GetSpeakers()
-                # Activate the endpoint volume interface
-                endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                volume = endpoint.QueryInterface(IAudioEndpointVolume)
-                
-                current = volume.GetMasterVolumeLevelScalar()
-                logger.info(f"Current volume: {current * 100:.0f}%")
-                
-                volume.SetMasterVolumeLevelScalar(level / 100.0, None)
-                
-                new = volume.GetMasterVolumeLevelScalar()
-                logger.info(f"New volume: {new * 100:.0f}%")
-                
-                return {"success": True, "volume": level}
+                with _suppress_windows_com_stderr():
+                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                    from comtypes import CLSCTX_ALL
+
+                    device = AudioUtilities.GetSpeakers()
+                    endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                    volume = endpoint.QueryInterface(IAudioEndpointVolume)
+
+                    current = volume.GetMasterVolumeLevelScalar()
+                    logger.info(f"Current volume: {current * 100:.0f}%")
+
+                    volume.SetMasterVolumeLevelScalar(level / 100.0, None)
+
+                    new = volume.GetMasterVolumeLevelScalar()
+                    logger.info(f"New volume: {new * 100:.0f}%")
+                    del volume, endpoint, device
+
+                    return {"success": True, "volume": level}
             except Exception as e:
                 logger.error(f"pycaw set_volume failed: {e}")
                 return {"success": False, "error": str(e)}
@@ -109,8 +128,9 @@ class _SystemController:
         """Get brightness (0-100)."""
         if IS_WINDOWS:
             try:
-                import screen_brightness_control as sbc
-                return sbc.get_brightness()[0]
+                with _suppress_windows_com_stderr():
+                    import screen_brightness_control as sbc
+                    return sbc.get_brightness()[0]
             except Exception as exc:
                 logger.warning(f"screen_brightness_control get_brightness failed: {exc}")
         return 50
@@ -121,9 +141,10 @@ class _SystemController:
         
         if IS_WINDOWS:
             try:
-                import screen_brightness_control as sbc
-                sbc.set_brightness(level)
-                return {"success": True, "brightness": level}
+                with _suppress_windows_com_stderr():
+                    import screen_brightness_control as sbc
+                    sbc.set_brightness(level)
+                    return {"success": True, "brightness": level}
             except Exception as e:
                 logger.warning(f"screen_brightness_control set_brightness failed: {e}")
                 try:

@@ -83,13 +83,20 @@ from backend.tools.files import (
 # Download
 from backend.tools.downloader import (
     download_file,
+    find_download_candidates,
+    download_candidate,
+    download_from_query,
     download_youtube,
     get_download_path
 )
 
 # Search
 from backend.tools.search import (
+    search,
     web_search,
+    bing_search,
+    image_search,
+    file_search,
     youtube_search,
     wikipedia_search,
     news_search
@@ -99,8 +106,8 @@ from backend.tools.search import (
 from backend.tools.code import (
     create_code_file,
     execute_code,
-    run_python,
-    get_supported_languages
+    SUPPORTED_LANGUAGES,
+    LANGUAGE_NORMALISE,
 )
 
 # Registry
@@ -130,11 +137,13 @@ __all__ = [
     "read_file", "write_file", "delete_file", "list_directory",
     "create_directory", "file_exists", "get_file_info",
     # Download
-    "download_file", "download_youtube", "get_download_path",
+    "download_file", "find_download_candidates", "download_candidate",
+    "download_from_query", "download_youtube", "get_download_path",
     # Search
-    "web_search", "youtube_search", "wikipedia_search", "news_search",
+    "search", "web_search", "bing_search", "image_search", "file_search",
+    "youtube_search", "wikipedia_search", "news_search",
     # Code
-    "create_code_file", "execute_code", "run_python", "get_supported_languages",
+    "create_code_file", "execute_code", "SUPPORTED_LANGUAGES", "LANGUAGE_NORMALISE",
     # Registry
     "ToolRegistry", "get_registry", "register_all_tools"
 ]

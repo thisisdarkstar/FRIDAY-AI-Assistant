@@ -33,7 +33,11 @@ ACTION_PARSE_PREFIXES = (
     "reminder ",
     "play ",
     "google search ",
+    "bing search ",
     "youtube search ",
+    "search result ",
+    "search more results",
+    "download result ",
     "FRIDAY_SLEEP",
 )
 
@@ -102,8 +106,22 @@ class DryRunToolExecutor:
         if action_line.startswith("google search "):
             return f"Dry run: would search Google for '{action_line[len('google search '):].strip()}'."
 
+        if action_line.startswith("bing search "):
+            return f"Dry run: would search Bing for '{action_line[len('bing search '):].strip()}'."
+
         if action_line.startswith("youtube search "):
-            return f"Dry run: would search YouTube for '{action_line[len('youtube search '):].strip()}'."
+            return f"Dry run: would open YouTube for '{action_line[len('youtube search '):].strip()}'."
+        
+        if action_line.startswith("search result "):
+            num = action_line[len("search result "):].strip()
+            return f"Dry run: would open search result #{num} in browser."
+        
+        if action_line == "search more results":
+            return "Dry run: would show more search results."
+        
+        if action_line.startswith("download result "):
+            num = action_line[len("download result "):].strip()
+            return f"Dry run: would download result #{num}."
 
         return f"Dry run: would execute '{lowered}'."
 
@@ -151,7 +169,11 @@ Available actions:
 - system unmute
 - screenshot take_screenshot
 - system_info summary
-- realtime QUERY
+- realtime QUERY (generic search, auto-provider)
+- google search QUERY (explicit Google)
+- bing search QUERY (explicit Bing)
+- youtube search QUERY (opens in browser)
+- search result 1/2/3 (open cached result)
 - window activate_app_by_name NAME
 - window minimize_app_by_name NAME
 - window maximize_app_by_name NAME
@@ -247,6 +269,28 @@ Never trigger an action for explanation-style questions such as:
         google_match = re.search(r"(?:search\s+in\s+google|google search)\s+(.+)", query_lower)
         if google_match:
             return (canonicalize_action_line(f"google search {sanitize_target(google_match.group(1))}"),)
+
+        bing_match = re.search(r"(?:search\s+in\s+bing|bing search)\s+(.+)", query_lower)
+        if bing_match:
+            return (canonicalize_action_line(f"bing search {sanitize_target(bing_match.group(1))}"),)
+
+        youtube_match = re.search(r"(?:search\s+on\s+youtube|youtube search)\s+(.+)", query_lower)
+        if youtube_match:
+            return (canonicalize_action_line(f"youtube search {sanitize_target(youtube_match.group(1))}"),)
+
+        # Search result X - open cached result in browser
+        result_match = re.search(r"(?:open\s+)?result\s+(\d+)", query_lower)
+        if result_match:
+            return (f"search result {result_match.group(1)}",)
+
+        # Download result X
+        dl_result_match = re.search(r"download\s+result\s+(\d+)", query_lower)
+        if dl_result_match:
+            return (f"download result {dl_result_match.group(1)}",)
+
+        # More results
+        if "more results" in query_lower or query_lower == "more":
+            return ("search more results",)
 
         if any(indicator in query_lower for indicator in ("search", "look up", "who is", "who are", "weather", "latest", "news")):
             return (canonicalize_action_line(f"realtime {query_lower}"),)
