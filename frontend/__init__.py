@@ -218,7 +218,20 @@ def execute_command():
         from backend.utils.voice_normalization import is_tts_interrupt
 
         if is_tts_interrupt(query, source="text"):
-            from backend.core.tts import stop_current
+            from backend.core.tts import get_status, stop_current
+
+            tts_status = get_status()
+            if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
+                from backend.agent.friday_agent import FridayAgent
+                if not hasattr(app, '_friday_agent'):
+                    app._friday_agent = FridayAgent()
+
+                response = app._friday_agent.process(query)
+                return jsonify({
+                    'success': True,
+                    'query': query,
+                    'response': response
+                })
 
             stop_current()
             return jsonify({
@@ -254,26 +267,53 @@ def execute_command():
 def execute_action(action):
     """Execute quick action"""
     try:
+        # --- Sleep: route through agent so FRIDAY_SLEEP signal is returned ---
+        if action == 'sleep':
+            if not hasattr(app, '_friday_agent'):
+                from backend.agent.friday_agent import FridayAgent
+                app._friday_agent = FridayAgent()
+            response = app._friday_agent.process("go to sleep")
+            return jsonify({'success': True, 'response': response})
+
+        # --- Clipboard: read and return content directly ---
+        if action == 'copy':
+            from backend.tools.clipboard import read_clipboard
+            content = read_clipboard()
+            if content:
+                preview = content[:200]
+                return jsonify({
+                    'success': True,
+                    'content': content,
+                    'response': f"Clipboard: {preview}{'…' if len(content) > 200 else ''}",
+                })
+            return jsonify({'success': True, 'content': '', 'response': 'Clipboard is empty.'})
+
+        # --- Camera: open the system Camera app ---
+        if action == 'camera':
+            from backend.tools.apps import open_app
+            result = open_app('camera')
+            return jsonify({
+                'success': result.get('success', False),
+                'response': 'Opening camera.' if result.get('success') else 'Could not open camera.',
+            })
+
         from backend.tools.screenshot import take_screenshot
         from backend.tools.system import adjust_volume, adjust_brightness, get_volume_level, get_brightness_level
-        
+
         actions = {
-            'screenshot': lambda: take_screenshot(),
-            'volume_up': lambda: adjust_volume(min(100, get_volume_level() + 10)),
-            'volume_down': lambda: adjust_volume(max(0, get_volume_level() - 10)),
-            'brightness_up': lambda: adjust_brightness(min(100, get_brightness_level() + 10)),
+            'screenshot':     lambda: take_screenshot(),
+            'volume_up':      lambda: adjust_volume(min(100, get_volume_level() + 10)),
+            'volume_down':    lambda: adjust_volume(max(0, get_volume_level() - 10)),
+            'brightness_up':  lambda: adjust_brightness(min(100, get_brightness_level() + 10)),
             'brightness_down': lambda: adjust_brightness(max(0, get_brightness_level() - 10)),
-            'camera': lambda: {'success': True},  # Placeholder - would open camera app
-            'sleep': lambda: {'success': True},  # Sleep mode - handled via command
-            'copy': lambda: {'success': True},  # Clipboard - handled via command
         }
-        
+
         if action in actions:
             result = actions[action]()
             return jsonify({'success': result.get('success') if isinstance(result, dict) else True})
-        else:
-            return jsonify({'success': False, 'error': 'Unknown action'}), 400
-            
+
+        return jsonify({'success': False, 'error': 'Unknown action'}), 400
+
     except Exception as e:
         logger.error(f"Action error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -462,7 +502,16 @@ def process_voice_command():
 
         analysis = analyze_transcript(query, mode='command', sensitivity=sensitivity)
         if is_tts_interrupt(analysis.normalized_text or query, source='voice'):
-            from backend.core.tts import stop_current
+            from backend.core.tts import get_status, stop_current
+
+            tts_status = get_status()
+            if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
+                return jsonify({
+                    'success': True,
+                    'ignored': True,
+                    'reason': 'tts_not_active',
+                    'normalized': analysis.normalized_text or query,
+                })
 
             stop_current()
             with _voice_lock:
@@ -498,12 +547,16 @@ def process_voice_command():
             _voice_state['transcription'] = analysis.normalized_text
             _voice_state['response'] = response
         
-        # Try to speak the response
-        try:
-            from backend.core.tts import speak
-            speak(response)
-        except Exception as e:
-            logger.warning(f"TTS failed: {e}")
+        # Try to speak the response.
+        # Skip when the agent already triggered TTS internally (e.g. speak_full())
+        # to avoid overwriting _last_full_response and double-queueing audio.
+        _NO_SPEAK_RESPONSES = {"Reading the full response.", "There is no previous response to read."}
+        if response not in _NO_SPEAK_RESPONSES:
+            try:
+                from backend.core.tts import speak
+                speak(response)
+            except Exception as e:
+                logger.warning(f"TTS failed: {e}")
         
         return jsonify({
             'success': True,

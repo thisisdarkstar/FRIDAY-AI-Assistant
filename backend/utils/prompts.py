@@ -11,7 +11,13 @@ Categories:
 - youtube search: only for explicit YouTube search/play requests (opens in browser, not summarized)
 - window: tab or window management
 - screenshot: screenshot commands
-- clipboard / files / download / automation / content / reminder / play: use the exact canonical form
+- clipboard read: "read my clipboard", "what's on my clipboard", "show clipboard", "paste from clipboard"
+- clipboard write TEXT: "copy [text] to clipboard", "save [text] to clipboard"
+- clipboard history: "clipboard history", "show clipboard history"
+- files list [dir]: "list my downloads", "show files in documents", "list desktop" (user folders only)
+- files create folder NAME: "create folder my project" (inside Downloads)
+- automation hotkey COMBO: ONLY safe keyboard shortcuts (ctrl+c/v/z/a, alt+tab, win+l). Never mouse actions.
+- download / content / reminder / play: use the exact canonical form
 - code: any request to write, create, build, generate, make, or plan a script/program/code/function
 - chat: greetings and social queries ("hello", "how are you", "what's up")
 - capability_query: questions about what FRIDAY can do ("what can you do", "list your features")
@@ -155,6 +161,47 @@ FEWSHOTS = [
     {"role": "assistant", "content": "realtime image search cat pictures"},
     {"role": "user", "content": "file search python cheatsheet pdf"},
     {"role": "assistant", "content": "realtime file search python cheatsheet pdf"},
+    # Clipboard
+    {"role": "user", "content": "read my clipboard"},
+    {"role": "assistant", "content": "clipboard read"},
+    {"role": "user", "content": "what's on my clipboard"},
+    {"role": "assistant", "content": "clipboard read"},
+    {"role": "user", "content": "show clipboard"},
+    {"role": "assistant", "content": "clipboard read"},
+    {"role": "user", "content": "paste from clipboard"},
+    {"role": "assistant", "content": "clipboard read"},
+    {"role": "user", "content": "copy hello world to clipboard"},
+    {"role": "assistant", "content": "clipboard write hello world"},
+    {"role": "user", "content": "save this text to clipboard"},
+    {"role": "assistant", "content": "clipboard write this text"},
+    {"role": "user", "content": "show clipboard history"},
+    {"role": "assistant", "content": "clipboard history"},
+    # Files
+    {"role": "user", "content": "list my downloads"},
+    {"role": "assistant", "content": "files list downloads"},
+    {"role": "user", "content": "show files in documents"},
+    {"role": "assistant", "content": "files list documents"},
+    {"role": "user", "content": "what's on my desktop"},
+    {"role": "assistant", "content": "files list desktop"},
+    {"role": "user", "content": "create folder my project"},
+    {"role": "assistant", "content": "files create folder my project"},
+    # Automation (safe hotkeys only)
+    {"role": "user", "content": "press ctrl c"},
+    {"role": "assistant", "content": "automation hotkey ctrl+c"},
+    {"role": "user", "content": "press ctrl v"},
+    {"role": "assistant", "content": "automation hotkey ctrl+v"},
+    {"role": "user", "content": "press ctrl z"},
+    {"role": "assistant", "content": "automation hotkey ctrl+z"},
+    {"role": "user", "content": "alt tab"},
+    {"role": "assistant", "content": "automation hotkey alt+tab"},
+    {"role": "user", "content": "switch app"},
+    {"role": "assistant", "content": "automation hotkey alt+tab"},
+    {"role": "user", "content": "lock screen"},
+    {"role": "assistant", "content": "automation hotkey win+l"},
+    {"role": "user", "content": "show desktop"},
+    {"role": "assistant", "content": "automation hotkey win+d"},
+    {"role": "user", "content": "open task manager"},
+    {"role": "assistant", "content": "automation hotkey ctrl+shift+esc"},
 ]
 
 FRIDAY_PERSONA = """

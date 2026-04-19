@@ -1,96 +1,224 @@
 """
 File Operations Tools - Read, write, delete, list files
+
+Safety: all public functions validate paths against a strict whitelist of
+user-owned directories. System paths and dangerous file extensions are blocked.
 """
 
 import os
 import logging
 import shutil
-from typing import List, Dict, Any
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
+# ---------------------------------------------------------------------------
+# Safe-path configuration
+# ---------------------------------------------------------------------------
+
+def _safe_roots() -> list[Path]:
+    """Resolved absolute paths the agent is allowed to access."""
+    home = Path.home()
+    roots = [
+        home / "Downloads",
+        home / "Documents",
+        home / "Desktop",
+        home / "Pictures",
+        home / "Music",
+        home / "Videos",
+    ]
+    # Project-local data directory (always allowed for FRIDAY's own files)
+    project_data = Path(__file__).resolve().parent.parent / "data"
+    roots.append(project_data)
+    return [r.resolve() for r in roots]
+
+
+# Fragments that must NOT appear in a resolved path (case-insensitive).
+_BLOCKED_SEGMENTS = (
+    os.sep + "windows" + os.sep,
+    os.sep + "system32" + os.sep,
+    os.sep + "syswow64" + os.sep,
+    os.sep + "drivers" + os.sep,
+    os.sep + "boot" + os.sep,
+    os.sep + "recovery" + os.sep,
+    os.sep + "efi" + os.sep,
+    os.sep + "program files" + os.sep,
+    os.sep + "program files (x86)" + os.sep,
+    os.sep + "programdata" + os.sep,
+    os.sep + "appdata" + os.sep + "roaming" + os.sep,
+    os.sep + "appdata" + os.sep + "local" + os.sep + "microsoft" + os.sep,
+    os.sep + "appdata" + os.sep + "local" + os.sep + "temp" + os.sep,
+)
+
+# Extensions blocked for read and write (execution-capable or sensitive).
+_BLOCKED_EXTENSIONS = frozenset({
+    ".exe", ".dll", ".sys", ".bat", ".cmd", ".reg", ".msi", ".ps1",
+    ".vbs", ".wsf", ".inf", ".scr", ".pif", ".com", ".cpl", ".lnk",
+    ".jar", ".hta", ".jse", ".vbe",
+})
+
+
+def _validate_path(
+    raw: str,
+    *,
+    check_extension: bool = False,
+    must_exist: bool = False,
+) -> tuple[bool, str, Optional[Path]]:
+    """
+    Validate that *raw* is a safe path for FRIDAY to touch.
+
+    Returns (ok, reason, resolved_path).
+    If ok is False, reason explains why; resolved_path is None.
+    """
+    if not raw or not raw.strip():
+        return False, "Empty path.", None
+
+    try:
+        resolved = Path(raw).expanduser().resolve()
+    except Exception as exc:
+        return False, f"Cannot resolve path: {exc}", None
+
+    if must_exist and not resolved.exists():
+        return False, f"Path does not exist: {resolved}", None
+
+    # Blocked-segment check (catches system dirs even when not in whitelist).
+    resolved_lower = os.sep + str(resolved).lower() + os.sep
+    for segment in _BLOCKED_SEGMENTS:
+        if segment in resolved_lower:
+            return False, f"Access to system directory is not allowed.", None
+
+    # Whitelist check — must be inside at least one safe root.
+    safe_roots = _safe_roots()
+    in_safe_root = any(
+        resolved == root or resolved.is_relative_to(root)
+        for root in safe_roots
+    )
+    if not in_safe_root:
+        allowed = ", ".join(str(r) for r in safe_roots)
+        return False, (
+            f"Path is outside allowed directories. "
+            f"Allowed: {allowed}"
+        ), None
+
+    # Extension check for read/write operations.
+    if check_extension and resolved.suffix.lower() in _BLOCKED_EXTENSIONS:
+        return False, f"File type '{resolved.suffix}' is not allowed.", None
+
+    return True, "", resolved
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+DEFAULT_DOWNLOADS = str(Path.home() / "Downloads")
 
 
 def read_file(file_path: str, encoding: str = "utf-8") -> dict:
-    """Read file content."""
+    """Read a file from a user-safe directory."""
+    ok, reason, resolved = _validate_path(
+        file_path, check_extension=True, must_exist=True
+    )
+    if not ok:
+        return {"success": False, "error": reason}
     try:
-        with open(file_path, "r", encoding=encoding) as f:
-            content = f.read()
-        return {"success": True, "content": content, "path": file_path}
+        content = resolved.read_text(encoding=encoding)
+        return {"success": True, "content": content, "path": str(resolved)}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
 def write_file(file_path: str, content: str, encoding: str = "utf-8") -> dict:
-    """Write content to file."""
+    """Write content to a file in a user-safe directory."""
+    ok, reason, resolved = _validate_path(file_path, check_extension=True)
+    if not ok:
+        return {"success": False, "error": reason}
+    # Parent directory must also be safe.
+    ok2, reason2, _ = _validate_path(str(resolved.parent), check_extension=False)
+    if not ok2:
+        return {"success": False, "error": reason2}
     try:
-        os.makedirs(os.path.dirname(file_path), exist_ok=True)
-        with open(file_path, "w", encoding=encoding) as f:
-            f.write(content)
-        return {"success": True, "path": file_path}
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(content, encoding=encoding)
+        return {"success": True, "path": str(resolved)}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
 def delete_file(file_path: str) -> dict:
-    """Delete file or directory."""
+    """Delete a file or directory in a user-safe directory."""
+    ok, reason, resolved = _validate_path(
+        file_path, check_extension=False, must_exist=True
+    )
+    if not ok:
+        return {"success": False, "error": reason}
     try:
-        if os.path.isdir(file_path):
-            shutil.rmtree(file_path)
+        if resolved.is_dir():
+            shutil.rmtree(resolved)
         else:
-            os.remove(file_path)
-        return {"success": True, "path": file_path}
+            resolved.unlink()
+        return {"success": True, "path": str(resolved)}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
 def list_directory(dir_path: str = None) -> dict:
-    """List directory contents."""
+    """List contents of a user-safe directory."""
+    target = dir_path or DEFAULT_DOWNLOADS
+    ok, reason, resolved = _validate_path(
+        target, check_extension=False, must_exist=True
+    )
+    if not ok:
+        return {"success": False, "error": reason}
     try:
-        if dir_path is None:
-            dir_path = DEFAULT_DOWNLOADS
-        
         items = []
-        for item in os.listdir(dir_path):
-            full_path = os.path.join(dir_path, item)
+        for item in resolved.iterdir():
             items.append({
-                "name": item,
-                "is_dir": os.path.isdir(full_path),
-                "size": os.path.getsize(full_path) if os.path.isfile(full_path) else 0
+                "name": item.name,
+                "is_dir": item.is_dir(),
+                "size": item.stat().st_size if item.is_file() else 0,
             })
-        
-        return {"success": True, "path": dir_path, "items": items}
+        return {"success": True, "path": str(resolved), "items": items}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
 def create_directory(dir_path: str) -> dict:
-    """Create directory."""
+    """Create a directory inside a user-safe parent."""
+    ok, reason, resolved = _validate_path(dir_path, check_extension=False)
+    if not ok:
+        return {"success": False, "error": reason}
     try:
-        os.makedirs(dir_path, exist_ok=True)
-        return {"success": True, "path": dir_path}
+        resolved.mkdir(parents=True, exist_ok=True)
+        return {"success": True, "path": str(resolved)}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
 def file_exists(file_path: str) -> dict:
-    """Check if file exists."""
-    exists = os.path.exists(file_path)
-    return {"success": True, "exists": exists, "path": file_path}
+    """Check whether a file exists in a user-safe directory."""
+    ok, reason, resolved = _validate_path(file_path, check_extension=False)
+    if not ok:
+        return {"success": False, "error": reason, "exists": False}
+    return {"success": True, "exists": resolved.exists(), "path": str(resolved)}
 
 
 def get_file_info(file_path: str) -> dict:
-    """Get file information."""
+    """Get metadata for a file in a user-safe directory."""
+    ok, reason, resolved = _validate_path(
+        file_path, check_extension=False, must_exist=True
+    )
+    if not ok:
+        return {"success": False, "error": reason}
     try:
-        stat = os.stat(file_path)
+        stat = resolved.stat()
         return {
             "success": True,
-            "path": file_path,
-            "name": os.path.basename(file_path),
+            "path": str(resolved),
+            "name": resolved.name,
             "size": stat.st_size,
-            "is_dir": os.path.isdir(file_path),
+            "is_dir": resolved.is_dir(),
             "modified": stat.st_mtime,
         }
     except Exception as e:

@@ -744,6 +744,273 @@ def _route_read_full_response(text: str) -> SimpleIntentRoute | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Clipboard router
+# ---------------------------------------------------------------------------
+
+_CLIPBOARD_READ_EXACT = frozenset({
+    "read clipboard", "read my clipboard", "show clipboard", "show my clipboard",
+    "clipboard", "clipboard content", "clipboard contents",
+    "what is on my clipboard", "what's on my clipboard", "whats on my clipboard",
+    "what is in my clipboard", "what's in my clipboard", "whats in my clipboard",
+    "check clipboard", "paste from clipboard", "what did i copy",
+    "display clipboard", "get clipboard", "view clipboard",
+})
+_CLIPBOARD_WRITE_RE = re.compile(
+    r"^(?:copy|add|put|save|write)\s+(?P<text>.+?)\s+(?:to|into?)\s+(?:my\s+)?clipboard$",
+    re.IGNORECASE,
+)
+_CLIPBOARD_HISTORY_EXACT = frozenset({
+    "clipboard history", "show clipboard history", "my clipboard history",
+    "clipboard log", "past clipboard",
+})
+
+
+def _route_clipboard_command(text: str) -> SimpleIntentRoute | None:
+    if text in _CLIPBOARD_READ_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard read",
+            normalized_text=text,
+            matched_rule="clipboard_read",
+        )
+    if text in _CLIPBOARD_HISTORY_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard history",
+            normalized_text=text,
+            matched_rule="clipboard_history",
+        )
+    m = _CLIPBOARD_WRITE_RE.match(text)
+    if m:
+        payload = m.group("text").strip()
+        return _make_route(
+            category="clipboard",
+            canonical_action=f"clipboard write {payload}",
+            target=payload,
+            normalized_text=text,
+            matched_rule="clipboard_write",
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Automation router  (safe keyboard shortcuts only — no mouse)
+# ---------------------------------------------------------------------------
+
+# Maps plain-English phrases to normalized hotkey strings.
+# IMPORTANT: exclude phrases already handled by more-specific routers
+# (tab router handles "new tab"/"close tab"; system router handles "lock screen";
+#  window router handles "close window"). Only keep shortcuts with NO semantic handler.
+_SAFE_HOTKEY_MAP: dict[str, str] = {
+    # copy / paste / cut / undo / redo / select
+    "copy": "ctrl+c",
+    "paste": "ctrl+v",
+    "cut": "ctrl+x",
+    "undo": "ctrl+z",
+    "redo": "ctrl+y",
+    "select all": "ctrl+a",
+    # find / save
+    "find": "ctrl+f",
+    "save": "ctrl+s",
+    # app switching (no semantic handler — alt+tab has no dedicated router)
+    "switch app": "alt+tab",
+    "switch application": "alt+tab",
+    "switch window": "alt+tab",
+    "alt tab": "alt+tab",
+    # desktop
+    "show desktop": "win+d",
+    "minimize all": "win+d",
+    # task manager
+    "task manager": "ctrl+shift+esc",
+    "open task manager": "ctrl+shift+esc",
+    # screenshot (Windows Snip — distinct from FRIDAY's screenshot command)
+    "snip": "win+shift+s",
+    "snipping tool": "win+shift+s",
+}
+
+# Explicit ctrl/alt/win+key patterns spoken as "press ctrl c" etc.
+_HOTKEY_SPOKEN_RE = re.compile(
+    r"^press\s+(?P<combo>"
+    r"ctrl\s*\+?\s*(?:shift\s*\+?\s*)?[a-z\d]"
+    r"|alt\s*\+?\s*(?:f\d{1,2}|tab|[a-z])"
+    r"|win(?:dows)?\s*\+?\s*[a-z\d]"
+    r"|ctrl\s*\+?\s*shift\s*\+?\s*esc"
+    r")$",
+    re.IGNORECASE,
+)
+
+_HOTKEY_COMBO_VALUES = frozenset(_SAFE_HOTKEY_MAP.values())
+
+# Conversational patterns: each entry matches a loose spoken form and maps to a hotkey.
+# Ordered from most-specific to least-specific so earlier entries win.
+def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
+    # Vocabulary fragments reused across copy/paste/cut patterns
+    demo  = r"(?:this|that|it|these|those)"
+    art   = r"(?:the|my|all|of)"
+    desc  = r"(?:selected?|highlighted?|current|visible|active|entire|whole)"
+    noun  = r"(?:text|content|code|selection|files?|items?|data|line|paragraph|document)"
+    loc   = r"(?:here|now|back|in|above|below)"
+
+    copy_re = re.compile(
+        rf"^(?:copy|ctrl\s*c)(?:\s+(?:"
+        rf"all\s+of\s+(?:this|that)|"
+        rf"(?:{art}\s+)?{desc}(?:\s+{noun})?|"
+        rf"(?:{art}\s+)?{noun}|"
+        rf"{demo}(?:\s+{noun})?|"
+        rf"everything|all|visible|current|active"
+        rf"))?$",
+        re.IGNORECASE,
+    )
+
+    paste_re = re.compile(
+        rf"^paste(?:\s+(?:"
+        rf"what\s+(?:i|you)\s+copied?|"
+        rf"{demo}(?:\s+{loc})?|"
+        rf"(?:{art}\s+)?{noun}(?:\s+{loc})?|"
+        rf"{loc}|"
+        rf"everything|all|visible|current|active"
+        rf"))?$",
+        re.IGNORECASE,
+    )
+
+    cut_re = re.compile(
+        rf"^cut(?:\s+(?:"
+        rf"all\s+of\s+(?:this|that)|"
+        rf"(?:{art}\s+)?{desc}(?:\s+{noun})?|"
+        rf"(?:{art}\s+)?{noun}|"
+        rf"{demo}(?:\s+{noun})?|"
+        rf"everything|all"
+        rf"))?$",
+        re.IGNORECASE,
+    )
+
+    save_re = re.compile(
+        r"^save(?:\s+(?:"
+        r"(?:" + art + r"\s+)?(?:changes?|work|progress|document|file)"
+        r"|it|this|now"
+        r"))?$",
+        re.IGNORECASE,
+    )
+
+    return [
+        # select all — must come before bare "select"
+        (re.compile(r"\bselect\s+all\b", re.IGNORECASE), "ctrl+a"),
+        # copy — clipboard router (higher priority) already handles "copy X to clipboard"
+        (copy_re, "ctrl+c"),
+        # paste
+        (paste_re, "ctrl+v"),
+        # cut
+        (cut_re, "ctrl+x"),
+        # undo — broad: "undo that", "undo the last action", "undo what you just did"
+        (re.compile(r"^undo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+z"),
+        # redo
+        (re.compile(r"^redo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+y"),
+        # save
+        (save_re, "ctrl+s"),
+        # find — narrow to avoid stealing "find python docs" search queries
+        (re.compile(
+            r"^(?:open\s+)?find(?:\s+(?:in\s+(?:here|this|page|doc(?:ument)?)|bar|box|dialog|something|text))?$",
+            re.IGNORECASE,
+        ), "ctrl+f"),
+        # switch app / alt tab
+        (re.compile(r"\b(?:alt\s*tab|switch\s+(?:app(?:lication)?s?|window))\b", re.IGNORECASE), "alt+tab"),
+        # show desktop
+        (re.compile(r"\bshow\s+desktop\b|\bminimize\s+all\b", re.IGNORECASE), "win+d"),
+        # task manager
+        (re.compile(r"\btask\s+manager\b", re.IGNORECASE), "ctrl+shift+esc"),
+        # snip / snipping tool
+        (re.compile(r"\b(?:snip(?:ping\s+tool)?)\b", re.IGNORECASE), "win+shift+s"),
+    ]
+
+
+_HOTKEY_CONVERSATIONAL: list[tuple[re.Pattern, str]] = _build_hotkey_patterns()
+
+
+def _normalise_combo(raw: str) -> str:
+    """e.g. 'ctrl  +  c' → 'ctrl+c', 'win l' → 'win+l'"""
+    return re.sub(r"\s*\+\s*|\s+", "+", raw.strip().lower())
+
+
+def _route_automation_command(text: str) -> SimpleIntentRoute | None:
+    def _make_hotkey_route(hotkey: str) -> SimpleIntentRoute:
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation hotkey {hotkey}",
+            normalized_text=text,
+            matched_rule="safe_hotkey",
+        )
+
+    # 1. Exact alias map (fastest path)
+    hotkey = _SAFE_HOTKEY_MAP.get(text)
+    if hotkey:
+        return _make_hotkey_route(hotkey)
+
+    # 2. "press ctrl c" / "press alt tab" explicit spoken combos
+    m = _HOTKEY_SPOKEN_RE.match(text)
+    if m:
+        combo = _normalise_combo(m.group("combo"))
+        return _make_hotkey_route(combo)
+
+    # 3. Conversational patterns  ("select all the files in here", "undo that", etc.)
+    for pattern, hotkey in _HOTKEY_CONVERSATIONAL:
+        if pattern.search(text):
+            return _make_hotkey_route(hotkey)
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Files router  (named safe directories only)
+# ---------------------------------------------------------------------------
+
+_NAMED_DIR_MAP: dict[str, str] = {
+    "downloads": "downloads",
+    "download": "downloads",
+    "documents": "documents",
+    "document": "documents",
+    "desktop": "desktop",
+    "pictures": "pictures",
+    "picture": "pictures",
+    "photos": "pictures",
+    "music": "music",
+    "videos": "videos",
+    "video": "videos",
+    "movies": "videos",
+}
+
+_FILES_LIST_RE = re.compile(
+    r"^(?:list|show|what(?:'s| is| are)?\s+in|display|view)\s+(?:my\s+)?(?:files?\s+in\s+)?(?P<dir>"
+    + "|".join(_NAMED_DIR_MAP)
+    + r")(?:\s+files?)?$",
+    re.IGNORECASE,
+)
+_FILES_LIST_EXACT = frozenset({
+    "list files", "show files", "list my files", "show my files",
+    "list downloads", "show downloads", "my downloads",
+})
+
+
+def _route_files_command(text: str) -> SimpleIntentRoute | None:
+    if text in _FILES_LIST_EXACT:
+        return _make_route(
+            category="files",
+            canonical_action="files list downloads",
+            normalized_text=text,
+            matched_rule="files_list_downloads",
+        )
+    m = _FILES_LIST_RE.match(text)
+    if m:
+        dir_key = _NAMED_DIR_MAP.get(m.group("dir").lower(), "downloads")
+        return _make_route(
+            category="files",
+            canonical_action=f"files list {dir_key}",
+            normalized_text=text,
+            matched_rule="files_list_named_dir",
+        )
+    return None
+
+
 def _route_open_close_command(text: str) -> SimpleIntentRoute | None:
     open_target = _extract_target(text, r"(?:open|launch|start)\s+(?P<target>.+)")
     if open_target and open_target not in IGNORED_TARGETS and "tab" not in open_target:
@@ -776,6 +1043,9 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
     for router in (
         _route_capabilities_command,
         _route_read_full_response,
+        _route_clipboard_command,
+        _route_automation_command,
+        _route_files_command,
         _route_tab_command,
         _route_window_command,
         _route_screenshot_command,

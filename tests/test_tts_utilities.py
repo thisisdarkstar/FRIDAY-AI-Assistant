@@ -80,6 +80,20 @@ class TTSUtilityTests(unittest.TestCase):
             "The code is ready. Check the screen for the full details.",
         )
 
+    def test_prepare_text_for_tts_summarizes_download_path_response(self):
+        text = r"Downloaded wp4582618.jpg to C:\Users\demo2\Downloads\Friday\wp4582618.jpg."
+        self.assertEqual(
+            prepare_text_for_tts(text),
+            "Downloaded wp4582618.jpg.",
+        )
+
+    def test_prepare_text_for_tts_summarizes_search_result_lists(self):
+        text = "Search results:\n1. First result\n2. Second result\n3. Third result"
+        self.assertEqual(
+            prepare_text_for_tts(text),
+            "I found some results. Check the screen for the details.",
+        )
+
     def test_piper_cache_hit_bypasses_generation(self):
         provider = PiperProvider()
         request = SpeechRequest(text="cached", voice_id="friday", provider_preference=None)

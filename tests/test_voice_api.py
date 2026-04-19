@@ -46,8 +46,9 @@ class VoiceApiTests(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertTrue(data["probable_tts_echo"])
 
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": True, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
-    def test_voice_process_interrupts_tts_without_agent(self, mock_stop):
+    def test_voice_process_interrupts_tts_without_agent(self, mock_stop, _mock_status):
         response = self.client.post("/api/voice/process", json={
             "transcription": "that's enough",
             "sensitivity": 6,
@@ -59,8 +60,9 @@ class VoiceApiTests(unittest.TestCase):
         self.assertEqual(data["response"], "Stopping speech.")
         mock_stop.assert_called_once()
 
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": True, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
-    def test_command_route_interrupts_tts(self, mock_stop):
+    def test_command_route_interrupts_tts(self, mock_stop, _mock_status):
         response = self.client.post("/api/command", json={"query": "quiet"})
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
@@ -68,6 +70,20 @@ class VoiceApiTests(unittest.TestCase):
         self.assertTrue(data["interrupted_tts"])
         self.assertEqual(data["response"], "Stopping speech.")
         mock_stop.assert_called_once()
+
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
+    @mock.patch("backend.core.tts.stop_current")
+    def test_voice_process_stop_phrase_is_ignored_when_tts_is_inactive(self, mock_stop, _mock_status):
+        response = self.client.post("/api/voice/process", json={
+            "transcription": "stop",
+            "sensitivity": 6,
+        })
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertTrue(data["success"])
+        self.assertTrue(data["ignored"])
+        self.assertEqual(data["reason"], "tts_not_active")
+        mock_stop.assert_not_called()
 
     def test_voices_route_returns_catalog(self):
         response = self.client.get("/api/voices")

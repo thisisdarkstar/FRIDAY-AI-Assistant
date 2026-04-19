@@ -23,6 +23,10 @@ from backend.utils.intent_router import (
 
 logger = logging.getLogger(__name__)
 
+# Module-level store so both the voice agent and text agent share state.
+# Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
+_last_meaningful_response: str = ""
+
 SAFE_BRAIN_ACTION_PREFIXES = (
     "open_app ",
     "close_app ",
@@ -36,6 +40,9 @@ SAFE_BRAIN_ACTION_PREFIXES = (
     "window ",
     "screenshot ",
     "code ",
+    "clipboard ",
+    "automation ",
+    "files ",
     "FRIDAY_SLEEP",
 )
 
@@ -221,6 +228,18 @@ class FridayAgent:
                     response = self._handle_with_llm(user_input, source=source)
                     intent_name = "llm_fallback"
 
+            # Track the last meaningful response so "read the full response"
+            # works from both voice and text command paths.
+            global _last_meaningful_response
+            _META_RESPONSES = frozenset({
+                "Reading the full response.",
+                "There is no previous response to read.",
+                "FRIDAY_SLEEP",
+            })
+            if response and response not in _META_RESPONSES:
+                _last_meaningful_response = response
+                logger.debug("[process] Stored last_meaningful_response (%d chars)", len(response))
+
             if return_intent:
                 return response, intent_name
             return response
@@ -293,6 +312,15 @@ class FridayAgent:
         if action.startswith("code "):
             return self._handle_code(action[len("code "):].strip())
 
+        if action.startswith("clipboard "):
+            return self._handle_clipboard(action[len("clipboard "):].strip())
+
+        if action.startswith("automation "):
+            return self._handle_automation(action[len("automation "):].strip())
+
+        if action.startswith("files "):
+            return self._handle_files(action[len("files "):].strip())
+
         return self._execute_action(action)
 
     def _dispatch_brain_detail(self, user_input: str, detail, source: str = "text") -> tuple:
@@ -362,9 +390,11 @@ class FridayAgent:
             return "FRIDAY_SLEEP"
 
         if action == "READ_FULL_RESPONSE":
-            from backend.core.tts import speak_full, _last_full_response
-            if _last_full_response:
-                speak_full()
+            global _last_meaningful_response
+            if _last_meaningful_response:
+                logger.info("[READ_FULL] Speaking full response (%d chars)", len(_last_meaningful_response))
+                from backend.core.tts import speak
+                speak(_last_meaningful_response, summarize=False)
                 return "Reading the full response."
             return "There is no previous response to read."
 
@@ -384,6 +414,15 @@ class FridayAgent:
 
         if action.startswith("system "):
             return self._handle_system(action.replace("system", "", 1).strip())
+
+        if action.startswith("clipboard "):
+            return self._handle_clipboard(action[len("clipboard "):].strip())
+
+        if action.startswith("automation "):
+            return self._handle_automation(action[len("automation "):].strip())
+
+        if action.startswith("files "):
+            return self._handle_files(action[len("files "):].strip())
 
         return self._execute_action(action)
 
@@ -424,18 +463,30 @@ class FridayAgent:
 
 **Screenshots**
 - Take: "screenshot", "take a screenshot"
-- Open: "open the latest screenshot", "open screenshot 2"
+- Open: "open the latest screenshot"
 - Delete: "delete screenshot", "delete all screenshots"
 - List: "list screenshots"
 
 **Info & Search**
 - Time/Date: "what's the time?", "what day is it?"
 - System: "system info", "cpu usage", "battery status"
-- Web: "search for python tutorial", "search in bing python tutorial", "who is Elon Musk"
-- Media & files: "find cat images", "find python cheatsheet pdf", "download python cheatsheet pdf", "download result 2"
+- Web: "search for python tutorial", "who is Elon Musk"
+- Media: "find cat images", "find python cheatsheet pdf", "download result 2"
 
-**More**
-- Control media (play/pause), clipboard, files, code"""
+**Clipboard**
+- Read: "read my clipboard", "what's on my clipboard", "show clipboard"
+- Copy: "copy hello world to clipboard"
+- History: "show clipboard history"
+
+**Files** (user folders only)
+- List: "list my downloads", "show files in documents", "list desktop"
+- Create: "create folder my project"
+
+**Keyboard Shortcuts**
+- "press ctrl c", "press ctrl v", "press ctrl z", "alt tab", "lock screen", "show desktop", "open task manager"
+
+**Code Generation**
+- "write a python script to rename files", "create a REST API in node.js", "plan a web scraper" """
     
     
     def _handle_time(self, query: str) -> str:
@@ -1162,85 +1213,81 @@ class FridayAgent:
     def _handle_clipboard(self, action: str) -> str:
         """Handle clipboard commands."""
         from backend.tools.clipboard import read_clipboard, write_clipboard, get_clipboard_history
-        
-        action_lower = action.lower()
-        
-        if "read" in action_lower or "show" in action_lower or "what" in action_lower:
-            content = read_clipboard()
-            if content:
-                return f"Clipboard: {content[:200]}"
-            return "Clipboard is empty."
-        
-        if "history" in action_lower:
+
+        action_lower = action.lower().strip()
+
+        if action_lower in {"history", "log", "past"}:
             history = get_clipboard_history()
             if history:
-                return f"Clipboard history: {'; '.join(history[-3:])}"
-            return "No clipboard history."
-        
-        # If there's a target like "copy X", extract it
-        if "copy" in action_lower:
-            # Extract what to copy from action
-            text = action_lower.replace("copy", "").strip()
-            if text:
-                write_clipboard(text)
-                return f"Copied to clipboard: {text}"
-        
-        return "Clipboard command not recognized."
+                entries = list(history)[-5:]
+                lines = "\n".join(f"  {i+1}. {e[:80]}" for i, e in enumerate(entries))
+                return f"Recent clipboard items:\n{lines}"
+            return "No clipboard history available."
+
+        if action_lower.startswith("write ") or action_lower.startswith("copy "):
+            payload = re.sub(r"^(?:write|copy)\s+", "", action, flags=re.IGNORECASE).strip()
+            if not payload:
+                return "No text provided to copy."
+            result = write_clipboard(payload)
+            if result.get("success"):
+                return f"Copied to clipboard: {payload[:80]}"
+            return f"Could not write to clipboard: {result.get('error')}"
+
+        # Default: read clipboard
+        content = read_clipboard()
+        if content:
+            preview = content[:300]
+            suffix = "…" if len(content) > 300 else ""
+            return f"Clipboard contains: {preview}{suffix}"
+        return "Clipboard is empty."
     
     def _handle_files(self, action: str) -> str:
-        """Handle file operations."""
-        from backend.tools.files import (
-            read_file, write_file, delete_file,
-            list_directory, create_directory, file_exists
-        )
-        
-        action_lower = action.lower()
-        
-        # List files/directory - check for drive letters or paths
-        if "list" in action_lower or "show files" in action_lower or "what files" in action_lower or "files in" in action_lower:
-            import os
-            
-            # Extract path from command
-            path = None
-            
-            # Check for drive letters (c drive, d drive, etc.)
-            if "c:" in action_lower or "c drive" in action_lower:
-                path = "C:/"
-            elif "d:" in action_lower or "d drive" in action_lower:
-                path = "E:/"
-            elif "e:" in action_lower or "e drive" in action_lower:
-                path = "F:/"
-            elif "downloads" in action_lower:
-                path = os.path.expanduser("~/Downloads")
-            elif "desktop" in action_lower:
-                path = os.path.expanduser("~/Desktop")
-            elif "documents" in action_lower:
-                path = os.path.expanduser("~/Documents")
-            
-            # Default to Downloads if no specific path found
-            if path is None:
-                path = os.path.expanduser("~/Downloads")
-            
-            result = list_directory(path)
+        """Handle file operations (user-safe directories only)."""
+        import os
+        from pathlib import Path
+        from backend.tools.files import list_directory, create_directory
+
+        action_lower = action.lower().strip()
+
+        _DIR_MAP = {
+            "downloads": Path.home() / "Downloads",
+            "documents": Path.home() / "Documents",
+            "desktop":   Path.home() / "Desktop",
+            "pictures":  Path.home() / "Pictures",
+            "music":     Path.home() / "Music",
+            "videos":    Path.home() / "Videos",
+        }
+
+        # list <dir>
+        if action_lower.startswith("list"):
+            tail = action_lower[4:].strip()
+            target_path = _DIR_MAP.get(tail, _DIR_MAP["downloads"])
+            result = list_directory(str(target_path))
             if result.get("success"):
-                items = result.get("items", [])[:10]
-                names = [i["name"] for i in items]
-                return f"Files in {path}: {', '.join(names)}"
+                items = result.get("items", [])
+                if not items:
+                    return f"No files found in {target_path.name}."
+                names = [i["name"] for i in items[:15]]
+                total = len(result["items"])
+                suffix = f" (showing 15 of {total})" if total > 15 else ""
+                return f"Files in {target_path.name}{suffix}: {', '.join(names)}"
             return f"Could not list directory: {result.get('error')}"
-        
-        # Create folder
-        if "create folder" in action_lower or "make folder" in action_lower:
-            # Extract folder name
-            folder_name = action_lower.replace("create folder", "").replace("make folder", "").strip()
-            if folder_name:
-                import os
-                path = os.path.join(os.path.expanduser("~"), folder_name)
-                result = create_directory(path)
-                if result.get("success"):
-                    return f"Created folder: {folder_name}"
-                return f"Failed: {result.get('error')}"
-        
-        return "File command not recognized. Try: list files, create folder."
+
+        # create folder <name> — only inside Downloads by default
+        if action_lower.startswith(("create folder", "make folder", "new folder")):
+            folder_name = re.sub(
+                r"^(?:create|make|new)\s+folder\s*", "", action, flags=re.IGNORECASE
+            ).strip()
+            # Defense-in-depth: reject folder names with path separators
+            if not folder_name or any(c in folder_name for c in (os.sep, "/", "\\", "..")):
+                return "Invalid folder name."
+            target = str(Path.home() / "Downloads" / folder_name)
+            result = create_directory(target)
+            if result.get("success"):
+                return f"Created folder '{folder_name}' in Downloads."
+            return f"Could not create folder: {result.get('error')}"
+
+        return "File command not recognised. Try: 'list downloads', 'list desktop', 'create folder my project'."
     
     def _handle_download(self, action: str) -> str:
         """Handle download commands."""
@@ -1305,40 +1352,54 @@ class FridayAgent:
         return self._summarize_download_candidates(result.get("candidates", []), for_speech=for_speech)
     
     def _handle_automation(self, action: str) -> str:
-        """Handle mouse/keyboard automation."""
-        from backend.tools.automation import (
-            mouse_click, mouse_move, type_text, press_key, press_hotkey
+        """Handle keyboard automation — safe hotkeys only. Mouse and type_text are blocked."""
+        from backend.tools.automation import press_hotkey
+
+        _SAFE_HOTKEYS: dict[str, tuple] = {
+            "ctrl+c": ("ctrl", "c"),
+            "ctrl+v": ("ctrl", "v"),
+            "ctrl+x": ("ctrl", "x"),
+            "ctrl+z": ("ctrl", "z"),
+            "ctrl+y": ("ctrl", "y"),
+            "ctrl+a": ("ctrl", "a"),
+            "ctrl+f": ("ctrl", "f"),
+            "ctrl+s": ("ctrl", "s"),
+            "ctrl+n": ("ctrl", "n"),
+            "ctrl+t": ("ctrl", "t"),
+            "ctrl+w": ("ctrl", "w"),
+            "ctrl+shift+t": ("ctrl", "shift", "t"),
+            "ctrl+shift+esc": ("ctrl", "shift", "esc"),
+            "alt+tab": ("alt", "tab"),
+            "alt+f4": ("alt", "f4"),
+            "win+l": ("win", "l"),
+            "win+d": ("win", "d"),
+            "win+shift+s": ("win", "shift", "s"),
+        }
+
+        action_lower = action.lower().strip()
+
+        # Block mouse/type actions regardless of how they arrive
+        if any(w in action_lower for w in ("click", "move", "drag", "type", "write", "scroll")):
+            return (
+                "Mouse and text-input automation commands are not available via voice. "
+                "Use a keyboard shortcut instead."
+            )
+
+        # Expect "hotkey <combo>" from the router
+        combo = action_lower
+        if combo.startswith("hotkey "):
+            combo = combo[len("hotkey "):].strip()
+
+        keys = _SAFE_HOTKEYS.get(combo)
+        if keys:
+            result = press_hotkey(*keys)
+            label = combo.upper()
+            return f"Pressed {label}." if result.get("success") else f"Hotkey failed: {result.get('error')}"
+
+        return (
+            f"Hotkey '{combo}' is not in the allowed list. "
+            "Supported: ctrl+c/v/z/a/s/f/n, alt+tab, win+l, and more."
         )
-        
-        action_lower = action.lower()
-        
-        if "click" in action_lower:
-            if "double" in action_lower:
-                result = mouse_click()
-                return "Clicked." if result.get("success") else f"Failed: {result.get('error')}"
-            
-            # Try to parse coordinates
-            nums = re.findall(r'\d+', action)
-            if len(nums) >= 2:
-                x, y = int(nums[0]), int(nums[1])
-                result = mouse_click(x, y)
-            else:
-                result = mouse_click()
-            return "Clicked." if result.get("success") else f"Failed: {result.get('error')}"
-        
-        if "type" in action_lower or "write" in action_lower:
-            text = action_lower.replace("type", "").replace("write", "").strip()
-            if text:
-                result = type_text(text)
-                return f"Typed: {text}" if result.get("success") else f"Failed: {result.get('error')}"
-        
-        if "press" in action_lower:
-            key = action_lower.replace("press", "").strip()
-            if key:
-                result = press_key(key)
-                return f"Pressed: {key}" if result.get("success") else f"Failed: {result.get('error')}"
-        
-        return "Automation command not recognized."
     
     def _handle_code(self, query: str) -> str:
         """Handle code generation using the hybrid CodingAgent (plan / build modes)."""

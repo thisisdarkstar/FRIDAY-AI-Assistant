@@ -475,6 +475,45 @@ def _canonicalize_action(action: str) -> str:
         query = _normalize_download_query(normalized[len("download "):])
         return f"download {query}" if query else "general"
 
+    if normalized.startswith("clipboard "):
+        tail = _collapse_whitespace(normalized[len("clipboard "):])
+        if not tail or tail in {"read", "show", "view", "get", "content", "contents", "paste"}:
+            return "clipboard read"
+        if tail == "history":
+            return "clipboard history"
+        if tail.startswith("write "):
+            payload = tail[len("write "):].strip()
+            return f"clipboard write {payload}" if payload else "clipboard read"
+        if tail.startswith("copy "):
+            payload = tail[len("copy "):].strip()
+            return f"clipboard write {payload}" if payload else "clipboard read"
+        return f"clipboard {tail}"
+
+    if normalized.startswith("automation "):
+        tail = _collapse_whitespace(normalized[len("automation "):])
+        _ALLOWED_COMBOS = frozenset({
+            "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
+            "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
+            "ctrl+shift+t", "ctrl+shift+esc",
+            "alt+tab", "alt+f4", "win+l", "win+d", "win+shift+s",
+        })
+        combo = tail[len("hotkey "):].strip() if tail.startswith("hotkey ") else tail
+        if combo in _ALLOWED_COMBOS:
+            return f"automation hotkey {combo}"
+        return f"automation {tail}" if tail else "automation"
+
+    if normalized.startswith("files "):
+        tail = _collapse_whitespace(normalized[len("files "):])
+        _SAFE_DIRS = frozenset({"downloads", "documents", "desktop", "pictures", "music", "videos"})
+        if tail.startswith("list "):
+            dir_name = tail[len("list "):].strip()
+            if dir_name in _SAFE_DIRS:
+                return f"files list {dir_name}"
+            return "files list downloads"
+        if not tail or tail == "list":
+            return "files list downloads"
+        return f"files {tail}"
+
     return normalized
 
 

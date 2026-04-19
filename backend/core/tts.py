@@ -149,6 +149,11 @@ def _is_code_heavy_response(text: str) -> bool:
 
 
 _SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+')
+_DOWNLOAD_TO_PATH_RE = re.compile(
+    r"^downloaded\s+(?P<filename>.+?)\s+to\s+(?P<path>(?:[a-zA-Z]:[\\/]|/).+?)[.?!]?$",
+    re.IGNORECASE,
+)
+_RESULT_LIST_LINE_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
 
 
 def _first_sentences(text: str, n: int = 2) -> str:
@@ -157,31 +162,57 @@ def _first_sentences(text: str, n: int = 2) -> str:
     return " ".join(parts[:n])
 
 
+def _summarize_utility_response_for_tts(raw: str, cleaned: str) -> str | None:
+    download_match = _DOWNLOAD_TO_PATH_RE.match(cleaned)
+    if download_match:
+        filename = download_match.group("filename").strip()
+        if filename:
+            return f"Downloaded {filename}."
+        return "Download complete."
+
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    result_list_lines = [line for line in lines if _RESULT_LIST_LINE_RE.match(line)]
+    lower_cleaned = cleaned.lower()
+    if (
+        len(result_list_lines) >= 2
+        or ("search results" in lower_cleaned and len(lines) >= 3)
+        or ("results:" in lower_cleaned and len(lines) >= 3)
+    ):
+        return "I found some results. Check the screen for the details."
+
+    return None
+
+
 def prepare_text_for_tts(text: str, summarize: bool = True) -> str:
     raw = (text or "").strip()
     if not raw:
         return ""
 
-    normalized = raw.lower()
+    if summarize:
+        normalized = raw.lower()
+        if (
+            "## plan:" in normalized
+            or "### steps" in normalized
+            or "*plan saved to" in normalized
+        ):
+            return "The plan is complete and has been saved."
 
-    if (
-        "## plan:" in normalized
-        or "### steps" in normalized
-        or "*plan saved to" in normalized
-    ):
-        return "The plan is complete and has been saved."
+        if "saved to `" in raw and _is_code_heavy_response(raw):
+            return "Done. I have generated the code and saved the file."
 
-    if "saved to `" in raw and _is_code_heavy_response(raw):
-        return "Done. I have generated the code and saved the file."
-
-    if _is_code_heavy_response(raw):
-        return "The code is ready. Check the screen for the full details."
+        if _is_code_heavy_response(raw):
+            return "The code is ready. Check the screen for the full details."
 
     cleaned = clean_for_tts(raw)
 
-    if summarize and len(cleaned) > 280:
-        summary = _first_sentences(cleaned, n=2)
-        return summary + " — check the screen for the full response."
+    if summarize:
+        utility_summary = _summarize_utility_response_for_tts(raw, cleaned)
+        if utility_summary:
+            return utility_summary
+
+        if len(cleaned) > 280:
+            summary = _first_sentences(cleaned, n=2)
+            return summary + " Say 'read the full response' if you'd like to hear more."
 
     return cleaned
 
