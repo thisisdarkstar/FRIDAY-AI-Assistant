@@ -1506,8 +1506,34 @@ async function processCommand(text) {
         const data = await res.json();
         
         if (data.success) {
-            showResponse(data.response);
-            addToHistory(text, data.response);
+            const response = data.response;
+            
+            // Check for confirmation required
+            if (response && response.startsWith('CONFIRMATION_REQUIRED:')) {
+                const toolName = response.replace('CONFIRMATION_REQUIRED:', '').replace(':', '').trim();
+                const confirmed = confirm(`Are you sure you want to ${toolName}?`);
+                
+                if (confirmed) {
+                    showResponse('Confirmed. Executing...');
+                    // Re-send with confirmed flag
+                    const confirmRes = await fetch(`${CONFIG.apiBase}/command`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ query: text, confirmed: true })
+                    });
+                    const confirmData = await confirmRes.json();
+                    showResponse(confirmData.response || confirmData.error || 'Done');
+                    addToHistory(text, confirmData.response || confirmData.error);
+                    return;
+                } else {
+                    showResponse('Cancelled');
+                    addToHistory(text, 'Cancelled');
+                    return;
+                }
+            }
+            
+            showResponse(response);
+            addToHistory(text, response);
         } else {
             showResponse(data.error || 'Failed');
             addToHistory(text, data.error || 'Failed');

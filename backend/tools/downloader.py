@@ -463,28 +463,22 @@ def download_youtube(url: str, format: str = "mp4", quality: str = "best") -> di
         return {"success": False, "error": str(exc)}
 
 
-# Search result cache for downloads (set by friday_agent after search)
-_download_cache: list[dict] = []
-
-
-def set_download_cache(results: list[dict]) -> None:
-    """Store search results for download."""
-    global _download_cache
-    _download_cache = list(results or [])[:10]
-
-
-def get_download_cache() -> list[dict]:
-    """Get cached search results."""
-    return _download_cache
-
-
-def download_from_cache(index: int) -> dict:
+def download_from_cache(index: Any) -> dict:
     """Download specific result from cache (1-based index)."""
-    if not _download_cache:
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        return {"success": False, "error": f"Invalid index: {index}"}
+
+    from backend.core.session_memory import get_session_memory
+    mem = get_session_memory()
+    cache = mem.last_download_candidates or []
+
+    if not cache:
         return {"success": False, "error": "No recent search results. Search first."}
 
-    idx = max(0, min(index - 1, len(_download_cache) - 1))
-    candidate = _download_cache[idx]
+    idx = max(0, min(index - 1, len(cache) - 1))
+    candidate = cache[idx]
 
     if not candidate.get("url") and not candidate.get("href"):
         return {"success": False, "error": f"Result {index} has no URL"}

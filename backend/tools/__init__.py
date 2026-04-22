@@ -49,7 +49,9 @@ from backend.tools.window import (
 from backend.tools.clipboard import (
     read_clipboard,
     write_clipboard,
-    get_clipboard_history
+    get_clipboard_history,
+    copy_files,
+    paste_files,
 )
 
 # Screenshot
@@ -99,7 +101,8 @@ from backend.tools.search import (
     file_search,
     youtube_search,
     wikipedia_search,
-    news_search
+    news_search,
+    open_search_result
 )
 
 # Code tools
@@ -141,7 +144,7 @@ __all__ = [
     "download_from_query", "download_youtube", "get_download_path",
     # Search
     "search", "web_search", "bing_search", "image_search", "file_search",
-    "youtube_search", "wikipedia_search", "news_search",
+    "youtube_search", "wikipedia_search", "news_search", "open_search_result",
     # Code
     "create_code_file", "execute_code", "SUPPORTED_LANGUAGES", "LANGUAGE_NORMALISE",
     # Registry

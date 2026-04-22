@@ -133,7 +133,9 @@ def test_download_from_cache_routes_through_download_candidate(monkeypatch) -> N
         candidate_calls.append(candidate)
         return {"success": True, "path": "/fake/file.pdf", "filename": "file.pdf", "candidate": candidate}
 
-    downloader.set_download_cache([
+    from backend.core.session_memory import get_session_memory
+    mem = get_session_memory()
+    mem.last_download_candidates = [
         {
             "title": "Python cheatsheet PDF",
             "url": "https://files.example.com/python-cheatsheet.pdf",
@@ -144,7 +146,7 @@ def test_download_from_cache_routes_through_download_candidate(monkeypatch) -> N
             "snippet": "Direct PDF",
             "kind": "file",
         }
-    ])
+    ]
     monkeypatch.setattr(downloader, "download_candidate", fake_download_candidate)
 
     result = downloader.download_from_cache(1)
@@ -156,7 +158,9 @@ def test_download_from_cache_routes_through_download_candidate(monkeypatch) -> N
 
 def test_download_from_cache_returns_error_when_empty() -> None:
     """download_from_cache should return an error when the cache is empty."""
-    downloader.set_download_cache([])
+    from backend.core.session_memory import get_session_memory
+    mem = get_session_memory()
+    mem.last_download_candidates = []
     result = downloader.download_from_cache(1)
     assert result["success"] is False
     assert "No recent search results" in result["error"]

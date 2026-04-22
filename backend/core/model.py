@@ -41,19 +41,14 @@ logs_dir = Path("backend") / "logs"
 logs_dir.mkdir(exist_ok=True, parents=True)
 log_file = logs_dir / "model.log"
 
-for handler in logging.root.handlers[:]:
-    logging.root.removeHandler(handler)
-
 formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-
-file_handler = logging.FileHandler(log_file, encoding="utf-8")
-file_handler.setFormatter(formatter)
-
-root_logger = logging.getLogger()
-root_logger.setLevel(logging.INFO)
-root_logger.addHandler(file_handler)
-
 logger = logging.getLogger(__name__)
+if not logger.handlers:
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 logger.info("Logging to %s", log_file.absolute())
 
 # =============================================================================
@@ -406,6 +401,22 @@ def _canonicalize_action(action: str) -> str:
     if normalized.startswith("capability_query "):
         return f"capability_query {_collapse_whitespace(normalized[len('capability_query '):])}"
 
+    if normalized.startswith("system adjust_volume "):
+        level = normalized[len("system adjust_volume "):].strip("% ")
+        return f"system adjust_volume {level}"
+
+    if normalized.startswith("system set volume "):
+        level = normalized[len("system set volume "):].strip("% ")
+        return f"system adjust_volume {level}"
+
+    if normalized.startswith("system adjust_brightness "):
+        level = normalized[len("system adjust_brightness "):].strip("% ")
+        return f"system adjust_brightness {level}"
+
+    if normalized.startswith("system set brightness "):
+        level = normalized[len("system set brightness "):].strip("% ")
+        return f"system adjust_brightness {level}"
+
     if normalized.startswith("open_app "):
         target = _normalize_target(normalized[len("open_app "):])
         return f"open_app {target}" if target else "general"
@@ -447,21 +458,23 @@ def _canonicalize_action(action: str) -> str:
 
     if normalized.startswith("realtime "):
         query = normalized[len("realtime "):].strip()
-        if query.startswith("search for "):
-            query = "search " + query[len("search for "):]
-        return f"realtime {_collapse_whitespace(query)}" if query else "realtime"
+        if any(w in query for w in ("weather", "temperature", "forecast", "how is it outside")):
+            return f"system get_weather {query}"
+        if re.search(r"\b(?:time|date|clock|day)\b", query):
+            return "system get_time"
+        return f"search search {query}" if query else "general"
 
     if normalized.startswith("google search "):
         query = _normalize_search_query(normalized[len("google search "):])
-        return f"google search {query}" if query else "general"
+        return f"search search {query}" if query else "general"
 
     if normalized.startswith("bing search "):
         query = _normalize_search_query(normalized[len("bing search "):])
-        return f"bing search {query}" if query else "general"
+        return f"search bing_search {query}" if query else "general"
 
     if normalized.startswith("youtube search "):
         query = _normalize_search_query(normalized[len("youtube search "):])
-        return f"youtube search {query}" if query else "general"
+        return f"search youtube_search {query}" if query else "general"
 
     if normalized.startswith("download query "):
         query = _normalize_download_query(normalized[len("download query "):])
@@ -469,7 +482,7 @@ def _canonicalize_action(action: str) -> str:
 
     if normalized.startswith("download result "):
         tail = _collapse_whitespace(normalized[len("download result "):])
-        return f"download result {tail}" if tail else "general"
+        return f"download download_from_cache {tail}" if tail else "general"
 
     if normalized.startswith("download "):
         query = _normalize_download_query(normalized[len("download "):])
@@ -576,6 +589,7 @@ def _classify_general_guard(prompt_text: str) -> List[str]:
     for cap_prefix in CAPABILITY_PREFIXES:
         if prompt_text.startswith(cap_prefix):
             tail = prompt_text[len(cap_prefix):].strip(" ?.")
+            tail = re.sub(r"\b(?:boss|friday|please)\b", "", tail).strip()
             if not tail or tail in ("for me", "today", "right now", "now"):
                 return [f"capability_query {prompt_text}"]
             break  # matched a prefix but tail was specific — fall through
@@ -583,6 +597,71 @@ def _classify_general_guard(prompt_text: str) -> List[str]:
     # General knowledge/factual starters → conversational_query (general)
     if prompt_text.startswith(GENERAL_PROMPT_PREFIXES):
         return [_default_general_action(prompt_text)]
+
+    return []
+
+
+def _history_contents(history: List[dict] | None) -> List[str]:
+    contents: List[str] = []
+    if not history:
+        return contents
+
+    for entry in history[-6:]:
+        if not isinstance(entry, dict):
+            continue
+
+        role = entry.get("role")
+        content = entry.get("content")
+        if role and content:
+            contents.append(_normalize_prompt_text(str(content)))
+            continue
+
+        if entry.get("user"):
+            contents.append(_normalize_prompt_text(str(entry["user"])))
+        if entry.get("assistant"):
+            contents.append(_normalize_prompt_text(str(entry["assistant"])))
+
+    return contents
+
+
+def _extract_recent_opened_app(history: List[dict] | None) -> str | None:
+    for content in reversed(_history_contents(history)):
+        user_open = re.search(r"\bopen\s+(?P<app>[a-z0-9][a-z0-9\s.\-]+)$", content)
+        if user_open:
+            app = _normalize_target(user_open.group("app"))
+            if app and app not in {"it", "that"}:
+                return app
+
+        assistant_open = re.search(r"\b(?P<app>[a-z0-9][a-z0-9\s.\-]+?)\s+is\s+now\s+open\b", content)
+        if assistant_open:
+            app = _normalize_target(assistant_open.group("app"))
+            if app and app not in {"it", "that"}:
+                return app
+
+    return None
+
+
+def _classify_history_reference(prompt_text: str, history: List[dict] | None = None) -> List[str]:
+    recent_contents = _history_contents(history)
+    if not recent_contents:
+        return []
+
+    recent_text = " ".join(recent_contents)
+
+    if prompt_text in {"open it", "show it", "view it", "open that"} and "screenshot" in recent_text:
+        return ["screenshot open_latest_screenshot"]
+
+    ordinal_match = re.fullmatch(
+        r"(?:open|view|show|display)(?:\s+(?:the\s+))?(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+(?:one|result)",
+        prompt_text,
+    )
+    if ordinal_match and any(token in recent_text for token in ("search", "results", "result")):
+        return [f"search open_search_result {ORDINAL_WORDS[ordinal_match.group(1)]}"]
+
+    if prompt_text in {"close it", "close that", "quit it", "exit it"}:
+        app_name = _extract_recent_opened_app(history)
+        if app_name:
+            return [f"close_app {app_name}"]
 
     return []
 
@@ -762,22 +841,27 @@ def _classify_multi_segments(text: str) -> List[str]:
     for segment in segments:
         cleaned = _strip_direct_command_prefixes(segment)
         if not cleaned or _match_conversational_reference(cleaned):
+            # If any segment looks like a conversation, abort multi-segment tool routing
+            # and fall through to the semantic LLM classifier which is smarter about mixed intent.
             return []
 
         source, actions = _classify_single_direct_segment(cleaned)
         if actions:
+            # We only allow single-action segments in this guarded deterministic path
             if len(actions) != 1:
                 return []
             action = _canonicalize_action(actions[0])
             results.append(action)
-            if action.startswith("open_app "):
-                previous_action_prefix = "open_app"
-            elif action.startswith("close_app "):
-                previous_action_prefix = "close_app"
+            
+            # Identify action prefix for possible continuation (e.g., "open whatsapp and notepad")
+            parts = action.split()
+            if len(parts) >= 2 and parts[0] in {"open_app", "close_app", "system", "search", "download"}:
+                previous_action_prefix = f"{parts[0]} {parts[1]}" if parts[0] == "system" else parts[0]
             else:
                 previous_action_prefix = None
             continue
 
+        # If it didn't match a direct action, try treating as a continuation of previous action
         if previous_action_prefix and _is_safe_continuation_target(cleaned):
             target = _normalize_target(cleaned)
             if not target:
@@ -785,18 +869,26 @@ def _classify_multi_segments(text: str) -> List[str]:
             results.append(f"{previous_action_prefix} {target}")
             continue
 
-        logger.debug("Rejected mixed multi-intent segment '%s' after source '%s'", cleaned, source)
+        # If we reach here, a segment is neither a direct action nor a valid continuation.
+        # Fall back to LLM.
+        logger.debug("Rejected multi-intent segment '%s' in guarded path; falling back to LLM.", cleaned)
         return []
 
     return results if len(results) > 1 else []
 
 
-def _invoke_llm_classifier(prompt_text: str) -> str:
+def _invoke_llm_classifier(prompt_text: str, history: List[dict] | None = None) -> str:
     messages: List[ChatMessage] = [
         {"role": "system", "content": preamble},
         *FEWSHOTS,
-        {"role": "user", "content": prompt_text},
     ]
+    
+    # Inject history if available (limit to last 5 for efficiency)
+    if history:
+        for msg in history[-5:]:
+            messages.append({"role": msg["role"], "content": msg["content"]})
+    
+    messages.append({"role": "user", "content": prompt_text})
 
     result = client.chat.completions.create(
         model=CONFIG["model_name"],
@@ -844,7 +936,7 @@ def _log_classification(detail: ClassificationDetail) -> None:
 # INTENT CLASSIFICATION ENGINE
 # =============================================================================
 
-def classify_query_detailed(prompt: str) -> ClassificationDetail:
+def classify_query_detailed(prompt: str, history: List[dict] | None = None) -> ClassificationDetail:
     """
     Classify a user query and return structured trace information.
     """
@@ -875,6 +967,35 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
             confidence="high",
             reason="matched_conversational_reference",
             matched_guard=matched_guard,
+        )
+        _log_classification(detail)
+        return detail
+
+    history_actions = normalize_response(_classify_history_reference(normalized_prompt, history=history))
+    if history_actions:
+        detail = ClassificationDetail(
+            prompt=prompt,
+            normalized_prompt=normalized_prompt,
+            mode="semantic",
+            actions=tuple(history_actions),
+            source="history_reference",
+            confidence="high",
+            reason="resolved_from_recent_context",
+        )
+        _log_classification(detail)
+        return detail
+
+    if any(normalized_prompt.startswith(prefix) for prefix in GREETING_PREFIXES) and any(
+        topic in normalized_prompt for topic in ("weather", "temperature", "forecast")
+    ):
+        detail = ClassificationDetail(
+            prompt=prompt,
+            normalized_prompt=normalized_prompt,
+            mode="semantic",
+            actions=(f"chat {normalized_prompt}", f"system get_weather {normalized_prompt}"),
+            source="greeting_weather_guard",
+            confidence="medium",
+            reason="greeting_plus_realtime_query",
         )
         _log_classification(detail)
         return detail
@@ -938,7 +1059,7 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
 
     llm_output = None
     try:
-        llm_output = _invoke_llm_classifier(normalized_prompt)
+        llm_output = _invoke_llm_classifier(normalized_prompt, history=history)
         llm_actions = _parse_llm_actions(llm_output)
     except Exception as exc:
         logger.error("Error in classify_query LLM stage: %s", exc)
@@ -961,14 +1082,14 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
     return detail
 
 
-def classify_query(prompt: str) -> List[str]:
+def classify_query(prompt: str, history: List[dict] | None = None) -> List[str]:
     """
     Classify a user query using guarded deterministic routing plus an LLM fallback.
 
     Returns:
         List[str]: Canonical intent/action strings.
     """
-    return list(classify_query_detailed(prompt).actions)
+    return list(classify_query_detailed(prompt, history=history).actions)
 
 
 # =============================================================================

@@ -26,8 +26,6 @@ WEBSITE_MAP = {
     "instagram": "https://instagram.com",
     "insta": "https://instagram.com",
     "twitter": "https://twitter.com",
-    "x": "https://x.com",
-    "x.com": "https://x.com",
     "reddit": "https://reddit.com",
     "youtube": "https://youtube.com",
     "yt": "https://youtube.com",
@@ -85,6 +83,8 @@ class AppLauncher:
         "explorer": "explorer",
         "file explorer": "explorer",
         "windows explorer": "explorer",
+        "files": "explorer",
+        "my files": "explorer",
         
         # Browser
         "chrome": "chrome",

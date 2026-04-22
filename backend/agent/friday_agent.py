@@ -134,6 +134,9 @@ class FridayAgent:
             self.config.update(config)
         
         self._init_components()
+        
+        # Pending confirmation for voice confirmation
+        self._pending_confirmation = None
     
     def _init_components(self):
         """Initialize all components lazily."""
@@ -205,6 +208,43 @@ class FridayAgent:
         """
         # Store source for speech optimization
         self._last_source = source
+        
+        # Check for pending confirmation (voice confirmation)
+        if hasattr(self, '_pending_confirmation') and self._pending_confirmation:
+            normalized = user_input.lower().strip()
+            # Check for any key phrase in the input (more flexible matching for STT variations)
+            affirmative_phrases = [
+                "yes", "yeah", "yep", "yup", 
+                "do it", "do it", "go ahead", "go for it",
+                "confirm", "confirmed", "proceed", "execute", "run it",
+                "sure", "okay", "ok", "definitely", "absolutely", "please"
+            ]
+            is_affirmative = any(phrase in normalized for phrase in affirmative_phrases)
+            
+            if is_affirmative:
+                # Execute the pending action with confirmed=True by directly calling _handle_system
+                pending_action = self._pending_confirmation.replace("system ", "").replace("_pc", "")
+                self._pending_confirmation = None
+                response = self._handle_system(pending_action, confirmed=True)
+                if return_intent:
+                    return response, "confirmed"
+                return response
+            
+            # Check for negative/cancellation responses
+            negative_phrases = [
+                "no", "nope", "nah", "don't", "do not", "cancel", "cancelled", 
+                "negative", "abort", "never mind", "forget it", "skip"
+            ]
+            is_negative = any(phrase in normalized for phrase in negative_phrases)
+            
+            if is_negative:
+                self._pending_confirmation = None
+                if return_intent:
+                    return "Cancelled", "cancelled"
+                return "Cancelled"
+            # Not confirmation - clear pending and continue
+            self._pending_confirmation = None
+        
         try:
             # Guard: "don't open Chrome", "never close that" — send to chat, don't execute
             if is_negated_command(user_input):
@@ -216,7 +256,7 @@ class FridayAgent:
             # 1. Deterministic routing — no LLM needed for well-formed commands
             routes = route_simple_intents(user_input, source=source)
             if routes:
-                response = self._handle_deterministic_routes(routes)
+                response = self._handle_deterministic_routes(routes, confirmed=False)
                 intent_name = ", ".join(route.canonical_action for route in routes)
             else:
                 # 2. Brain classification — returns ClassificationDetail with mode + actions
@@ -244,17 +284,21 @@ class FridayAgent:
                 return response, intent_name
             return response
         except Exception as e:
-            logger.error(f"Error processing intent: {e}")
+            logger.error(f"Error processing intent: {e}", exc_info=True)
             err_msg = f"I encountered an error: {str(e)}"
             if return_intent:
                 return err_msg, "error"
             return err_msg
 
-    def _handle_deterministic_routes(self, routes: List[SimpleIntentRoute]) -> str:
+    def _handle_deterministic_routes(self, routes: List[SimpleIntentRoute], confirmed: bool = False) -> str:
         responses: List[str] = []
         for route in routes:
-            result = self._execute_deterministic_route(route)
+            result = self._execute_deterministic_route(route, confirmed=confirmed)
             if result:
+                # Check for confirmation required
+                if result.startswith("CONFIRMATION_REQUIRED:"):
+                    action = result.replace("CONFIRMATION_REQUIRED:", "").split(":")[0].strip()
+                    self._pending_confirmation = action
                 responses.append(result)
         return " | ".join(responses) if responses else "Action executed."
 
@@ -383,7 +427,7 @@ class FridayAgent:
             validated.append(action)
         return validated
 
-    def _execute_deterministic_route(self, route: SimpleIntentRoute) -> Optional[str]:
+    def _execute_deterministic_route(self, route: SimpleIntentRoute, confirmed: bool = False) -> Optional[str]:
         action = route.canonical_action
 
         if action == "FRIDAY_SLEEP":
@@ -413,7 +457,7 @@ class FridayAgent:
             return self._handle_screenshot(action)
 
         if action.startswith("system "):
-            return self._handle_system(action.replace("system", "", 1).strip())
+            return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
 
         if action.startswith("clipboard "):
             return self._handle_clipboard(action[len("clipboard "):].strip())
@@ -543,7 +587,7 @@ class FridayAgent:
             logger.error(f"Weather error: {e}")
             return "Weather service is currently unavailable."
     
-    def _handle_system(self, action: str) -> str:
+    def _handle_system(self, action: str, confirmed: bool = False) -> str:
         """Handle system control commands."""
         from backend.tools.system import (
             adjust_volume, adjust_brightness, mute_audio,
@@ -618,13 +662,18 @@ class FridayAgent:
                     f"Brightness decreased to {new_level}%."
                     if result.get("success")
                     else f"Failed to decrease brightness.{_tool_error_suffix(result)}"
-                )
+)
         
+        # Check for confirmation-required actions
         if "shutdown" in action_lower or "shut down" in action_lower:
+            if not confirmed:
+                return "CONFIRMATION_REQUIRED:shutdown_pc"
             result = shutdown_pc()
             return "Shutting down." if result.get("success") else "Failed to shutdown."
         
         if "restart" in action_lower or "reboot" in action_lower:
+            if not confirmed:
+                return "CONFIRMATION_REQUIRED:restart_pc"
             result = restart_pc()
             return "Restarting." if result.get("success") else "Failed to restart."
         
@@ -646,6 +695,16 @@ class FridayAgent:
                        f"CPU: {info['cpu_percent']}% | "
                        f"RAM: {info['memory_percent']}% | "
                        f"Battery: {info.get('battery', 'N/A')}%")
+        
+        if action_lower == "get_time" or action_lower in ["time", "what time", "tell me the time"]:
+            from datetime import datetime
+            now = datetime.now()
+            return now.strftime("%I:%M %p")
+        
+        if action_lower == "get_date" or "date" in action_lower or "day" in action_lower:
+            from datetime import datetime
+            now = datetime.now()
+            return now.strftime("%A, %B %d, %Y")
         
         return "System command not recognized."
     

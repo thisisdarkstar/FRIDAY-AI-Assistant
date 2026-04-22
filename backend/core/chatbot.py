@@ -29,6 +29,7 @@ import threading
 import itertools
 import time
 import sys
+import re
 from typing import List, Dict, Optional, Generator, Union
 from pathlib import Path
 from datetime import datetime
@@ -44,6 +45,9 @@ try:
     from backend.utils.prompts import FRIDAY_PERSONA
 except ImportError:
     FRIDAY_PERSONA = "You are Friday, a highly intelligent and helpful AI assistant."
+
+# Import shared session memory
+from backend.core.session_memory import get_session_memory  # noqa: E402
 
 # =============================================================================
 # LOGGING SETUP
@@ -130,9 +134,10 @@ class FridayBot:
             self.config["history_file"] = Path(self.config["history_file"])
 
         self._init_client()
-        self.history: List[Dict] = self.load_history()
-        self.context_messages: List[Dict] = []
-        self._refresh_context()
+
+        # Delegate all context/history management to the shared SessionMemory.
+        # This means FridayAgent and FridayBot always read/write the same state.
+        self._memory = get_session_memory()
 
     def _init_client(self):
         """Initialize the OpenAI-compatible client."""
@@ -147,40 +152,59 @@ class FridayBot:
             logger.error(f"Failed to initialize AI Client: {e}")
             raise RuntimeError(f"Could not initialize AI Client: {e}")
 
+    # ------------------------------------------------------------------
+    # Properties that mirror the old public attributes so existing call sites
+    # that access bot.history or bot.context_messages still work.
+    # ------------------------------------------------------------------
+
+    @property
+    def history(self) -> List[Dict]:
+        return self._memory.history
+
+    @property
+    def context_messages(self) -> List[Dict]:
+        return self._memory.context_messages
+
     def load_history(self) -> List[Dict]:
-        """Load persistent chat history from disk."""
-        path = self.config["history_file"]
-        if not path.exists():
-            return []
-        try:
-            content = path.read_text(encoding='utf-8').strip()
-            return json.loads(content) if content else []
-        except (json.JSONDecodeError, OSError) as e:
-            logger.error(f"Error loading chat history from {path}: {e}")
-            return []
+        """Return persistent chat history (now owned by SessionMemory)."""
+        return self._memory.history
 
     def save_history(self) -> None:
-        """Save current chat history to disk."""
-        path = self.config["history_file"]
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('w', encoding='utf-8') as f:
-                json.dump(self.history, f, indent=4, ensure_ascii=False)
-        except OSError as e:
-            logger.error(f"Error saving chat history to {path}: {e}")
+        """Persist chat history to disk (delegated to SessionMemory)."""
+        self._memory._save_history()
 
-    def _refresh_context(self):
-        """Rebuild the context buffer from configuration and history."""
-        self.context_messages = [{"role": "system", "content": FRIDAY_PERSONA}]
+    def _refresh_context(self) -> None:
+        """Rebuild context window (delegated to SessionMemory)."""
+        self._memory._refresh_context()
+
+    def stream_sentences(self, user_input: str) -> Generator[str, None, None]:
+        """
+        Stream the response from the LLM and yield full sentences.
+        This is used for streaming TTS to reduce perceived latency.
+        """
+        buffer = ""
+        # Regex for sentence boundaries: . ! or ? followed by whitespace or end of string
+        sentence_end = re.compile(r'(.+?[.!?])(?:\s+|$)', re.DOTALL)
         
-        # Add recent history (last N pairs)
-        window = self.config["memory_window"]
-        recent = self.history[-window:] if window > 0 else []
+        for token in self.chat(user_input, stream=True):
+            buffer += token
+            
+            # Check if we have one or more complete sentences in the buffer
+            while True:
+                match = sentence_end.search(buffer)
+                if not match:
+                    break
+                
+                sentence = match.group(1).strip()
+                if sentence:
+                    yield sentence
+                
+                # Remove the yielded sentence from the buffer
+                buffer = buffer[match.end():]
         
-        for entry in recent:
-            if "user" in entry and "assistant" in entry:
-                self.context_messages.append({"role": "user", "content": entry["user"]})
-                self.context_messages.append({"role": "assistant", "content": entry["assistant"]})
+        # Yield any remaining text in the buffer
+        if buffer.strip():
+            yield buffer.strip()
 
     def chat(self, user_input: str, stream: bool = True) -> Union[str, Generator[str, None, None]]:
         """
@@ -256,25 +280,8 @@ class FridayBot:
         self._commit_interaction(user_input, full_answer)
 
     def _commit_interaction(self, user_input: str, assistant_output: str):
-        """Update internal state and persistent storage with the new interaction."""
-        # 1. Update Persistent History
-        entry = {
-            "timestamp": datetime.now().isoformat(),
-            "user": user_input,
-            "assistant": assistant_output
-        }
-        self.history.append(entry)
-        self.save_history()
-
-        # 2. Update Context Window (InMemory)
-        self.context_messages.append({"role": "user", "content": user_input})
-        self.context_messages.append({"role": "assistant", "content": assistant_output})
-        
-        # Enforce Window Size
-        # Keep System Prompt (index 0) + Last N*2 messages
-        max_len = 1 + (self.config["memory_window"] * 2)
-        if len(self.context_messages) > max_len:
-            self.context_messages = [self.context_messages[0]] + self.context_messages[-(max_len-1):]
+        """Persist the completed exchange to SessionMemory (context + disk)."""
+        self._memory.commit_interaction(user_input, assistant_output)
 
 # =============================================================================
 # CLI UTILITIES

@@ -211,6 +211,7 @@ def execute_command():
     try:
         data = request.get_json() or {}
         query = data.get('query', '')
+        confirmed = data.get('confirmed', False)
         
         if not query:
             return jsonify({'success': False, 'error': 'Empty query'}), 400
@@ -248,7 +249,20 @@ def execute_command():
         if not hasattr(app, '_friday_agent'):
             app._friday_agent = FridayAgent()
         
-        response = app._friday_agent.process(query)
+        # Handle confirmed execution
+        if confirmed:
+            # Re-route and execute with confirmed flag
+            from backend.utils.intent_router import route_simple_intents
+            routes = route_simple_intents(query, source="text")
+            if routes:
+                response = app._friday_agent.dispatcher.dispatch(
+                    routes[0].canonical_action, 
+                    confirmed=True
+                )
+            else:
+                response = "Could not resolve command"
+        else:
+            response = app._friday_agent.process(query)
         
         return jsonify({
             'success': True,
@@ -328,7 +342,6 @@ def api_search():
     """Execute search and return structured results"""
     try:
         from backend.tools.search import search, image_search, file_search
-        from backend.tools.downloader import set_download_cache
         
         data = request.get_json() or {}
         query = data.get('query', '')
@@ -350,7 +363,8 @@ def api_search():
         
         # Store in cache for download
         if result.get('success') and result.get('results'):
-            set_download_cache(result.get('results', []))
+            from backend.core.session_memory import get_session_memory
+            get_session_memory().remember_search_results(query, result.get('results', []))
         
         return jsonify({
             'success': result.get('success', False),

@@ -82,6 +82,7 @@ class _SystemController:
     
     def set_volume(self, level: int) -> Dict[str, Any]:
         """Set volume (0-100)."""
+        level = int(level)
         level = max(0, min(100, level))
         
         if IS_WINDOWS:
@@ -94,16 +95,10 @@ class _SystemController:
                     endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
                     volume = endpoint.QueryInterface(IAudioEndpointVolume)
 
-                    current = volume.GetMasterVolumeLevelScalar()
-                    logger.info(f"Current volume: {current * 100:.0f}%")
-
                     volume.SetMasterVolumeLevelScalar(level / 100.0, None)
-
-                    new = volume.GetMasterVolumeLevelScalar()
-                    logger.info(f"New volume: {new * 100:.0f}%")
                     del volume, endpoint, device
 
-                    return {"success": True, "volume": level}
+                    return {"success": True, "volume": level, "message": f"Volume set to {level}%"}
             except Exception as e:
                 logger.error(f"pycaw set_volume failed: {e}")
                 return {"success": False, "error": str(e)}
@@ -111,17 +106,28 @@ class _SystemController:
         if IS_MAC:
             try:
                 subprocess.run(["osascript", "-e", f"set volume output volume {level}"], timeout=2)
-                return {"success": True, "volume": level}
-            except:
-                pass
+                return {"success": True, "volume": level, "message": f"Volume set to {level}%"}
+            except Exception as e:
+                return {"success": False, "error": str(e)}
         
-        if IS_LINUX:
+        return {"success": False, "error": "Platform not supported"}
+
+    def mute(self, mute: bool = True) -> Dict[str, Any]:
+        """Mute or unmute audio."""
+        if IS_WINDOWS:
             try:
-                subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{level}%"], timeout=2)
-                return {"success": True, "volume": level}
-            except:
-                pass
-        
+                with _suppress_windows_com_stderr():
+                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                    from comtypes import CLSCTX_ALL
+
+                    device = AudioUtilities.GetSpeakers()
+                    endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                    volume = endpoint.QueryInterface(IAudioEndpointVolume)
+                    volume.SetMute(1 if mute else 0, None)
+                    del volume, endpoint, device
+                    return {"success": True, "muted": mute, "message": "Audio muted" if mute else "Audio unmuted"}
+            except Exception as e:
+                return {"success": False, "error": str(e)}
         return {"success": False, "error": "Platform not supported"}
     
     def get_brightness(self) -> int:
@@ -137,6 +143,7 @@ class _SystemController:
     
     def set_brightness(self, level: int) -> Dict[str, Any]:
         """Set brightness (0-100)."""
+        level = int(level)
         level = max(0, min(100, level))
         
         if IS_WINDOWS:
@@ -144,43 +151,22 @@ class _SystemController:
                 with _suppress_windows_com_stderr():
                     import screen_brightness_control as sbc
                     sbc.set_brightness(level)
-                    return {"success": True, "brightness": level}
+                    return {"success": True, "brightness": level, "message": f"Brightness set to {level}%"}
             except Exception as e:
                 logger.warning(f"screen_brightness_control set_brightness failed: {e}")
-                try:
-                    subprocess.run(
-                        [
-                            "powershell",
-                            "-Command",
-                            (
-                                "$m=Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods; "
-                                f"$m.WmiSetBrightness(1,{level})"
-                            ),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=True,
-                    )
-                    return {"success": True, "brightness": level, "method": "powershell"}
-                except Exception as fallback_exc:
-                    return {"success": False, "error": str(fallback_exc)}
-        
-        if IS_MAC:
-            try:
-                subprocess.run(["brightness", str(level / 100.0)], timeout=2)
-                return {"success": True, "brightness": level}
-            except:
-                pass
-        
-        if IS_LINUX:
-            try:
-                subprocess.run(["ddcutil", "setvcp", "10", str(level)], timeout=2)
-                return {"success": True, "brightness": level}
-            except:
-                pass
+                return {"success": False, "error": str(e)}
         
         return {"success": False, "error": "Platform not supported"}
+
+    def adjust_relative(self, target: str, amount: int) -> Dict[str, Any]:
+        """Adjust volume or brightness relatively."""
+        if target == "volume":
+            current = self.get_volume()
+            return self.set_volume(current + amount)
+        elif target == "brightness":
+            current = self.get_brightness()
+            return self.set_brightness(current + amount)
+        return {"success": False, "error": f"Unknown target: {target}"}
     
     def shutdown(self, delay: int = 0) -> Dict[str, Any]:
         """Shutdown PC."""
@@ -259,6 +245,33 @@ class _SystemController:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def get_time(self) -> str:
+        """Get current time and date."""
+        from datetime import datetime
+        now = datetime.now()
+        time_str = now.strftime("%I:%M %p")
+        date_str = now.strftime("%A, %B %d, %Y")
+        return f"The current time is {time_str} on {date_str}."
+
+    def get_weather(self, location: str = "") -> str:
+        """Get weather for a location."""
+        import requests
+        try:
+            # Clean location string
+            loc = location.replace("weather", "").replace("temperature", "").strip()
+            url = f"https://wttr.in/{loc}?format=j1"
+            resp = requests.get(url, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                current = data.get("current_condition", [{}])[0]
+                temp_c = current.get("temp_C", "N/A")
+                weather = current.get("weatherDesc", [{}])[0].get("value", "Unknown")
+                location_name = data.get("nearest_area", [{}])[0].get("areaName", [{}])[0].get("value", loc or "Your location")
+                return f"Weather in {location_name}: {weather}. Temperature: {temp_c}°C."
+            return "Could not fetch weather data."
+        except Exception as e:
+            return f"Weather service error: {str(e)}"
+
 
 _controller = _SystemController()
 
@@ -273,11 +286,26 @@ def get_volume_level() -> int:
 def mute_audio(mute: bool = True) -> Dict[str, Any]:
     return _controller.mute(mute)
 
+def unmute_audio() -> Dict[str, Any]:
+    return _controller.mute(False)
+
 def adjust_brightness(level: int) -> Dict[str, Any]:
     return _controller.set_brightness(level)
 
 def get_brightness_level() -> int:
     return _controller.get_brightness()
+
+def increase_volume(amount: int = 10) -> Dict[str, Any]:
+    return _controller.adjust_relative("volume", amount)
+
+def decrease_volume(amount: int = 10) -> Dict[str, Any]:
+    return _controller.adjust_relative("volume", -amount)
+
+def increase_brightness(amount: int = 10) -> Dict[str, Any]:
+    return _controller.adjust_relative("brightness", amount)
+
+def decrease_brightness(amount: int = 10) -> Dict[str, Any]:
+    return _controller.adjust_relative("brightness", -amount)
 
 def shutdown_pc(delay: int = 0) -> Dict[str, Any]:
     return _controller.shutdown(delay)
@@ -296,3 +324,9 @@ def lock_pc() -> Dict[str, Any]:
 
 def system_info() -> Dict[str, Any]:
     return _controller.info()
+
+def get_time() -> str:
+    return _controller.get_time()
+
+def get_weather(location: str = "") -> str:
+    return _controller.get_weather(location)

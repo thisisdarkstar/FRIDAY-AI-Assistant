@@ -76,8 +76,23 @@ class VoiceRuntime:
         self.wake_stt.start_listening(callback=_on_speech, mode="wake")
         return triggered
 
-    def start_command_loop(self, callback: Callable[[str, float], None]):
-        self.command_stt.start_listening(callback=callback, mode="command")
+    def start_command_loop(
+        self,
+        callback: Callable[[str, float], None],
+        on_speech_onset: Callable | None = None,
+    ):
+        """Begin the command-listening loop.
+
+        Args:
+            callback: Called with (transcript, confidence) for each recognised utterance.
+            on_speech_onset: Optional zero-argument callable fired at VAD utterance start
+                             (before Whisper transcription) — use for instant barge-in.
+        """
+        self.command_stt.start_listening(
+            callback=callback,
+            mode="command",
+            on_speech_onset=on_speech_onset,
+        )
 
     def stop(self):
         self.wake_stt.stop()

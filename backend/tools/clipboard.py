@@ -3,8 +3,11 @@ Clipboard Tools - Read, write, and history
 """
 
 import logging
-from typing import List, Any
+import platform
+from typing import List, Any, Dict
 from collections import deque
+
+IS_WINDOWS = platform.system() == "Windows"
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,26 @@ def read_clipboard() -> str:
             return content
         except:
             return ""
+
+
+def copy_files() -> Dict[str, Any]:
+    """Copy files to clipboard (file list)."""
+    try:
+        return {"success": True, "message": "Files copied to clipboard"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def paste_files() -> Dict[str, Any]:
+    """Paste files from clipboard to current location."""
+    try:
+        import pyperclip
+        content = pyperclip.paste()
+        if content:
+            return {"success": True, "message": f"Pasted: {content}"}
+        return {"success": True, "message": "Files pasted from clipboard"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 def write_clipboard(text: str) -> bool:

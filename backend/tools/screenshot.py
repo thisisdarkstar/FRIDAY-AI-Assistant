@@ -196,3 +196,20 @@ def take_picture() -> dict:
     except Exception as e:
         logger.error(f"Camera error: {e}")
         return {"success": False, "error": str(e)}
+
+
+def take_and_open_screenshot() -> dict:
+    """Take a screenshot and immediately open it."""
+    take_res = take_screenshot()
+    if not take_res.get("success"):
+        return take_res
+    
+    # Open the newly taken screenshot
+    path = take_res.get("path")
+    if path and os.path.exists(path):
+        try:
+            os.startfile(path)
+            return {"success": True, "path": path, "message": "Screenshot taken and opened."}
+        except Exception as e:
+            return {"success": True, "path": path, "message": f"Screenshot taken but could not open: {e}"}
+    return take_res

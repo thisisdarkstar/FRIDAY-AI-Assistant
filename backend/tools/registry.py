@@ -3,11 +3,27 @@ Tool Registry - Central registration for all tools
 """
 
 import logging
+import inspect
 from typing import Dict, Any, Callable, List, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from pydantic import BaseModel, Field
+
 logger = logging.getLogger(__name__)
+
+class ToolResult(BaseModel):
+    """Standardized result for any tool execution."""
+    success: bool = True
+    output: str = ""
+    data: Optional[Any] = None
+    error: Optional[str] = None
+    needs_confirmation: bool = False
+    
+    def __str__(self) -> str:
+        if not self.success:
+            return f"Error: {self.error}"
+        return self.output or "Action completed."
 
 
 @dataclass
@@ -20,12 +36,95 @@ class Tool:
     category: str = "general"
     requires_confirmation: bool = False
     
-    def execute(self, **kwargs) -> Any:
+    def execute(self, **kwargs) -> ToolResult:
+        """Execute the tool function and wrap the result in ToolResult."""
         try:
-            return self.function(**kwargs)
+            signature = inspect.signature(self.function)
+            var_positional_name = next(
+                (
+                    name
+                    for name, param in signature.parameters.items()
+                    if param.kind == inspect.Parameter.VAR_POSITIONAL
+                ),
+                None,
+            )
+
+            if var_positional_name:
+                positional_args = kwargs.pop(var_positional_name, ())
+                if positional_args is None:
+                    positional_args = ()
+                elif not isinstance(positional_args, (list, tuple)):
+                    positional_args = (positional_args,)
+                result = self.function(*positional_args, **kwargs)
+            else:
+                result = self.function(**kwargs)
+            
+            # Handle already-wrapped results
+            if isinstance(result, ToolResult):
+                tr = result
+            
+            # Convert dictionary results
+            elif isinstance(result, dict):
+                tr = ToolResult(
+                    success=result.get("success", True),
+                    output=result.get("message") or result.get("output") or "",
+                    data=result,
+                    error=result.get("error")
+                )
+            
+            # Convert string results
+            elif isinstance(result, str):
+                tr = ToolResult(success=True, output=result)
+                
+            # General fallback
+            else:
+                tr = ToolResult(success=True, output=str(result), data=result)
+            
+            # If successful but output is empty, generate an affirmative phrase
+            if tr.success and not tr.output:
+                tr.output = self._generate_default_success_message(**kwargs)
+                
+            return tr
+            
         except Exception as e:
-            logger.error(f"Tool '{self.name}' error: {e}")
-            return {"error": str(e)}
+            logger.error(f"Tool '{self.name}' execution failed: {e}")
+            return ToolResult(success=False, error=str(e))
+
+    def _generate_default_success_message(self, **kwargs) -> str:
+        """Generate a natural language success message based on tool name and arguments."""
+        name = self.name
+        
+        # Application / URL tools
+        if name in ("open_app", "launch_app"):
+            app = kwargs.get("app_name") or kwargs.get("app") or "the application"
+            return f"Opening {app}."
+        if name == "close_app":
+            app = kwargs.get("app_name") or kwargs.get("app") or "the application"
+            return f"Closing {app}."
+        if name == "open_url":
+            return "Opening the website."
+            
+        # Window management
+        if name == "minimize_window": return "Window minimized."
+        if name == "maximize_window": return "Window maximized."
+        if name == "close_window": return "Window closed."
+        if name == "activate_app_by_name":
+            app = kwargs.get("app_name") or "the application"
+            return f"Switching to {app}."
+        if name == "close_app_by_name":
+            app = kwargs.get("app_name") or "the application"
+            return f"Closing {app}."
+            
+        # System tools
+        if name == "mute_audio":
+            is_mute = kwargs.get("mute", True)
+            return "Audio muted." if is_mute else "Audio unmuted."
+        if name == "lock_pc": return "PC locked."
+        if name == "sleep_pc": return "Putting the PC to sleep."
+        if name == "take_screenshot": return "Screenshot taken."
+        
+        # Fallback
+        return "Success."
 
 
 class ToolRegistry:
@@ -49,6 +148,19 @@ class ToolRegistry:
         parameters: Optional[Dict[str, Any]] = None,
         requires_confirmation: bool = False
     ) -> None:
+        # Auto-extract parameters if not provided
+        if parameters is None:
+            import inspect
+            sig = inspect.signature(function)
+            parameters = {}
+            for param_name, param in sig.parameters.items():
+                if param_name == "self":
+                    continue
+                parameters[param_name] = {
+                    "type": str(param.annotation) if param.annotation != inspect.Parameter.empty else "string",
+                    "required": param.default == inspect.Parameter.empty
+                }
+
         tool = Tool(
             name=name,
             description=description,
@@ -93,18 +205,26 @@ def register_all_tools():
     # System tools
     from backend.tools import system
     registry.register("adjust_volume", system.adjust_volume, "Set system volume (0-100)", "system")
+    registry.register("increase_volume", system.increase_volume, "Increase volume", "system")
+    registry.register("decrease_volume", system.decrease_volume, "Decrease volume", "system")
     registry.register("adjust_brightness", system.adjust_brightness, "Set screen brightness (0-100)", "system")
-    registry.register("mute_audio", system.mute_audio, "Mute or unmute audio", "system")
+    registry.register("increase_brightness", system.increase_brightness, "Increase brightness", "system")
+    registry.register("decrease_brightness", system.decrease_brightness, "Decrease brightness", "system")
+    registry.register("mute_audio", system.mute_audio, "Mute audio", "system")
+    registry.register("unmute_audio", system.unmute_audio, "Unmute audio", "system")
     registry.register("shutdown_pc", system.shutdown_pc, "Shutdown the computer", "system", requires_confirmation=True)
     registry.register("restart_pc", system.restart_pc, "Restart the computer", "system", requires_confirmation=True)
     registry.register("lock_pc", system.lock_pc, "Lock the screen", "system")
     registry.register("sleep_pc", system.sleep_pc, "Put computer to sleep", "system")
+    registry.register("hibernate_pc", system.hibernate_pc, "Hibernate the computer", "system")
     registry.register("system_info", system.system_info, "Get system information", "system")
+    registry.register("get_time", system.get_time, "Get current time and date", "system")
+    registry.register("get_weather", system.get_weather, "Get weather for a location", "system")
     
     # App tools
     from backend.tools import apps
     registry.register("open_app", apps.open_app, "Open an application", "apps")
-    registry.register("close_app", apps.close_app, "Close an application", "apps")
+    registry.register("close_app", apps.close_app, "Close an application", "apps", requires_confirmation=True)
     registry.register("open_url", apps.open_url, "Open URL in browser", "apps")
     registry.register("list_installed_apps", apps.list_installed_apps, "List all installed apps", "apps")
     
@@ -112,7 +232,7 @@ def register_all_tools():
     from backend.tools import window
     registry.register("minimize_window", window.minimize_window, "Minimize window", "window")
     registry.register("maximize_window", window.maximize_window, "Maximize window", "window")
-    registry.register("close_window", window.close_window, "Close window", "window")
+    registry.register("close_window", window.close_window, "Close window", "window", requires_confirmation=True)
     registry.register("move_window", window.move_window, "Move window", "window")
     registry.register("resize_window", window.resize_window, "Resize window", "window")
     registry.register("list_windows", window.list_windows, "List all windows", "window")
@@ -133,11 +253,19 @@ def register_all_tools():
     registry.register("read_clipboard", clipboard.read_clipboard, "Read clipboard content", "clipboard")
     registry.register("write_clipboard", clipboard.write_clipboard, "Write to clipboard", "clipboard")
     registry.register("clipboard_history", clipboard.get_clipboard_history, "Get clipboard history", "clipboard")
+    registry.register("copy_files", clipboard.copy_files, "Copy files to clipboard", "clipboard")
+    registry.register("paste_files", clipboard.paste_files, "Paste files from clipboard", "clipboard")
     
     # Screenshot
     from backend.tools import screenshot
     registry.register("take_screenshot", screenshot.take_screenshot, "Take screenshot", "screenshot")
     registry.register("take_region_screenshot", screenshot.take_region_screenshot, "Take region screenshot", "screenshot")
+    registry.register("take_and_open_screenshot", screenshot.take_and_open_screenshot, "Take screenshot and open it", "screenshot")
+    registry.register("open_latest_screenshot", screenshot.open_screenshot, "Open the latest screenshot", "screenshot")
+    registry.register("delete_screenshot", screenshot.delete_screenshot, "Delete the latest screenshot", "screenshot", requires_confirmation=True)
+    registry.register("delete_all_screenshots", screenshot.delete_all_screenshots, "Delete all screenshots", "screenshot", requires_confirmation=True)
+    registry.register("list_screenshots", screenshot.list_screenshots, "List all screenshots", "screenshot")
+    registry.register("take_picture", screenshot.take_picture, "Open camera", "screenshot")
     
     # Automation
     from backend.tools import automation
@@ -166,17 +294,29 @@ def register_all_tools():
     registry.register("download_from_query", downloader.download_from_query, "Search for a downloadable asset and optionally download it", "download")
     registry.register("download_youtube", downloader.download_youtube, "Download YouTube video", "download")
     registry.register("get_download_path", downloader.get_download_path, "Get download path", "download")
+    registry.register("download_from_cache", downloader.download_from_cache, "Download specific result from cache (index 1-10)", "download")
     
     # Search
-    from backend.tools import search
-    registry.register("search", search.search, "Unified free-provider search", "search")
-    registry.register("web_search", search.web_search, "Search the web", "search")
-    registry.register("bing_search", search.bing_search, "Search Bing", "search")
-    registry.register("image_search", search.image_search, "Search images", "search")
-    registry.register("file_search", search.file_search, "Search downloadable files", "search")
-    registry.register("youtube_search", search.youtube_search, "Search YouTube", "search")
-    registry.register("wikipedia_search", search.wikipedia_search, "Search Wikipedia", "search")
-    registry.register("news_search", search.news_search, "Search news", "search")
+    from backend.tools import (
+        search as search_func,
+        web_search,
+        bing_search,
+        image_search,
+        file_search,
+        youtube_search,
+        wikipedia_search,
+        news_search,
+        open_search_result
+    )
+    registry.register("search", search_func, "Unified free-provider search", "search")
+    registry.register("web_search", web_search, "Search the web", "search")
+    registry.register("bing_search", bing_search, "Search Bing", "search")
+    registry.register("image_search", image_search, "Search images", "search")
+    registry.register("file_search", file_search, "Search downloadable files", "search")
+    registry.register("youtube_search", youtube_search, "Search YouTube", "search")
+    registry.register("wikipedia_search", wikipedia_search, "Search Wikipedia", "search")
+    registry.register("news_search", news_search, "Search news", "search")
+    registry.register("open_search_result", open_search_result, "Open a search result from last search (index or 'first')", "search")
     
     logger.info(f"Registered {len(registry.list_tool_names())} tools")
     return registry

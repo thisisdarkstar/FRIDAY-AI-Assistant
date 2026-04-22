@@ -49,6 +49,7 @@ Critical rules:
 - Standardize follow-up downloads as `download result <n>`.
 - Result selection after search: `search result <n>` (opens URL in browser)
 - Download specific result: `download result <n>` (downloads cached file)
+- COMBINED ACTIONS: "take a screenshot and open it" → `screenshot take_and_open_screenshot`.
 
 Contrastive examples:
 User: "can you open chrome" -> open_app chrome
@@ -56,6 +57,7 @@ User: "can you tell me how to open chrome" -> general can you tell me how to ope
 User: "close edge" -> close_app edge
 User: "if I say close edge, what will you do" -> general if i say close edge what will you do
 User: "take a screenshot" -> screenshot take_screenshot
+User: "take a screenshot and open it" -> screenshot take_and_open_screenshot
 User: "I was thinking about taking a screenshot later" -> general i was thinking about taking a screenshot later
 User: "what is the current time" -> realtime what is the current time
 User: "find cat images" -> realtime image search cat
@@ -89,6 +91,8 @@ FEWSHOTS = [
     {"role": "assistant", "content": "window activate_app_by_name chrome"},
     {"role": "user", "content": "can you take a screenshot please"},
     {"role": "assistant", "content": "screenshot take_screenshot"},
+    {"role": "user", "content": "take a screenshot and open it"},
+    {"role": "assistant", "content": "screenshot take_and_open_screenshot"},
     {"role": "user", "content": "what is the current time"},
     {"role": "assistant", "content": "realtime what is the current time"},
     {"role": "user", "content": "search for python tutorial"},
@@ -109,8 +113,12 @@ FEWSHOTS = [
     {"role": "assistant", "content": "realtime who is elon musk"},
     {"role": "user", "content": "open chrome and close edge"},
     {"role": "assistant", "content": "open_app chrome, close_app edge"},
+    {"role": "user", "content": "open whatsapp and notepad"},
+    {"role": "assistant", "content": "open_app whatsapp, open_app notepad"},
     {"role": "user", "content": "set volume to 50 and set brightness to 30"},
-    {"role": "assistant", "content": "system set volume to 50, system set brightness to 30"},
+    {"role": "assistant", "content": "system adjust_volume 50, system adjust_brightness 30"},
+    {"role": "user", "content": "set volume to 10% and 20%"},
+    {"role": "assistant", "content": "system adjust_volume 10, system adjust_volume 20"},
     {"role": "user", "content": "tell me about python decorators"},
     {"role": "assistant", "content": "general tell me about python decorators"},
     {"role": "user", "content": "can you tell me how to open chrome"},

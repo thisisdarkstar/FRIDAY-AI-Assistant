@@ -206,10 +206,20 @@ class SpeechToText:
             "word_timestamps": self.word_timestamps,
             "sensitivity": int(os.getenv("VOICE_WAKE_SENSITIVITY", "6")),
             "callback": callback,
+            "error_callback": getattr(callback, 'on_error', None) if callback else None,
         }
 
-    def start_listening(self, callback=None, mode: str | None = None):
-        """Start listening until stop() is called."""
+    def start_listening(self, callback=None, mode: str | None = None, on_speech_onset=None):
+        """Start listening until stop() is called.
+
+        Args:
+            callback: Called with (transcript, confidence) after each recognised utterance.
+            mode: Optional STT mode override ("wake" or "command").
+            on_speech_onset: Optional zero-argument callable fired immediately when the
+                             VAD detects the *start* of a speech segment — before Whisper
+                             transcription.  Use this to trigger barge-in TTS interruption
+                             without waiting for a full transcription round-trip.
+        """
         if mode:
             self.set_mode(mode)
 
@@ -245,6 +255,15 @@ class SpeechToText:
                         utterance_frames = list(pre_roll)
                         in_utterance = True
                         speech_frames = 1
+                        # ── Barge-in hook ───────────────────────────────────────
+                        # Fire immediately on utterance onset so the caller can stop
+                        # TTS *before* waiting for a full Whisper round-trip.
+                        if on_speech_onset is not None:
+                            try:
+                                on_speech_onset()
+                            except Exception as _onset_exc:
+                                logger.debug("on_speech_onset error: %s", _onset_exc)
+                        # ────────────────────────────────────────────────────────
                     else:
                         utterance_frames.append(block)
                         speech_frames += 1
@@ -337,10 +356,18 @@ class SpeechToText:
 
             logger.info("Transcribed [%s]: %s (%.2f)", job["mode"], analysis.normalized_text, confidence)
             callback = job["callback"]
+            error_callback = job.get("error_callback")
             if callback and session_token == self._current_session_token():
                 callback(analysis.normalized_text, confidence)
         except Exception as exc:
             logger.error("Transcription error: %s", exc)
+            # Notify caller of transcription failure
+            error_callback = job.get("error_callback")
+            if error_callback:
+                try:
+                    error_callback(f"STT_ERROR: {exc}")
+                except Exception as cb_err:
+                    logger.debug("Error callback failed: %s", cb_err)
 
     def stop(self):
         self.transcription_active = False

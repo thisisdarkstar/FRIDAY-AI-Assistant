@@ -21,6 +21,17 @@ FRIDAY is an all-rounder voice-operated AI agent capable of:
 - Brightness: "set brightness to 80%", "increase brightness", "dim screen"
 - Power: "shutdown", "restart", "lock", "sleep", "hibernate"
 
+### Voice Confirmation (Critical Commands)
+For dangerous commands like shutdown/restart, FRIDAY asks for voice confirmation:
+- Say "yes", "yeah", "confirm", "do it", "proceed", etc. to confirm
+- Say "no", "cancel", "never mind", etc. to cancel
+
+Example:
+1. "FRIDAY, shutdown" → "Confirm shutdown. Say yes to confirm."
+2. "yes" → "Shutting down."
+OR
+2. "no" → "Cancelled."
+
 ### App Management
 - Open apps: "open chrome", "open whatsapp", "open notepad"
 - Close apps: "close chrome", "quit whatsapp", "exit edge"

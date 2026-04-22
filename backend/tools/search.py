@@ -669,3 +669,35 @@ def wikipedia_search(query: str, sentences: int = 3) -> Dict[str, Any]:
 def news_search(query: str = "", max_results: Optional[int] = None) -> Dict[str, Any]:
     search_query = query or "latest news"
     return search(search_query, kind="news", provider="ddg", max_results=max_results)
+
+def open_search_result(result_ref: str) -> Dict[str, Any]:
+    """Open a search result from the last search by index (e.g. '1', 'first')."""
+    from backend.core.session_memory import get_session_memory
+    import webbrowser
+    
+    mem = get_session_memory()
+    results = mem.last_search_results
+    if not results:
+        return {"success": False, "error": "No search results found to open."}
+    
+    # Map word-indices to numbers
+    idx_map = {"first": 0, "1st": 0, "1": 0, "second": 1, "2nd": 1, "2": 1, "third": 2, "3rd": 2, "3": 2}
+    
+    ref = result_ref.lower().strip()
+    idx = -1
+    
+    if ref in idx_map:
+        idx = idx_map[ref]
+    else:
+        # Try to find a number in the string
+        nums = re.findall(r'\d+', ref)
+        if nums:
+            idx = int(nums[0]) - 1
+            
+    if 0 <= idx < len(results):
+        url = results[idx].get("url")
+        if url:
+            webbrowser.open(url)
+            return {"success": True, "url": url, "message": f"Opening result {idx+1}: {results[idx].get('title')}"}
+            
+    return {"success": False, "error": f"Could not find result '{result_ref}' in the last {len(results)} results."}

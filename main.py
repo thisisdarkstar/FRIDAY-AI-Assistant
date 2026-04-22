@@ -8,6 +8,7 @@ import re
 import signal
 import argparse
 import time
+import readline
 
 # Suppress pygame startup message and Win32 warnings FIRST
 import warnings
@@ -294,12 +295,23 @@ def run_text_mode():
     
     print("Friday: Hello Boss! I'm ready. Type your command below.\n")
     
+    # Setup readline history
+    histfile = os.path.join(os.path.expanduser("~"), ".friday_history")
+    try:
+        readline.read_history_file(histfile)
+    except FileNotFoundError:
+        pass
+    
     while True:
         try:
             user_input = input("You: ").strip()
             
             if not user_input:
                 continue
+            
+            # Add to history
+            readline.add_history(user_input)
+            readline.write_history_file(histfile)
             
             if user_input.lower() in ['exit', 'quit', 'q', 'bye']:
                 print("\nFriday: Goodbye, Boss!")
@@ -451,41 +463,51 @@ def main():
         if not _bot_lock.acquire(blocking=False):
             return
         try:
-            # Get response with intent category
-            result = agent.process(text, return_intent=True)
-            if isinstance(result, tuple):
-                response, intent_cat = result
-            else:
-                response = result
-                intent_cat = "general"
+            # Use streaming mode for low-latency voice UX
+            result = agent.process(text, return_intent=True, stream=True)
+            generator, intent_cat = result
             
-            if not response:
-                return
-            if response.lower().startswith("i encountered an error"):
-                print(f"Friday: {response}")
-                logger.error("Agent error string: %s", response)
-            else:
-                # Check for FRIDAY sleep command
-                if response == "FRIDAY_SLEEP":
+            _state.is_speaking = True
+            last_request_id = None
+            
+            # Consume chunks as they arrive (sentence-by-sentence)
+            for chunk in generator:
+                if not chunk:
+                    continue
+                    
+                # Check for FRIDAY sleep command (sent as a special chunk)
+                if chunk == "FRIDAY_SLEEP":
                     print("Friday: Going to sleep. Say 'Friday' to wake me up.")
-                    _state.is_speaking = True
                     try:
-                        speak("Going to sleep. Say Friday to wake me up.", gender="female", block=True)
+                        speak("Going to sleep. Say Friday to wake me up.", block=True)
                     finally:
                         _state.is_speaking = False
                     sleep_requested.set()
                     stt.stop()
                     return
-                print(f"Friday: {response}")
-                _state.is_speaking = True
-                try:
-                    speak(response, gender="female", block=True)
-                finally:
-                    _state.is_speaking = False
+
+                if chunk.lower().startswith("i encountered an error"):
+                    print(f"Friday Error: {chunk}")
+                    speak("I'm sorry, I encountered an error processing that.", block=True)
+                    break
+                
+                # Print and speak the chunk immediately
+                print(f"Friday: {chunk}")
+                last_request_id = speak(chunk, block=False)
+            
+            # Wait for the final chunk to finish playing before clearing is_speaking
+            if last_request_id:
+                # We need a way to wait for a specific request ID
+                # For now, we'll just wait for the mixer to go idle
+                import time
+                from backend.core.tts import is_playing
+                while is_playing():
+                    time.sleep(0.1)
+
         except Exception as e:
             logger.error("process_response: %s", e)
-            _state.is_speaking = False
         finally:
+            _state.is_speaking = False
             _bot_lock.release()
 
     def on_user_speech(text: str, confidence: float = 1.0):
@@ -505,6 +527,21 @@ def main():
         threading.Thread(target=process_response, args=(text,), daemon=True).start()
 
 
+    def on_vad_speech_detected():
+        """
+        Fired at VAD utterance *onset* — before Whisper transcription is ready.
+
+        If TTS is currently playing we stop it immediately so the user can
+        speak without waiting for the agent to finish talking.  The full
+        transcription will still arrive via on_user_speech() a moment later.
+        """
+        if _state.is_speaking:
+            logger.info("[BargIn] VAD onset while speaking — stopping TTS immediately")
+            stop_tts()
+            _state.is_speaking = False
+
+
+
 
 
     farewell = "Goodbye, Boss."
@@ -512,7 +549,10 @@ def main():
     while not _shutdown_requested:
         print(f"Listening...\n")
         try:
-            _voice_runtime.start_command_loop(callback=on_user_speech)
+            _voice_runtime.start_command_loop(
+                callback=on_user_speech,
+                on_speech_onset=on_vad_speech_detected,
+            )
         except KeyboardInterrupt:
             print(f"\n{farewell}")
             stt.stop()
