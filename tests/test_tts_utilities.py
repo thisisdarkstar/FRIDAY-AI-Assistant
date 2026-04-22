@@ -70,14 +70,14 @@ class TTSUtilityTests(unittest.TestCase):
         text = "Here is the generated code:\n\n```python\ndef hello():\n    return 'hi'\n```"
         self.assertEqual(
             prepare_text_for_tts(text),
-            "The code is ready. Check the screen for the full details.",
+            "The code is ready. Say 'read the full response' if you'd like to hear the details.",
         )
 
     def test_prepare_text_for_tts_summarizes_raw_code_like_text(self):
         text = "def hello():\n    print('hi')\n\nif __name__ == '__main__':\n    hello()\n"
         self.assertEqual(
             prepare_text_for_tts(text),
-            "The code is ready. Check the screen for the full details.",
+            "The code is ready. Say 'read the full response' if you'd like to hear the details.",
         )
 
     def test_prepare_text_for_tts_summarizes_download_path_response(self):
@@ -89,10 +89,10 @@ class TTSUtilityTests(unittest.TestCase):
 
     def test_prepare_text_for_tts_summarizes_search_result_lists(self):
         text = "Search results:\n1. First result\n2. Second result\n3. Third result"
-        self.assertEqual(
-            prepare_text_for_tts(text),
-            "I found some results. Check the screen for the details.",
-        )
+        result = prepare_text_for_tts(text)
+        self.assertIn("I found 3 results", result)
+        self.assertIn("First result", result)
+        self.assertIn("read the full response", result)
 
     def test_piper_cache_hit_bypasses_generation(self):
         provider = PiperProvider()

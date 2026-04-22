@@ -18,10 +18,18 @@ POLITE_COMMAND_PREFIX_RE = re.compile(
 POLITE_COMMAND_VERB_RE = re.compile(
     r"^(?:open|close|launch|start|switch|focus|activate|minimi[sz]e|maximi[sz]e|expand|restore|"
     r"take|capture|set|increase|decrease|raise|lower|mute|unmute|turn|shutdown|restart|lock|sleep|"
-    r"search|find|look\s+up|play|pause|resume|quit|exit|create|write|download|copy|paste)\b"
+    r"search|find|look\s+up|play|pause|resume|quit|exit|create|write|download|copy|paste|"
+    r"reload|refresh|show|give)\b"
 )
-SYSTEM_INFO_TERMS = ("system info", "system stats", "check system", "check stats", "current system stats")
-TIME_PATTERNS = (
+SYSTEM_INFO_TERMS = frozenset({
+    "system info", "system stats", "check system", "check stats", "current system stats",
+    "check the system", "system information", "show system info", "show system stats",
+    "show my system", "system overview", "computer stats", "pc stats",
+    "show system information", "system status", "show me system info",
+    "tell me about my system", "how is my system", "system health",
+    "my system stats", "give me system info", "display system info",
+})
+TIME_PATTERNS = frozenset({
     "what time is it",
     "what is the time",
     "what is the current time",
@@ -29,10 +37,20 @@ TIME_PATTERNS = (
     "whats the current time",
     "current time",
     "tell me the time",
+    "tell me the current time",
+    "tell me what time it is",
+    "what time is it right now",
+    "give me the time",
+    "give me the current time",
+    "show me the time",
     "time now",
     "time",
-)
-DATE_PATTERNS = (
+    "what is the time right now",
+    "whats the time right now",
+    "do you know the time",
+    "what is the current time right now",
+})
+DATE_PATTERNS = frozenset({
     "what is the date",
     "what is the current date",
     "whats the date",
@@ -42,9 +60,18 @@ DATE_PATTERNS = (
     "todays date",
     "today date",
     "current date",
-    "what is today's date",
-    "today's date",
-)
+    "what is todays date",
+    "tell me the date",
+    "tell me the current date",
+    "tell me what day it is",
+    "what date is it today",
+    "what date is it",
+    "give me todays date",
+    "give me the date",
+    "show me the date",
+    "whats todays date",
+    "what day do we have today",
+})
 TARGET_ALIASES = {
     "microsoft edge": "edge",
     "ms edge": "edge",
@@ -71,6 +98,8 @@ class SimpleIntentRoute:
 FRIDAY_SLEEP_PHRASES: frozenset = frozenset({
     "go to sleep", "friday go to sleep", "friday sleep", "sleep friday",
     "go back to sleep", "goodnight", "good night", "friday goodnight",
+    "goodnight friday", "sleep now", "go to sleep now", "time to sleep",
+    "friday go to sleep now", "go back to sleep friday",
 })
 
 _NEGATION_PREFIX = re.compile(
@@ -139,7 +168,7 @@ def _extract_target(text: str, pattern: str) -> str | None:
 
 
 def _route_tab_command(text: str) -> SimpleIntentRoute | None:
-    if re.fullmatch(r"(?:close|quit|exit)\s+(?:the\s+)?(?:current\s+|this\s+)?(?:browser\s+)?tab", text):
+    if re.fullmatch(r"(?:close|quit|exit)\s+(?:(?:the|this|my)\s+)?(?:current\s+|active\s+)?(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
             canonical_action="window close_browser_tab",
@@ -147,7 +176,10 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="close_tab",
         )
 
-    if re.fullmatch(r"(?:open|create|start)\s+(?:a\s+|another\s+)?new\s+(?:browser\s+)?tab", text) or text in {"new tab", "open tab", "open new tab", "open a new tab", "open another tab", "create another tab"}:
+    if re.fullmatch(r"(?:open|create|start)\s+(?:a\s+|another\s+)?new\s+(?:browser\s+)?tab", text) or text in {
+        "new tab", "open tab", "open new tab", "open a new tab", "open another tab",
+        "create another tab", "open a tab", "create a new tab", "add a new tab", "add new tab",
+    }:
         return _make_route(
             category="window",
             canonical_action="window open_new_browser_tab",
@@ -155,7 +187,17 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="open_new_tab",
         )
 
-    if re.fullmatch(r"(?:switch to\s+|go to\s+)?next tab", text):
+    if re.fullmatch(r"(?:reload|refresh)\s+(?:(?:the|this)\s+)?(?:current\s+)?(?:browser\s+)?(?:tab|page)", text) or text in {
+        "reload", "refresh", "reload page", "refresh page", "reload tab", "refresh tab",
+    }:
+        return _make_route(
+            category="window",
+            canonical_action="window reload_tab",
+            normalized_text=text,
+            matched_rule="reload_tab",
+        )
+
+    if re.fullmatch(r"(?:switch\s+to\s+|go\s+to\s+)?(?:the\s+)?next\s+(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
             canonical_action="window switch_browser_tab next",
@@ -163,7 +205,7 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="next_tab",
         )
 
-    if re.fullmatch(r"(?:switch to\s+|go to\s+)?(?:previous|prev) tab", text):
+    if re.fullmatch(r"(?:switch\s+to\s+|go\s+to\s+)?(?:the\s+)?(?:previous|prev)\s+(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
             canonical_action="window switch_browser_tab previous",
@@ -171,8 +213,9 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="previous_tab",
         )
 
-    if re.fullmatch(r"(?:go to|switch to|open)\s+tab\s+(?P<number>[1-9])", text):
-        number = re.fullmatch(r"(?:go to|switch to|open)\s+tab\s+(?P<number>[1-9])", text).group("number")
+    number_match = re.fullmatch(r"(?:go\s+to|switch\s+to|open)\s+(?:the\s+)?tab\s+(?:number\s+)?(?P<number>\d{1,2})", text)
+    if number_match:
+        number = number_match.group("number")
         return _make_route(
             category="window",
             canonical_action=f"window switch_to_browser_tab {number}",
@@ -201,7 +244,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="switch_to_previous_app",
         )
 
-    if re.fullmatch(r"minimi[sz]e(?:\s+(?:the\s+)?window)?", text):
+    if re.fullmatch(r"minimi[sz]e(?:\s+(?:(?:the|this|my)\s+)?(?:current\s+)?window)?", text):
         return _make_route(
             category="window",
             canonical_action="window minimize_window",
@@ -209,7 +252,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="minimize_window",
         )
 
-    if re.fullmatch(r"(?:maximi[sz]e|expand|restore)(?:\s+(?:the\s+)?window)?", text):
+    if re.fullmatch(r"(?:maximi[sz]e|expand|restore)(?:\s+(?:(?:the|this|my)\s+)?(?:current\s+)?window)?", text):
         return _make_route(
             category="window",
             canonical_action="window maximize_window",
@@ -217,7 +260,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="maximize_window",
         )
 
-    if re.fullmatch(r"close(?:\s+(?:the\s+)?(?:current\s+)?window)", text):
+    if re.fullmatch(r"close\s+(?:(?:the|this|my)\s+)?(?:current\s+)?window", text):
         return _make_route(
             category="window",
             canonical_action="window close_window",
@@ -298,17 +341,17 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="take_and_open_screenshot",
         )
     
-    # Open existing screenshot patterns
-    if re.fullmatch(r"open\s+(?:the\s+)?(?:latest|last) screenshot", text):
+    # Open/show existing screenshot patterns
+    if re.fullmatch(r"(?:open|show|display|view)\s+(?:me\s+)?(?:the\s+)?(?:latest|last)\s+screenshot", text):
         return _make_route(
             category="screenshot",
             canonical_action="screenshot open_last_screenshot",
             normalized_text=text,
             matched_rule="open_last_screenshot",
         )
-    
+
     # Open screenshot (alias for latest)
-    if text in {"open screenshot", "open the screenshot", "open screenshot it"}:
+    if text in {"open screenshot", "open the screenshot", "open screenshot it", "show screenshot", "show the screenshot", "show last screenshot", "view screenshot"}:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot open_last_screenshot",
@@ -325,7 +368,12 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="close_viewer",
         )
 
-    if text in {"screenshot", "take screenshot", "take a screenshot", "capture screen", "screen capture", "capture the screen", "take a screen capture"}:
+    if re.fullmatch(r"(?:take|grab|snap|capture)\s+(?:a|the|one)?\s*(?:quick\s+)?screenshot", text) or text in {
+        "screenshot", "take screenshot", "take a screenshot", "take the screenshot",
+        "capture screen", "screen capture", "capture the screen", "take a screen capture",
+        "take the screen capture", "snap a screenshot", "grab a screenshot",
+        "snap screenshot", "quick screenshot",
+    }:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot take_screenshot",
@@ -360,8 +408,30 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
     return None
 
 
+_POLITE_TIME_PREFIX = r"(?:(?:can|could)\s+you\s+)?(?:please\s+)?"
+_TIME_FLEX_RE = re.compile(
+    r"^(?:"
+    r"what\s+time\s+is\s+it(?:\s+(?:right\s+now|now|please))?|"
+    r"(?:whats?|what\s+is)\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:right\s+now|now|please))?|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:right\s+now|now|please))?|"
+    r"(?:current\s+)?time\s+(?:now|please|right\s+now)"
+    r")$",
+    re.IGNORECASE,
+)
+_DATE_FLEX_RE = re.compile(
+    r"^(?:"
+    r"what(?:s|\s+is)?\s+(?:the\s+)?(?:current\s+)?date(?:\s+today)?|"
+    r"what\s+day\s+is\s+it(?:\s+today)?|"
+    r"what\s+date\s+is\s+it(?:\s+today)?|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+(?:the\s+)?(?:current\s+|todays?\s+)?date|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+what\s+day\s+it\s+is"
+    r")$",
+    re.IGNORECASE,
+)
+
+
 def _route_system_info_command(text: str) -> SimpleIntentRoute | None:
-    if text in TIME_PATTERNS or re.fullmatch(r"(?:current\s+)?time", text):
+    if text in TIME_PATTERNS or re.fullmatch(r"(?:current\s+)?time", text) or _TIME_FLEX_RE.match(text):
         return _make_route(
             category="realtime",
             canonical_action="realtime what is the current time",
@@ -369,7 +439,7 @@ def _route_system_info_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="current_time",
         )
 
-    if text in DATE_PATTERNS:
+    if text in DATE_PATTERNS or _DATE_FLEX_RE.match(text):
         return _make_route(
             category="realtime",
             canonical_action="realtime what is the current date",
@@ -377,7 +447,7 @@ def _route_system_info_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="current_date",
         )
 
-    if text in SYSTEM_INFO_TERMS:
+    if text in SYSTEM_INFO_TERMS or re.fullmatch(r"(?:show\s+me\s+|display\s+)?(?:my\s+)?system\s+(?:info(?:rmation)?|stats?|status|overview|health)", text):
         return _make_route(
             category="system",
             canonical_action="system_info summary",
@@ -417,9 +487,9 @@ def _route_system_info_command(text: str) -> SimpleIntentRoute | None:
 
 
 def _route_system_command(text: str) -> SimpleIntentRoute | None:
-    if text == "mute" or text == "mute audio":
+    if re.fullmatch(r"mute(?:\s+(?:the\s+)?(?:audio|sound|volume|mic(?:rophone)?))?", text):
         return _make_route(category="system", canonical_action="system mute", normalized_text=text, matched_rule="mute")
-    if text == "unmute" or text == "unmute audio":
+    if re.fullmatch(r"un(?:mute|silence)(?:\s+(?:the\s+)?(?:audio|sound|volume|mic(?:rophone)?))?", text):
         return _make_route(category="system", canonical_action="system unmute", normalized_text=text, matched_rule="unmute")
 
     volume_match = re.fullmatch(r"(?:set\s+)?volume(?:\s+to)?\s+(?P<level>\d{1,3})(?:\s*%|percent)?", text)
@@ -444,14 +514,14 @@ def _route_system_command(text: str) -> SimpleIntentRoute | None:
             target=level,
         )
 
-    if text in {"louder", "volume up", "increase volume", "turn up volume", "turn up the volume"} or re.fullmatch(
-        r"(?:increase|raise|turn up)(?:\s+(?:the\s+)?)?volume",
+    if text in {"louder", "volume up", "increase volume", "turn up volume", "turn up the volume", "make it louder", "be louder"} or re.fullmatch(
+        r"(?:increase|raise|turn\s+up)(?:\s+(?:the\s+)?)?volume",
         text,
     ):
         return _make_route(category="system", canonical_action="system increase volume", normalized_text=text, matched_rule="increase_volume")
 
-    if text in {"quieter", "volume down", "decrease volume", "turn down volume", "turn down the volume", "lower the volume"} or re.fullmatch(
-        r"(?:decrease|lower|turn down)(?:\s+(?:the\s+)?)?volume",
+    if text in {"quieter", "volume down", "decrease volume", "turn down volume", "turn down the volume", "lower the volume", "make it quieter", "be quieter"} or re.fullmatch(
+        r"(?:decrease|lower|turn\s+down)(?:\s+(?:the\s+)?)?volume",
         text,
     ):
         return _make_route(category="system", canonical_action="system decrease volume", normalized_text=text, matched_rule="decrease_volume")
@@ -468,19 +538,33 @@ def _route_system_command(text: str) -> SimpleIntentRoute | None:
     ):
         return _make_route(category="system", canonical_action="system decrease brightness", normalized_text=text, matched_rule="decrease_brightness")
 
-    if text in {"shutdown", "shutdown pc", "shut down pc", "shut down computer", "shutdown the computer", "shutdown computer", "shut down"}:
+    if re.fullmatch(r"shut\s+down(?:\s+(?:my\s+)?(?:computer|pc|laptop|machine|the\s+computer|the\s+pc))?", text) or text in {
+        "shutdown", "shutdown pc", "shut down pc", "shut down computer", "shutdown the computer",
+        "shutdown computer", "shut down", "shutdown my computer", "shutdown my pc", "shutdown my laptop",
+    }:
         return _make_route(category="system", canonical_action="system shutdown", normalized_text=text, matched_rule="shutdown")
-    
-    if text in {"restart", "restart pc", "restart computer", "reboot", "restart the computer"}:
+
+    if re.fullmatch(r"restart(?:\s+(?:my\s+)?(?:computer|pc|laptop|machine|the\s+computer|the\s+pc))?", text) or \
+       re.fullmatch(r"reboot(?:\s+(?:my\s+)?(?:computer|pc|laptop|machine|the\s+computer|the\s+pc))?", text) or text in {
+        "restart", "restart pc", "restart computer", "reboot", "restart the computer",
+        "restart my computer", "restart my pc", "restart my laptop",
+    }:
         return _make_route(category="system", canonical_action="system restart", normalized_text=text, matched_rule="restart")
-    
-    if text in {"lock", "lock screen", "lock the screen", "lock pc", "lock computer", "lock the pc", "sleep", "go to sleep"}:
+
+    if re.fullmatch(r"lock(?:\s+(?:my\s+)?(?:screen|computer|pc|the\s+screen|the\s+computer|the\s+pc))?", text) or text in {
+        "lock", "lock screen", "lock the screen", "lock pc", "lock computer",
+        "lock the pc", "sleep", "go to sleep", "lock my pc", "lock my screen",
+        "lock my computer",
+    }:
         return _make_route(category="system", canonical_action="system lock", normalized_text=text, matched_rule="lock")
-    
+
     if text in {"hibernate", "hibernation", "sleep mode"}:
         return _make_route(category="system", canonical_action="system hibernate", normalized_text=text, matched_rule="hibernate")
-    
-    if text in {"power off", "poweroff", "turn off", "turn off computer"}:
+
+    if re.fullmatch(r"(?:turn|power)\s+off(?:\s+(?:my\s+)?(?:computer|pc|laptop|machine|the\s+computer|the\s+pc))?", text) or text in {
+        "power off", "poweroff", "turn off", "turn off computer",
+        "turn off my computer", "turn off my pc",
+    }:
         return _make_route(category="system", canonical_action="system shutdown", normalized_text=text, matched_rule="shutdown")
 
     volume_max_match = re.fullmatch(r"(?:set\s+)?volume\s+to\s+(?:maximum|max|full)(?:\s*percent)?", text)
@@ -549,7 +633,6 @@ def _route_search_command(text: str) -> SimpleIntentRoute | None:
         )
     
     # image search X — must come before generic "find/search" to avoid being swallowed
-    _IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif"})
     _IMAGE_WORDS = frozenset({"image", "images", "photo", "photos", "picture", "pictures", "wallpaper", "wallpapers", "pics"})
     if text.startswith("image search ") or text.startswith("search images "):
         query = text.replace("image search ", "").replace("search images ", "").strip()

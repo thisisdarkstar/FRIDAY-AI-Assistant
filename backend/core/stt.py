@@ -352,6 +352,42 @@ class SpeechToText:
         logger.info("STT stopped.")
 
 
+_one_shot_model: "WhisperModel | None" = None
+_one_shot_lock = threading.Lock()
+
+
+def transcribe_once(audio_np: np.ndarray, language: str = "en") -> str:
+    """
+    One-shot Whisper transcription for Electron mode.
+    Accepts float32 numpy array at 16 kHz mono; returns the transcript string.
+    Thread-safe: serialised through _one_shot_lock (WhisperModel is not reentrant).
+    """
+    global _one_shot_model
+    if _one_shot_model is None:
+        with _one_shot_lock:
+            if _one_shot_model is None:
+                model_size = os.getenv("STT_MODEL_SIZE", "base")
+                try:
+                    _one_shot_model = WhisperModel(model_size, device="cpu", compute_type="int8")
+                    logger.info("One-shot Whisper model loaded: %s", model_size)
+                except Exception as exc:
+                    logger.error("One-shot Whisper load failed: %s", exc)
+                    return ""
+    with _one_shot_lock:
+        try:
+            segments, _ = _one_shot_model.transcribe(
+                audio_np,
+                language=language,
+                beam_size=3,
+                condition_on_previous_text=False,
+                vad_filter=True,
+            )
+            return " ".join(seg.text for seg in segments).strip()
+        except Exception as exc:
+            logger.error("One-shot transcription error: %s", exc)
+            return ""
+
+
 if __name__ == "__main__":
     stt = SpeechToText(model_size="base")
     try:

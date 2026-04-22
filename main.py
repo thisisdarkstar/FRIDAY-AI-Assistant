@@ -214,38 +214,43 @@ def run_gui_mode():
 def run_electron_mode():
     """Run FRIDAY with Electron desktop app"""
     import subprocess
-    import os
-    
+    import sys as _sys
+    import requests as _requests
+
     print("\n" + "="*50)
     print("FRIDAY AI - ELECTRON MODE")
     print("="*50)
-    
-    # Start Flask server
+
+    # Start Flask server in background
     print("\nStarting server...")
     flask_thread = threading.Thread(target=_run_flask_background, daemon=True)
     flask_thread.start()
-    time.sleep(3)
-    
-    # Verify server
-    import requests
-    try:
-        r = requests.get('http://127.0.0.1:5173/api/system', timeout=2)
-        if r.status_code == 200:
-            print("Server ready!")
-    except:
-        print("Server not ready yet, continuing...")
-    
-    # Launch Electron
-    electron_dir = os.path.join(os.path.dirname(__file__), "electron")
-    print("\nStarting Electron...")
-    
-    try:
-        subprocess.Popen(["npm", "start"], cwd=electron_dir, shell=True)
-        print("Electron app starting...")
-        
-        # Keep running
-        while True:
+
+    # Wait for Flask to be ready (up to 15 s)
+    print("Waiting for server...")
+    for i in range(15):
+        try:
+            r = _requests.get('http://127.0.0.1:5173/api/system', timeout=1)
+            if r.status_code == 200:
+                print("Server ready!")
+                break
+        except Exception:
             time.sleep(1)
+    else:
+        print("Server check timed out, continuing anyway...")
+
+    # Launch Electron — on Windows, npm is npm.cmd (a batch file)
+    electron_dir = os.path.join(os.path.dirname(__file__), "electron")
+    npm_cmd = "npm.cmd" if _sys.platform == "win32" else "npm"
+    print("\nStarting Electron...")
+
+    try:
+        proc = subprocess.Popen([npm_cmd, "start"], cwd=electron_dir)
+        print("Electron app starting... (close the window to exit)\n")
+        proc.wait()  # Block until Electron exits; Flask thread is a daemon so it dies too.
+        print("Electron closed.")
+    except FileNotFoundError:
+        print("ERROR: npm not found. Make sure Node.js is installed and in PATH.")
     except Exception as e:
         print(f"Failed to start Electron: {e}")
 

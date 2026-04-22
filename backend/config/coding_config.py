@@ -55,7 +55,7 @@ class CodingConfig:
 
     _DEFAULT_LOCAL_ENDPOINT = "http://localhost:1234/v1"
     _DEFAULT_LOCAL_KEY = "lm-studio"
-    _DEFAULT_LOCAL_MODEL = "qwen2.5-coder-7b-instruct"
+    _DEFAULT_LOCAL_MODEL = "qwen3.5-9b-sushi-coder-rl"
     _DEFAULT_CLOUD_MODEL = "gpt-4o"
 
     def __init__(self) -> None:

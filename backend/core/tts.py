@@ -178,7 +178,20 @@ def _summarize_utility_response_for_tts(raw: str, cleaned: str) -> str | None:
         or ("search results" in lower_cleaned and len(lines) >= 3)
         or ("results:" in lower_cleaned and len(lines) >= 3)
     ):
-        return "I found some results. Check the screen for the details."
+        n = len(result_list_lines) if result_list_lines else len(lines)
+        count_phrase = f"I found {n} result{'s' if n != 1 else ''}." if n > 0 else "I found some results."
+        first_result = ""
+        if result_list_lines:
+            first_text = _RESULT_LIST_LINE_RE.sub("", result_list_lines[0]).strip()
+            if first_text:
+                # Trim to ~80 chars so TTS stays snappy
+                if len(first_text) > 80:
+                    first_text = first_text[:77].rstrip() + "..."
+                first_result = f" The first one is: {first_text}."
+        return (
+            f"{count_phrase}{first_result}"
+            " Say 'read the full response' to hear all of them."
+        )
 
     return None
 
@@ -201,7 +214,7 @@ def prepare_text_for_tts(text: str, summarize: bool = True) -> str:
             return "Done. I have generated the code and saved the file."
 
         if _is_code_heavy_response(raw):
-            return "The code is ready. Check the screen for the full details."
+            return "The code is ready. Say 'read the full response' if you'd like to hear the details."
 
     cleaned = clean_for_tts(raw)
 
@@ -211,7 +224,7 @@ def prepare_text_for_tts(text: str, summarize: bool = True) -> str:
             return utility_summary
 
         if len(cleaned) > 280:
-            summary = _first_sentences(cleaned, n=2)
+            summary = _first_sentences(cleaned, n=3)
             return summary + " Say 'read the full response' if you'd like to hear more."
 
     return cleaned

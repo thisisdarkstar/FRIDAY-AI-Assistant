@@ -1,15 +1,50 @@
 const { app, BrowserWindow } = require('electron');
+const http = require('http');
 const log = require('electron-log');
+
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
 
 log.transports.file.level = 'info';
 log.transports.console.level = 'debug';
 log.info('FRIDAY AI starting...');
 
+const FLASK_URL = 'http://localhost:5173';
 let mainWindow;
+let _loadRetryCount = 0;
+const MAX_LOAD_RETRIES = 5;
+
+function waitForFlask(maxAttempts = 30, intervalMs = 500) {
+  return new Promise((resolve) => {
+    let attempts = 0;
+    const check = () => {
+      attempts++;
+      const req = http.get(`${FLASK_URL}/api/system`, (res) => {
+        if (res.statusCode === 200) {
+          res.resume();
+          resolve(true);
+        } else {
+          res.resume();
+          retry();
+        }
+      });
+      req.on('error', retry);
+      req.setTimeout(1000, () => { req.destroy(); retry(); });
+    };
+    const retry = () => {
+      if (attempts < maxAttempts) {
+        setTimeout(check, intervalMs);
+      } else {
+        log.warn('Flask not ready after all retries — loading anyway');
+        resolve(false);
+      }
+    };
+    check();
+  });
+}
 
 function createWindow() {
   log.info('Creating window...');
-  
+
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -24,23 +59,16 @@ function createWindow() {
       preload: __dirname + '/preload.js',
     },
     title: 'FRIDAY AI',
-    show: false
+    show: false,
   });
 
   mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
     log.info('Permission request:', permission);
-    const allowedPermissions = [
-      'media',
-      'mediaKeySystem',
-      'microphone',
-      'speechRecognition',
-      'speechRecognitionPrivate'
-    ];
-    callback(allowedPermissions.includes(permission));
+    const allowed = ['media', 'mediaKeySystem', 'microphone', 'speechRecognition', 'speechRecognitionPrivate'];
+    callback(allowed.includes(permission));
   });
 
   mainWindow.webContents.session.setPermissionCheckHandler((webContents, permission) => {
-    log.info('Permission check:', permission);
     return ['media', 'microphone', 'speechRecognition'].includes(permission);
   });
 
@@ -49,34 +77,44 @@ function createWindow() {
     log.info('Window ready');
   });
 
-  mainWindow.loadURL('http://localhost:5173').then(() => {
-    log.info('Page loaded successfully');
-  }).catch((err) => {
-    log.error('Failed to load page:', err);
+  // Wait for Flask before loading, then retry on failure.
+  waitForFlask().then(() => {
+    _loadRetryCount = 0;
+    mainWindow.loadURL(FLASK_URL)
+      .then(() => log.info('Page loaded successfully'))
+      .catch((err) => log.error('Failed to load page:', err));
   });
 
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
-    log.error('Failed to load:', errorCode, errorDescription);
+    log.error('Page load failed:', errorCode, errorDescription);
+    if (_loadRetryCount < MAX_LOAD_RETRIES) {
+      _loadRetryCount++;
+      log.info(`Retrying page load (attempt ${_loadRetryCount})...`);
+      setTimeout(() => {
+        mainWindow.loadURL(FLASK_URL).catch(err => log.error('Retry failed:', err));
+      }, 1500);
+    } else {
+      log.error('Max load retries reached. Flask may not be running.');
+    }
   });
 
-  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
-    if (level >= 2) { // warnings and errors
-      log.warn('Console:', message);
-    }
+  mainWindow.webContents.on('console-message', (event, level, message) => {
+    if (level >= 2) log.warn('Console:', message);
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    app.quit();
   });
 
-  log.info('Loading FRIDAY dashboard...');
+  log.info('Waiting for FRIDAY server...');
 }
 
-app.commandLine.appendSwitch('js-flags', '--expose-gc --enable-web-speech-api');
-app.commandLine.appendSwitch('enable-features', 'WebSpeechAPI,SpeechRecognition');
+// Web Speech API: only the WebSpeechAPI feature flag is valid in Chromium.
+// SpeechRecognition is NOT a Chromium feature name. The old --js-flags entry
+// with --enable-web-speech-api is not a V8 flag and was breaking the switch.
+app.commandLine.appendSwitch('enable-features', 'WebSpeechAPI');
 app.commandLine.appendSwitch('enable-experimental-web-platform-features');
-app.commandLine.appendSwitch('allow-file-access-from-files');
-app.commandLine.appendSwitch('disable-site-isolation-trials');
 app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('disable-gpu-sandbox');
 

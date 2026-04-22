@@ -601,6 +601,30 @@ def tts_stop():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/voice/transcribe', methods=['POST'])
+def voice_transcribe():
+    """
+    Accepts raw float32 PCM audio (16 kHz mono) from the Electron frontend
+    and returns a Whisper transcription.  Used when Web Speech API is
+    unavailable (Electron ships Chromium without Google's embedded API key).
+    """
+    try:
+        audio_bytes = request.data
+        if not audio_bytes or len(audio_bytes) < 3200:   # < ~100 ms at 16 kHz float32
+            return jsonify({'success': True, 'transcript': ''})
+
+        import numpy as np
+        audio_np = np.frombuffer(audio_bytes, dtype=np.float32).copy()
+
+        from backend.core.stt import transcribe_once
+        transcript = transcribe_once(audio_np)
+        logger.debug("Electron STT transcript: %r", transcript)
+        return jsonify({'success': True, 'transcript': transcript})
+    except Exception as e:
+        logger.error('Voice transcribe error: %s', e)
+        return jsonify({'success': False, 'error': str(e), 'transcript': ''})
+
+
 @app.route('/api/tts/barge-in', methods=['POST'])
 def tts_barge_in():
     """Temporarily pause TTS playback so a stop phrase can cut through."""
