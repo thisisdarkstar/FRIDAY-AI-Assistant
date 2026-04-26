@@ -7,9 +7,19 @@ import os
 import threading
 import json
 import logging
-from flask import Flask, render_template, jsonify, request
+import time
+from flask import Flask, render_template, jsonify, request, g
 from flask_cors import CORS
 
+from backend.utils.friday_logging import (
+    configure_logging,
+    get_request_id,
+    new_request_id,
+    reset_request_id,
+    set_request_id,
+)
+
+configure_logging(log_file="friday.log")
 logger = logging.getLogger(__name__)
 
 # Create Flask app
@@ -22,6 +32,62 @@ app.config['SECRET_KEY'] = 'friday-dashboard-secret'
 # Enable CORS
 CORS(app)
 
+_LOW_NOISE_ENDPOINTS = {
+    "/api/system",
+    "/api/tts/status",
+    "/api/voice/status",
+    "/api/client-log",
+}
+
+
+@app.before_request
+def _start_request_log():
+    request_id = request.headers.get("X-Request-ID") or new_request_id("http")
+    g._request_id_token = set_request_id(request_id)
+    g._request_started_at = time.perf_counter()
+    g._request_log_level = logging.DEBUG if request.path in _LOW_NOISE_ENDPOINTS else logging.INFO
+    logger.log(
+        g._request_log_level,
+        "HTTP start method=%s path=%s remote=%s",
+        request.method,
+        request.path,
+        request.remote_addr,
+    )
+
+
+@app.after_request
+def _finish_request_log(response):
+    started_at = getattr(g, "_request_started_at", None)
+    duration_ms = (time.perf_counter() - started_at) * 1000 if started_at else 0.0
+    level = getattr(g, "_request_log_level", logging.INFO)
+    if response.status_code >= 500:
+        level = logging.ERROR
+    elif response.status_code >= 400:
+        level = logging.WARNING
+
+    response.headers["X-Request-ID"] = get_request_id()
+    logger.log(
+        level,
+        "HTTP end method=%s path=%s status=%s duration_ms=%.1f",
+        request.method,
+        request.path,
+        response.status_code,
+        duration_ms,
+    )
+    return response
+
+
+@app.teardown_request
+def _clear_request_log_context(exc):
+    if exc is not None:
+        logger.error(
+            "HTTP unhandled exception method=%s path=%s",
+            request.method,
+            request.path,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+    reset_request_id(getattr(g, "_request_id_token", None))
+
 # ---------------------------------------------------------------------------
 # HTML Template Route
 # ---------------------------------------------------------------------------
@@ -30,6 +96,35 @@ CORS(app)
 def index():
     """Main dashboard page"""
     return render_template('index.html')
+
+
+@app.route('/api/client-log', methods=['POST'])
+def client_log():
+    """Receive browser-side diagnostic events that are otherwise stuck in DevTools."""
+    try:
+        data = request.get_json(silent=True) or {}
+        level_name = str(data.get("level") or "info").lower()
+        event = str(data.get("event") or "client_event")[:80]
+        details = data.get("details") or {}
+        if not isinstance(details, dict):
+            details = {"value": str(details)}
+
+        safe_details = {
+            str(key)[:60]: str(value)[:300]
+            for key, value in details.items()
+        }
+        level = {
+            "debug": logging.DEBUG,
+            "info": logging.INFO,
+            "warning": logging.WARNING,
+            "error": logging.ERROR,
+        }.get(level_name, logging.INFO)
+
+        logger.log(level, "Client event=%s details=%s", event, safe_details)
+        return jsonify({"success": True})
+    except Exception as e:
+        logger.exception("Client log error")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 # ---------------------------------------------------------------------------
 # System Status API Endpoints
@@ -60,7 +155,7 @@ def get_system_stats():
             'battery_plugging': battery_plugged
         })
     except Exception as e:
-        logger.error(f"System stats error: {e}")
+        logger.exception("System stats error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/volume', methods=['GET', 'POST'])
@@ -77,7 +172,7 @@ def handle_volume():
         else:
             return jsonify({'volume': get_volume_level()})
     except Exception as e:
-        logger.error(f"Volume error: {e}")
+        logger.exception("Volume error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/brightness', methods=['GET', 'POST'])
@@ -94,7 +189,7 @@ def handle_brightness():
         else:
             return jsonify({'brightness': get_brightness_level()})
     except Exception as e:
-        logger.error(f"Brightness error: {e}")
+        logger.exception("Brightness error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -110,7 +205,7 @@ def get_screenshots():
         result = list_screenshots()
         return jsonify(result)
     except Exception as e:
-        logger.error(f"List screenshots error: {e}")
+        logger.exception("List screenshots error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -136,7 +231,7 @@ def get_screenshot_thumbnail(screenshot_index):
             return jsonify({'success': True, 'data': f'data:{mime};base64,{img_data}'})
         return jsonify({'error': 'Screenshot not found'}), 404
     except Exception as e:
-        logger.error(f"Thumbnail error: {e}")
+        logger.exception("Thumbnail error")
         return jsonify({'error': str(e)}), 500
 
 
@@ -154,7 +249,7 @@ def open_screenshot_index(screenshot_index):
                 return jsonify(open_result)
         return jsonify({'success': False, 'error': 'Screenshot not found'}), 404
     except Exception as e:
-        logger.error(f"Open screenshot error: {e}")
+        logger.exception("Open screenshot error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -172,7 +267,7 @@ def delete_screenshot_index(screenshot_index):
                 return jsonify(delete_result)
         return jsonify({'success': False, 'error': 'Screenshot not found'}), 404
     except Exception as e:
-        logger.error(f"Delete screenshot error: {e}")
+        logger.exception("Delete screenshot error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -184,7 +279,7 @@ def delete_all_screenshots_api():
         result = delete_all_screenshots()
         return jsonify(result)
     except Exception as e:
-        logger.error(f"Delete all screenshots error: {e}")
+        logger.exception("Delete all screenshots error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -198,7 +293,7 @@ def get_latest_screenshot():
             return jsonify({'success': True, 'latest': result["files"][0]})
         return jsonify({'success': False, 'error': 'No screenshots found'})
     except Exception as e:
-        logger.error(f"Latest screenshot error: {e}")
+        logger.exception("Latest screenshot error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -211,14 +306,30 @@ def execute_command():
     try:
         data = request.get_json() or {}
         query = data.get('query', '')
+        confirmed = data.get('confirmed', False)
         
         if not query:
             return jsonify({'success': False, 'error': 'Empty query'}), 400
 
+        logger.info("Command request confirmed=%s query=%r", confirmed, query[:200])
+
         from backend.utils.voice_normalization import is_tts_interrupt
 
         if is_tts_interrupt(query, source="text"):
-            from backend.core.tts import stop_current
+            from backend.core.tts import get_status, stop_current
+
+            tts_status = get_status()
+            if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
+                from backend.agent.friday_agent import FridayAgent
+                if not hasattr(app, '_friday_agent'):
+                    app._friday_agent = FridayAgent()
+
+                response = app._friday_agent.process(query)
+                return jsonify({
+                    'success': True,
+                    'query': query,
+                    'response': response
+                })
 
             stop_current()
             return jsonify({
@@ -235,7 +346,20 @@ def execute_command():
         if not hasattr(app, '_friday_agent'):
             app._friday_agent = FridayAgent()
         
-        response = app._friday_agent.process(query)
+        # Handle confirmed execution
+        if confirmed:
+            # Re-route and execute with confirmed flag
+            from backend.utils.intent_router import route_simple_intents
+            routes = route_simple_intents(query, source="text")
+            if routes:
+                response = app._friday_agent.dispatcher.dispatch(
+                    routes[0].canonical_action, 
+                    confirmed=True
+                )
+            else:
+                response = "Could not resolve command"
+        else:
+            response = app._friday_agent.process(query)
         
         return jsonify({
             'success': True,
@@ -243,7 +367,7 @@ def execute_command():
             'response': response
         })
     except Exception as e:
-        logger.error(f"Command error: {e}")
+        logger.exception("Command error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 # ---------------------------------------------------------------------------
@@ -254,28 +378,205 @@ def execute_command():
 def execute_action(action):
     """Execute quick action"""
     try:
+        # --- Sleep: route through agent so FRIDAY_SLEEP signal is returned ---
+        if action == 'sleep':
+            if not hasattr(app, '_friday_agent'):
+                from backend.agent.friday_agent import FridayAgent
+                app._friday_agent = FridayAgent()
+            response = app._friday_agent.process("go to sleep")
+            return jsonify({'success': True, 'response': response})
+
+        # --- Clipboard: read and return content directly ---
+        if action == 'copy':
+            from backend.tools.clipboard import read_clipboard
+            content = read_clipboard()
+            if content:
+                preview = content[:200]
+                return jsonify({
+                    'success': True,
+                    'content': content,
+                    'response': f"Clipboard: {preview}{'…' if len(content) > 200 else ''}",
+                })
+            return jsonify({'success': True, 'content': '', 'response': 'Clipboard is empty.'})
+
+        # --- Camera: open the system Camera app ---
+        if action == 'camera':
+            from backend.tools.apps import open_app
+            result = open_app('camera')
+            return jsonify({
+                'success': result.get('success', False),
+                'response': 'Opening camera.' if result.get('success') else 'Could not open camera.',
+            })
+
         from backend.tools.screenshot import take_screenshot
         from backend.tools.system import adjust_volume, adjust_brightness, get_volume_level, get_brightness_level
-        
+
         actions = {
-            'screenshot': lambda: take_screenshot(),
-            'volume_up': lambda: adjust_volume(min(100, get_volume_level() + 10)),
-            'volume_down': lambda: adjust_volume(max(0, get_volume_level() - 10)),
-            'brightness_up': lambda: adjust_brightness(min(100, get_brightness_level() + 10)),
+            'screenshot':     lambda: take_screenshot(),
+            'volume_up':      lambda: adjust_volume(min(100, get_volume_level() + 10)),
+            'volume_down':    lambda: adjust_volume(max(0, get_volume_level() - 10)),
+            'brightness_up':  lambda: adjust_brightness(min(100, get_brightness_level() + 10)),
             'brightness_down': lambda: adjust_brightness(max(0, get_brightness_level() - 10)),
-            'camera': lambda: {'success': True},  # Placeholder - would open camera app
-            'sleep': lambda: {'success': True},  # Sleep mode - handled via command
-            'copy': lambda: {'success': True},  # Clipboard - handled via command
         }
-        
+
         if action in actions:
             result = actions[action]()
             return jsonify({'success': result.get('success') if isinstance(result, dict) else True})
-        else:
-            return jsonify({'success': False, 'error': 'Unknown action'}), 400
-            
+
+        return jsonify({'success': False, 'error': 'Unknown action'}), 400
+
     except Exception as e:
-        logger.error(f"Action error: {e}")
+        logger.exception("Action error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ---------------------------------------------------------------------------
+# Search API Endpoints
+# ---------------------------------------------------------------------------
+
+@app.route('/api/search', methods=['POST'])
+def api_search():
+    """Execute search and return structured results"""
+    try:
+        from backend.tools.search import search, image_search, file_search
+        
+        data = request.get_json() or {}
+        query = data.get('query', '')
+        kind = data.get('kind', 'web')  # web, image, file, video
+        max_results = data.get('max_results', 5)
+        
+        if not query:
+            return jsonify({'success': False, 'error': 'Empty query'}), 400
+
+        logger.info(
+            "Search request kind=%s max_results=%s query=%r",
+            kind,
+            max_results,
+            query[:200],
+        )
+        
+        # Perform search based on kind
+        if kind == 'image':
+            result = image_search(query, max_results=max_results)
+        elif kind == 'file':
+            result = file_search(query, max_results=max_results)
+        elif kind == 'video':
+            result = search(query, kind='video', provider='ddg', max_results=max_results)
+        else:
+            result = search(query, kind='web', max_results=max_results)
+        
+        # Store in cache for download
+        if result.get('success') and result.get('results'):
+            from backend.core.session_memory import get_session_memory
+            get_session_memory().remember_search_results(query, result.get('results', []))
+        
+        return jsonify({
+            'success': result.get('success', False),
+            'query': query,
+            'kind': kind,
+            'results': result.get('results', []),
+            'count': len(result.get('results', []))
+        })
+    except Exception as e:
+        logger.exception("Search API error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/results', methods=['GET'])
+def api_get_results():
+    """Get cached search/download results"""
+    try:
+        from backend.tools.downloader import get_download_cache
+        from backend.agent.friday_agent import FridayAgent
+        
+        # Get from agent's last search
+        if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+            app._friday_agent = FridayAgent()
+        
+        agent = app._friday_agent
+        search_results = getattr(agent, '_last_search_results', []) or []
+        download_results = get_download_cache() or []
+        
+        # Use search results if available, otherwise download cache
+        results = search_results if search_results else download_results
+        
+        return jsonify({
+            'success': True,
+            'results': results,
+            'count': len(results)
+        })
+    except Exception as e:
+        logger.exception("Results API error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/results/<int:result_index>/open', methods=['POST'])
+def api_open_result(result_index):
+    """Open a specific result by index in browser"""
+    try:
+        from backend.tools.downloader import get_download_cache
+        from backend.agent.friday_agent import FridayAgent
+        import webbrowser
+        
+        # Get agent
+        if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+            app._friday_agent = FridayAgent()
+        
+        agent = app._friday_agent
+        results = getattr(agent, '_last_search_results', []) or get_download_cache()
+        
+        if not results or result_index < 1 or result_index > len(results):
+            return jsonify({'success': False, 'error': 'Result not found'}), 404
+        
+        result = results[result_index - 1]
+        url = result.get('href') or result.get('url')
+        
+        if url:
+            webbrowser.open(url)
+            return jsonify({
+                'success': True,
+                'index': result_index,
+                'title': result.get('title'),
+                'url': url
+            })
+        return jsonify({'success': False, 'error': 'No URL'}), 404
+    except Exception as e:
+        logger.exception("Open result API error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/results/<int:result_index>/download', methods=['POST'])
+def api_download_result(result_index):
+    """Download a specific result by index"""
+    try:
+        from backend.tools.downloader import download_from_cache
+        from backend.tools.downloader import get_download_cache
+        from backend.agent.friday_agent import FridayAgent
+        
+        # Get agent
+        if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+            app._friday_agent = FridayAgent()
+        
+        agent = app._friday_agent
+        results = getattr(agent, '_last_search_results', []) or get_download_cache()
+        
+        if not results or result_index < 1 or result_index > len(results):
+            return jsonify({'success': False, 'error': 'Result not found'}), 404
+        
+        # Use the download cache mechanism
+        result = download_from_cache(result_index)
+        
+        if result.get('success'):
+            agent._last_downloaded_path = result.get('path')
+            return jsonify({
+                'success': True,
+                'index': result_index,
+                'filename': result.get('filename'),
+                'path': result.get('path')
+            })
+        return jsonify({'success': False, 'error': result.get('error', 'Download failed')}), 500
+    except Exception as e:
+        logger.exception("Download result API error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 # ---------------------------------------------------------------------------
@@ -299,8 +600,8 @@ def _init_voice_agent():
             from backend.agent.friday_agent import FridayAgent
             _voice_agent = FridayAgent()
             logger.info("Friday Agent loaded for voice mode")
-        except Exception as e:
-            logger.error(f"Failed to load agent: {e}")
+        except Exception:
+            logger.exception("Failed to load agent")
 
 @app.route('/api/voice/process', methods=['POST'])
 def process_voice_command():
@@ -319,7 +620,16 @@ def process_voice_command():
 
         analysis = analyze_transcript(query, mode='command', sensitivity=sensitivity)
         if is_tts_interrupt(analysis.normalized_text or query, source='voice'):
-            from backend.core.tts import stop_current
+            from backend.core.tts import get_status, stop_current
+
+            tts_status = get_status()
+            if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
+                return jsonify({
+                    'success': True,
+                    'ignored': True,
+                    'reason': 'tts_not_active',
+                    'normalized': analysis.normalized_text or query,
+                })
 
             stop_current()
             with _voice_lock:
@@ -332,7 +642,21 @@ def process_voice_command():
                 'interrupted_tts': True,
             })
 
-        if analysis.should_ignore:
+        # Initialize agent before noise filtering so short confirmation replies
+        # ("yes", "no", "don't do it") can reach a pending confirmation.
+        _init_voice_agent()
+
+        has_pending_confirmation = bool(
+            _voice_agent is not None
+            and getattr(_voice_agent, "has_pending_confirmation", lambda: False)()
+        )
+        confirmation_reply = None
+        if has_pending_confirmation and _voice_agent is not None:
+            confirmation_reply = _voice_agent.parse_confirmation_response(
+                analysis.normalized_text or query
+            )
+
+        if analysis.should_ignore and confirmation_reply is None:
             return jsonify({
                 'success': True,
                 'ignored': True,
@@ -340,14 +664,11 @@ def process_voice_command():
                 'normalized': analysis.normalized_text,
             })
         
-        # Initialize agent if needed
-        _init_voice_agent()
-        
         if _voice_agent is None:
             return jsonify({'success': False, 'error': 'Agent not available'}), 500
         
         # Process the command
-        logger.info(f"Processing voice command: {analysis.normalized_text}")
+        logger.info("Processing voice command: %r", (analysis.normalized_text or "")[:200])
         
         response = _voice_agent.process(analysis.normalized_text)
         
@@ -355,12 +676,16 @@ def process_voice_command():
             _voice_state['transcription'] = analysis.normalized_text
             _voice_state['response'] = response
         
-        # Try to speak the response
-        try:
-            from backend.core.tts import speak
-            speak(response)
-        except Exception as e:
-            logger.warning(f"TTS failed: {e}")
+        # Try to speak the response.
+        # Skip when the agent already triggered TTS internally (e.g. speak_full())
+        # to avoid overwriting _last_full_response and double-queueing audio.
+        _NO_SPEAK_RESPONSES = {"Reading the full response.", "There is no previous response to read."}
+        if response not in _NO_SPEAK_RESPONSES:
+            try:
+                from backend.core.tts import speak
+                speak(response)
+            except Exception as e:
+                logger.warning("TTS failed: %s", e, exc_info=True)
         
         return jsonify({
             'success': True,
@@ -369,7 +694,7 @@ def process_voice_command():
         })
         
     except Exception as e:
-        logger.error(f"Voice process error: {e}")
+        logger.exception("Voice process error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/tts', methods=['POST'])
@@ -383,13 +708,15 @@ def tts_endpoint():
         
         if not text:
             return jsonify({'success': False, 'error': 'No text provided'}), 400
+
+        logger.info("TTS request chars=%d provider=%s voice=%s", len(text), provider, voice)
         
         from backend.core.tts import speak
         request_id = speak(text, voice=voice, provider=provider)
         
         return jsonify({'success': True, 'request_id': request_id})
     except Exception as e:
-        logger.error(f"TTS error: {e}")
+        logger.exception("TTS error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -401,7 +728,23 @@ def tts_stop():
         stop_current()
         return jsonify({'success': True})
     except Exception as e:
-        logger.error(f"TTS stop error: {e}")
+        logger.exception("TTS stop error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/tts/barge-in', methods=['POST'])
+def tts_barge_in():
+    """Temporarily pause TTS playback so a stop phrase can cut through."""
+    try:
+        data = request.get_json(silent=True) or {}
+        hold_ms = int(data.get('hold_ms', 1200))
+
+        from backend.core.tts import request_barge_in
+
+        status = request_barge_in(hold_ms=hold_ms)
+        return jsonify({'success': True, **status})
+    except Exception as e:
+        logger.exception("TTS barge-in error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -412,7 +755,7 @@ def tts_status():
         from backend.core.tts import get_status
         return jsonify({'success': True, **get_status()})
     except Exception as e:
-        logger.error(f"TTS status error: {e}")
+        logger.exception("TTS status error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -423,7 +766,7 @@ def list_tts_voices():
         from backend.core.tts import get_voices
         return jsonify({'success': True, **get_voices()})
     except Exception as e:
-        logger.error(f"Voices error: {e}")
+        logger.exception("Voices error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -435,21 +778,52 @@ def normalize_voice_text():
         text = data.get('text', '')
         mode = data.get('mode', 'command')
         sensitivity = int(data.get('sensitivity', 5))
+        tts_reference_text = data.get('tts_reference_text', '')
 
-        from backend.utils.voice_normalization import analyze_transcript, is_tts_interrupt
+        from backend.utils.voice_normalization import (
+            analyze_transcript,
+            is_probable_tts_echo,
+            is_tts_interrupt,
+        )
 
         analysis = analyze_transcript(text, mode=mode, sensitivity=sensitivity)
+        confirmation_response = None
+        confirmation_pending = False
+        if mode == "command":
+            _init_voice_agent()
+            confirmation_pending = bool(
+                _voice_agent is not None
+                and getattr(_voice_agent, "has_pending_confirmation", lambda: False)()
+            )
+            if confirmation_pending and _voice_agent is not None:
+                parsed_confirmation = _voice_agent.parse_confirmation_response(
+                    analysis.normalized_text or text
+                )
+                if parsed_confirmation is True:
+                    confirmation_response = "affirmative"
+                elif parsed_confirmation is False:
+                    confirmation_response = "negative"
+
+        should_ignore = analysis.should_ignore
+        ignore_reason = analysis.ignore_reason
+        if confirmation_response is not None:
+            should_ignore = False
+            ignore_reason = None
+
         return jsonify({
             'success': True,
             'raw_text': analysis.raw_text,
             'normalized_text': analysis.normalized_text,
-            'should_ignore': analysis.should_ignore,
-            'ignore_reason': analysis.ignore_reason,
+            'should_ignore': should_ignore,
+            'ignore_reason': ignore_reason,
             'wake_word_detected': analysis.wake_word_detected,
             'interrupt_detected': is_tts_interrupt(analysis.normalized_text or text, source='voice'),
+            'probable_tts_echo': is_probable_tts_echo(text, tts_reference_text, source='voice'),
+            'confirmation_pending': confirmation_pending,
+            'confirmation_response': confirmation_response,
         })
     except Exception as e:
-        logger.error(f"Voice normalize error: {e}")
+        logger.exception("Voice normalize error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -477,7 +851,7 @@ def get_settings():
             'model_name': os.getenv('LLM_MODEL', os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct')),
         })
     except Exception as e:
-        logger.error(f"Get settings error: {e}")
+        logger.exception("Get settings error")
         return jsonify({'error': str(e)}), 500
 
 
@@ -525,7 +899,7 @@ def update_settings():
         
         return jsonify({'success': True})
     except Exception as e:
-        logger.error(f"Update settings error: {e}")
+        logger.exception("Update settings error")
         return jsonify({'error': str(e)}), 500
 
 

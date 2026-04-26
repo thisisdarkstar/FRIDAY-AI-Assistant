@@ -30,6 +30,7 @@ from typing import List, TypedDict
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from backend.utils.friday_logging import configure_named_logger
 from backend.utils.intent_router import normalize_intent_text, route_simple_intents
 from backend.utils.prompts import FEWSHOTS, preamble
 
@@ -37,24 +38,8 @@ from backend.utils.prompts import FEWSHOTS, preamble
 # LOGGING CONFIGURATION
 # =============================================================================
 
-logs_dir = Path("backend") / "logs"
-logs_dir.mkdir(exist_ok=True, parents=True)
-log_file = logs_dir / "model.log"
-
-for handler in logging.root.handlers[:]:
-    logging.root.removeHandler(handler)
-
-formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-
-file_handler = logging.FileHandler(log_file, encoding="utf-8")
-file_handler.setFormatter(formatter)
-
-root_logger = logging.getLogger()
-root_logger.setLevel(logging.INFO)
-root_logger.addHandler(file_handler)
-
-logger = logging.getLogger(__name__)
-logger.info("Logging to %s", log_file.absolute())
+logger = configure_named_logger(__name__, log_file="model.log", propagate=True)
+logger.info("Model classifier logging initialized")
 
 # =============================================================================
 # ENVIRONMENT AND TYPE DEFINITIONS
@@ -126,12 +111,15 @@ client = OpenAI(
 
 KNOWN_TYPES = (
     "google search",
+    "bing search",
     "youtube search",
     "open_app",
     "close_app",
     "system_info",
     "realtime",
     "general",
+    "chat",
+    "capability_query",
     "system",
     "window",
     "screenshot",
@@ -187,6 +175,15 @@ CONVERSATIONAL_REFERENCE_PATTERNS = (
     ("thinking_about", re.compile(r"\b(?:i\s+was\s+thinking\s+about|thinking\s+about)\b")),
     ("tell_me_about", re.compile(r"\btell me about\b")),
     ("explain", re.compile(r"\bexplain\b")),
+    # Additional hypothetical / reference patterns
+    ("wondering_if", re.compile(r"\bi\s+(?:was\s+)?wondering\s+(?:if|about)\b")),
+    ("what_if_scenario", re.compile(r"\bwhat\s+if\s+(?:i|you|we|someone)\b")),
+    ("just_wondering", re.compile(r"\bjust\s+wondering\b")),
+    ("walk_me_through", re.compile(r"\bwalk\s+me\s+through\b")),
+    ("curious_about", re.compile(r"\bcurious\s+(?:about|if|whether)\b")),
+    ("suppose", re.compile(r"\bsuppose\s+(?:i|you|we)\b")),
+    ("imagine_if", re.compile(r"\bimagine\s+if\b")),
+    ("show_me_how", re.compile(r"\bshow\s+me\s+how\s+to\b")),
 )
 
 DIRECT_COMMAND_PREFIX_PATTERNS = (
@@ -211,18 +208,78 @@ REALTIME_TOPICS = (
     "current events",
 )
 
-GENERAL_PROMPT_PREFIXES = (
+ORDINAL_WORDS = {
+    "first": 1,
+    "1st": 1,
+    "second": 2,
+    "2nd": 2,
+    "third": 3,
+    "3rd": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+}
+
+FILE_EXTENSION_KEYWORDS = (
+    "pdf",
+    "doc",
+    "docx",
+    "ppt",
+    "pptx",
+    "xls",
+    "xlsx",
+    "csv",
+    "txt",
+    "zip",
+)
+
+# Greeting / social openers → routed to chat mode
+GREETING_PREFIXES = (
     "hello",
     "hi",
     "hey",
-    "how are you",
-    "who are you",
+    "howdy",
+    "greetings",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "good night",
+    "what's up",
+    "whats up",
+    "sup",
+)
+
+# Regex patterns for social / identity questions
+SOCIAL_PATTERNS = (
+    re.compile(r"^how are you"),
+    re.compile(r"^who are you"),
+    re.compile(r"^what(?:'s| is) your name"),
+    re.compile(r"^are you (?:there|alive|real|ok|okay)"),
+)
+
+# Capability questions → return capabilities list directly
+CAPABILITY_PREFIXES = (
     "what can you do",
+    "what can you help",
+    "what are your capabilities",
     "your capabilities",
-    "tell me about",
-    "explain",
-    "what is ",
-    "define ",
+    "what all can you",
+    "everything you can do",
+    "show me what you can",
+    "what things can you",
+)
+
+# General knowledge / factual starters — routes to conversational_query, avoids LLM call
+# Note: "explain" and "tell me about" are caught earlier by CONVERSATIONAL_REFERENCE_PATTERNS
+GENERAL_PROMPT_PREFIXES = (
+    "what is ", "what are ", "what was ", "what were ",
+    "why is ", "why are ", "why was ", "why were ", "why do ", "why does ",
+    "where is ", "where are ", "where can ",
+    "when did ", "when does ", "when is ",
+    "who is ", "who was ", "who are ",
+    "how does ", "how do ",
+    "describe ", "tell me what ", "define ",
 )
 
 
@@ -249,10 +306,10 @@ def load_chat_log() -> List[ChatLogEntry]:
 
         return json.loads(content)
     except json.JSONDecodeError as exc:
-        logger.error("Error decoding chat log: %s", exc)
+        logger.warning("Error decoding chat log: %s", exc, exc_info=True)
         return []
-    except Exception as exc:
-        logger.error("Unexpected error loading chat log: %s", exc)
+    except Exception:
+        logger.exception("Unexpected error loading chat log")
         return []
 
 
@@ -267,8 +324,8 @@ def save_chat_log(log: List[ChatLogEntry]) -> None:
         CONFIG["chat_log_path"].parent.mkdir(parents=True, exist_ok=True)
         with CONFIG["chat_log_path"].open("w", encoding="utf-8") as handle:
             json.dump(log, handle, indent=4, ensure_ascii=False)
-    except Exception as exc:
-        logger.error("Error saving chat log: %s", exc)
+    except Exception:
+        logger.exception("Error saving chat log")
 
 
 # =============================================================================
@@ -304,6 +361,13 @@ def _normalize_search_query(query: str) -> str:
     return cleaned
 
 
+def _normalize_download_query(query: str) -> str:
+    cleaned = _collapse_whitespace(query.lower().strip())
+    cleaned = re.sub(r"^(?:for\s+)", "", cleaned)
+    cleaned = _strip_terminal_punctuation(cleaned)
+    return cleaned
+
+
 def _default_general_action(normalized_prompt: str) -> str:
     return f"general {normalized_prompt}" if normalized_prompt else "general"
 
@@ -320,6 +384,28 @@ def _canonicalize_action(action: str) -> str:
 
     if normalized.startswith("general "):
         return f"general {_collapse_whitespace(normalized[len('general '):])}"
+
+    if normalized.startswith("chat "):
+        return f"chat {_collapse_whitespace(normalized[len('chat '):])}"
+
+    if normalized.startswith("capability_query "):
+        return f"capability_query {_collapse_whitespace(normalized[len('capability_query '):])}"
+
+    if normalized.startswith("system adjust_volume "):
+        level = normalized[len("system adjust_volume "):].strip("% ")
+        return f"system adjust_volume {level}"
+
+    if normalized.startswith("system set volume "):
+        level = normalized[len("system set volume "):].strip("% ")
+        return f"system adjust_volume {level}"
+
+    if normalized.startswith("system adjust_brightness "):
+        level = normalized[len("system adjust_brightness "):].strip("% ")
+        return f"system adjust_brightness {level}"
+
+    if normalized.startswith("system set brightness "):
+        level = normalized[len("system set brightness "):].strip("% ")
+        return f"system adjust_brightness {level}"
 
     if normalized.startswith("open_app "):
         target = _normalize_target(normalized[len("open_app "):])
@@ -362,17 +448,78 @@ def _canonicalize_action(action: str) -> str:
 
     if normalized.startswith("realtime "):
         query = normalized[len("realtime "):].strip()
-        if query.startswith("search for "):
-            query = "search " + query[len("search for "):]
-        return f"realtime {_collapse_whitespace(query)}" if query else "realtime"
+        if any(w in query for w in ("weather", "temperature", "forecast", "how is it outside")):
+            return f"system get_weather {query}"
+        if re.search(r"\b(?:date|month|year)\b", query):
+            return "system get_date"
+        if re.search(r"\b(?:day|today)\b", query):
+            return "system get_day"
+        if re.search(r"\b(?:time|clock|hour)\b", query):
+            return "system get_time"
+        return f"search search {query}" if query else "general"
 
     if normalized.startswith("google search "):
         query = _normalize_search_query(normalized[len("google search "):])
-        return f"google search {query}" if query else "general"
+        return f"search search {query}" if query else "general"
+
+    if normalized.startswith("bing search "):
+        query = _normalize_search_query(normalized[len("bing search "):])
+        return f"search bing_search {query}" if query else "general"
 
     if normalized.startswith("youtube search "):
         query = _normalize_search_query(normalized[len("youtube search "):])
-        return f"youtube search {query}" if query else "general"
+        return f"search youtube_search {query}" if query else "general"
+
+    if normalized.startswith("download query "):
+        query = _normalize_download_query(normalized[len("download query "):])
+        return f"download query {query}" if query else "general"
+
+    if normalized.startswith("download result "):
+        tail = _collapse_whitespace(normalized[len("download result "):])
+        return f"download download_from_cache {tail}" if tail else "general"
+
+    if normalized.startswith("download "):
+        query = _normalize_download_query(normalized[len("download "):])
+        return f"download {query}" if query else "general"
+
+    if normalized.startswith("clipboard "):
+        tail = _collapse_whitespace(normalized[len("clipboard "):])
+        if not tail or tail in {"read", "show", "view", "get", "content", "contents", "paste"}:
+            return "clipboard read"
+        if tail == "history":
+            return "clipboard history"
+        if tail.startswith("write "):
+            payload = tail[len("write "):].strip()
+            return f"clipboard write {payload}" if payload else "clipboard read"
+        if tail.startswith("copy "):
+            payload = tail[len("copy "):].strip()
+            return f"clipboard write {payload}" if payload else "clipboard read"
+        return f"clipboard {tail}"
+
+    if normalized.startswith("automation "):
+        tail = _collapse_whitespace(normalized[len("automation "):])
+        _ALLOWED_COMBOS = frozenset({
+            "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
+            "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
+            "ctrl+shift+t", "ctrl+shift+esc",
+            "alt+tab", "win+l", "win+d", "win+shift+s",
+        })
+        combo = tail[len("hotkey "):].strip() if tail.startswith("hotkey ") else tail
+        if combo in _ALLOWED_COMBOS:
+            return f"automation press_hotkey {combo}"
+        return f"automation {tail}" if tail else "automation"
+
+    if normalized.startswith("files "):
+        tail = _collapse_whitespace(normalized[len("files "):])
+        _SAFE_DIRS = frozenset({"downloads", "documents", "desktop", "pictures", "music", "videos"})
+        if tail.startswith("list "):
+            dir_name = tail[len("list "):].strip()
+            if dir_name in _SAFE_DIRS:
+                return f"files list {dir_name}"
+            return "files list downloads"
+        if not tail or tail == "list":
+            return "files list downloads"
+        return f"files {tail}"
 
     return normalized
 
@@ -397,6 +544,127 @@ def normalize_response(responses: List[str]) -> List[str]:
         seen.add(canonical)
 
     return cleaned
+
+
+_LEVEL_WORD_RE = re.compile(
+    r"\b(?:\d{1,3}|zero|nothing|minimum|min|lowest|maximum|max|full|hundred|one hundred)\b"
+)
+_VOLUME_WORD_RE = re.compile(r"\b(?:volume|audio|sound)\b")
+_BRIGHTNESS_WORD_RE = re.compile(r"\bbrightness\b")
+
+
+def _canonicalize_for_safety_check(action: str) -> str:
+    canonical = _canonicalize_action(action)
+    raw = _collapse_whitespace((canonical or action or "").strip().lower())
+
+    # The older LLM tool prompt sometimes emits bare tool names; normalize those
+    # into the same shape used by deterministic routes before applying guards.
+    bare_system_aliases = {
+        "increase_volume": "system increase_volume",
+        "decrease_volume": "system decrease_volume",
+        "increase_brightness": "system increase_brightness",
+        "decrease_brightness": "system decrease_brightness",
+        "mute_audio": "system mute_audio",
+        "unmute_audio": "system unmute_audio",
+    }
+    if raw in bare_system_aliases:
+        return bare_system_aliases[raw]
+    if raw.startswith("adjust_volume "):
+        return f"system {raw}"
+    if raw.startswith("adjust_brightness "):
+        return f"system {raw}"
+    return raw
+
+
+def _has_absolute_volume_request(prompt_text: str) -> bool:
+    return bool(_VOLUME_WORD_RE.search(prompt_text) and _LEVEL_WORD_RE.search(prompt_text))
+
+
+def _has_relative_volume_request(prompt_text: str, direction: str) -> bool:
+    if direction == "up":
+        return bool(
+            re.search(r"\blouder\b", prompt_text)
+            or (
+                _VOLUME_WORD_RE.search(prompt_text)
+                and re.search(r"\b(?:increase|raise|boost|turn up|up|higher)\b", prompt_text)
+            )
+        )
+    return bool(
+        re.search(r"\bquieter\b", prompt_text)
+        or (
+            _VOLUME_WORD_RE.search(prompt_text)
+            and re.search(r"\b(?:decrease|lower|reduce|turn down|down)\b", prompt_text)
+        )
+    )
+
+
+def _has_absolute_brightness_request(prompt_text: str) -> bool:
+    return bool(_BRIGHTNESS_WORD_RE.search(prompt_text) and _LEVEL_WORD_RE.search(prompt_text))
+
+
+def _has_relative_brightness_request(prompt_text: str, direction: str) -> bool:
+    if direction == "up":
+        return bool(
+            re.search(r"\bbrighter\b", prompt_text)
+            or (
+                _BRIGHTNESS_WORD_RE.search(prompt_text)
+                and re.search(r"\b(?:increase|raise|brighten|turn up|up|higher)\b", prompt_text)
+            )
+        )
+    return bool(
+        re.search(r"\b(?:darker|dimmer|dim screen|dim the screen)\b", prompt_text)
+        or (
+            _BRIGHTNESS_WORD_RE.search(prompt_text)
+            and re.search(r"\b(?:decrease|lower|dim|turn down|down)\b", prompt_text)
+        )
+    )
+
+
+def action_matches_prompt(action: str, prompt_text: str) -> bool:
+    """
+    Return False when a model-proposed system action is not explicitly supported
+    by the user's actual text.
+
+    This is intentionally conservative for hardware-changing actions because
+    local LLMs can occasionally hallucinate volume/brightness levels from vague
+    conversational fragments such as "yes stop it".
+    """
+    normalized_prompt = _normalize_prompt_text(prompt_text)
+    normalized_action = _canonicalize_for_safety_check(action)
+
+    if normalized_action.startswith("system adjust_volume "):
+        return _has_absolute_volume_request(normalized_prompt)
+    if normalized_action == "system increase_volume":
+        return _has_relative_volume_request(normalized_prompt, "up")
+    if normalized_action == "system decrease_volume":
+        return _has_relative_volume_request(normalized_prompt, "down")
+    if normalized_action == "system mute_audio":
+        return bool(re.search(r"\b(?:mute|silence)\b", normalized_prompt))
+    if normalized_action == "system unmute_audio":
+        return bool(re.search(r"\b(?:unmute|unsilence)\b", normalized_prompt))
+
+    if normalized_action.startswith("system adjust_brightness "):
+        return _has_absolute_brightness_request(normalized_prompt)
+    if normalized_action == "system increase_brightness":
+        return _has_relative_brightness_request(normalized_prompt, "up")
+    if normalized_action == "system decrease_brightness":
+        return _has_relative_brightness_request(normalized_prompt, "down")
+
+    return True
+
+
+def _filter_llm_actions_by_prompt(actions: List[str], prompt_text: str) -> List[str]:
+    safe_actions: List[str] = []
+    for action in actions:
+        if action_matches_prompt(action, prompt_text):
+            safe_actions.append(action)
+        else:
+            logger.warning(
+                "Filtered unsupported LLM action %r for prompt %r",
+                action,
+                prompt_text,
+            )
+    return safe_actions
 
 
 # =============================================================================
@@ -424,8 +692,92 @@ def _match_conversational_reference(text: str) -> str | None:
 
 
 def _classify_general_guard(prompt_text: str) -> List[str]:
+    # Greetings and social queries → chat mode
+    if prompt_text.startswith(GREETING_PREFIXES):
+        return [f"chat {prompt_text}"]
+    for pattern in SOCIAL_PATTERNS:
+        if pattern.search(prompt_text):
+            return [f"chat {prompt_text}"]
+
+    # Capability questions → capability_query mode (avoids LLM call)
+    # Guard: "what can you do with files" starts with "what can you do" but is a specific question
+    for cap_prefix in CAPABILITY_PREFIXES:
+        if prompt_text.startswith(cap_prefix):
+            tail = prompt_text[len(cap_prefix):].strip(" ?.")
+            tail = re.sub(r"\b(?:boss|friday|please)\b", "", tail).strip()
+            if not tail or tail in ("for me", "today", "right now", "now"):
+                return [f"capability_query {prompt_text}"]
+            break  # matched a prefix but tail was specific — fall through
+
+    # General knowledge/factual starters → conversational_query (general)
     if prompt_text.startswith(GENERAL_PROMPT_PREFIXES):
         return [_default_general_action(prompt_text)]
+
+    return []
+
+
+def _history_contents(history: List[dict] | None) -> List[str]:
+    contents: List[str] = []
+    if not history:
+        return contents
+
+    for entry in history[-6:]:
+        if not isinstance(entry, dict):
+            continue
+
+        role = entry.get("role")
+        content = entry.get("content")
+        if role and content:
+            contents.append(_normalize_prompt_text(str(content)))
+            continue
+
+        if entry.get("user"):
+            contents.append(_normalize_prompt_text(str(entry["user"])))
+        if entry.get("assistant"):
+            contents.append(_normalize_prompt_text(str(entry["assistant"])))
+
+    return contents
+
+
+def _extract_recent_opened_app(history: List[dict] | None) -> str | None:
+    for content in reversed(_history_contents(history)):
+        user_open = re.search(r"\bopen\s+(?P<app>[a-z0-9][a-z0-9\s.\-]+)$", content)
+        if user_open:
+            app = _normalize_target(user_open.group("app"))
+            if app and app not in {"it", "that"}:
+                return app
+
+        assistant_open = re.search(r"\b(?P<app>[a-z0-9][a-z0-9\s.\-]+?)\s+is\s+now\s+open\b", content)
+        if assistant_open:
+            app = _normalize_target(assistant_open.group("app"))
+            if app and app not in {"it", "that"}:
+                return app
+
+    return None
+
+
+def _classify_history_reference(prompt_text: str, history: List[dict] | None = None) -> List[str]:
+    recent_contents = _history_contents(history)
+    if not recent_contents:
+        return []
+
+    recent_text = " ".join(recent_contents)
+
+    if prompt_text in {"open it", "show it", "view it", "open that"} and "screenshot" in recent_text:
+        return ["screenshot open_latest_screenshot"]
+
+    ordinal_match = re.fullmatch(
+        r"(?:open|view|show|display)(?:\s+(?:the\s+))?(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+(?:one|result)",
+        prompt_text,
+    )
+    if ordinal_match and any(token in recent_text for token in ("search", "results", "result")):
+        return [f"search open_search_result {ORDINAL_WORDS[ordinal_match.group(1)]}"]
+
+    if prompt_text in {"close it", "close that", "quit it", "exit it"}:
+        app_name = _extract_recent_opened_app(history)
+        if app_name:
+            return [f"close_app {app_name}"]
+
     return []
 
 
@@ -437,11 +789,49 @@ def _extract_google_search(text: str) -> str | None:
     return None
 
 
+def _extract_bing_search(text: str) -> str | None:
+    match = re.search(r"(?:search\s+(?:in\s+)?bing|bing search)\s+(.+)$", text)
+    if match:
+        query = _normalize_search_query(match.group(1))
+        return query or None
+    return None
+
+
 def _extract_youtube_search(text: str) -> str | None:
     match = re.search(r"(?:search|find|play).*(?:on|in)?\s+youtube\s+(.+)$", text)
     if match:
         query = _normalize_search_query(match.group(1))
         return query or None
+    return None
+
+
+def _extract_image_search(text: str) -> str | None:
+    patterns = (
+        r"^(?:image search|search (?:for )?images? of|search images? for)\s+(.+)$",
+        r"^(?:find|show me)\s+(.+?)\s+(?:images|image|pictures|picture|photos|photo)$",
+        r"^find\s+(?:images|pictures|photos)\s+of\s+(.+)$",
+    )
+    for pattern in patterns:
+        match = re.match(pattern, text)
+        if match:
+            query = _normalize_search_query(match.group(1))
+            if query:
+                return re.sub(r"\b(?:images?|pictures?|photos?)\b", "", query).strip() or query
+    return None
+
+
+def _extract_file_search(text: str) -> tuple[str, str | None] | None:
+    match = re.match(r"^(?:file search|search for files?|find files?)\s+(.+)$", text)
+    if match:
+        query = _normalize_search_query(match.group(1))
+        file_ext = next((ext for ext in FILE_EXTENSION_KEYWORDS if re.search(rf"\b{ext}\b", query)), None)
+        return (query, file_ext) if query else None
+
+    if any(re.search(rf"\b{ext}\b", text) for ext in FILE_EXTENSION_KEYWORDS) and text.startswith(("search", "find", "look up")):
+        query = _extract_generic_search(text)
+        if query:
+            file_ext = next((ext for ext in FILE_EXTENSION_KEYWORDS if re.search(rf"\b{ext}\b", query)), None)
+            return query, file_ext
     return None
 
 
@@ -468,6 +858,40 @@ def _extract_realtime_query(text: str) -> str | None:
     return None
 
 
+def _extract_download_action(text: str) -> str | None:
+    direct_result = re.match(r"^download result (\d+)(?:\s+([a-z0-9]+))?$", text)
+    if direct_result:
+        index = direct_result.group(1)
+        suffix = f" {direct_result.group(2)}" if direct_result.group(2) else ""
+        return f"download result {index}{suffix}"
+
+    ordinal_result = re.match(
+        r"^download(?: the)?\s+(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)(?:\s+([a-z0-9]+))?$",
+        text,
+    )
+    if ordinal_result:
+        index = ORDINAL_WORDS[ordinal_result.group(1)]
+        suffix = f" {ordinal_result.group(2)}" if ordinal_result.group(2) else ""
+        return f"download result {index}{suffix}"
+
+    url_match = re.match(r"^download\s+(https?://\S+)$", text)
+    if url_match:
+        return f"download {url_match.group(1)}"
+
+    query_match = re.match(r"^download(?: query)?\s+(.+)$", text)
+    if query_match:
+        query = _normalize_download_query(query_match.group(1))
+        return f"download query {query}" if query else None
+
+    return None
+
+
+def _extract_show_more_results(text: str) -> str | None:
+    if text in {"show more results", "more results", "show more"}:
+        return "show more results"
+    return None
+
+
 def _classify_single_direct_segment(text: str) -> tuple[str, List[str]]:
     routes = route_simple_intents(text, source="text")
     if routes:
@@ -477,13 +901,34 @@ def _classify_single_direct_segment(text: str) -> tuple[str, List[str]]:
     if google_query:
         return "explicit_google_search", [f"google search {google_query}"]
 
+    bing_query = _extract_bing_search(text)
+    if bing_query:
+        return "explicit_bing_search", [f"bing search {bing_query}"]
+
     youtube_query = _extract_youtube_search(text)
     if youtube_query:
         return "explicit_youtube_search", [f"youtube search {youtube_query}"]
 
+    image_query = _extract_image_search(text)
+    if image_query:
+        return "image_search", [f"realtime image search {image_query}"]
+
+    file_search = _extract_file_search(text)
+    if file_search:
+        query, _file_ext = file_search
+        return "file_search", [f"realtime file search {query}"]
+
     search_query = _extract_generic_search(text)
     if search_query:
         return "generic_search", [f"realtime search {search_query}"]
+
+    download_action = _extract_download_action(text)
+    if download_action:
+        return "download_action", [download_action]
+
+    show_more = _extract_show_more_results(text)
+    if show_more:
+        return "search_followup", [f"realtime {show_more}"]
 
     realtime_query = _extract_realtime_query(text)
     if realtime_query:
@@ -511,22 +956,27 @@ def _classify_multi_segments(text: str) -> List[str]:
     for segment in segments:
         cleaned = _strip_direct_command_prefixes(segment)
         if not cleaned or _match_conversational_reference(cleaned):
+            # If any segment looks like a conversation, abort multi-segment tool routing
+            # and fall through to the semantic LLM classifier which is smarter about mixed intent.
             return []
 
         source, actions = _classify_single_direct_segment(cleaned)
         if actions:
+            # We only allow single-action segments in this guarded deterministic path
             if len(actions) != 1:
                 return []
             action = _canonicalize_action(actions[0])
             results.append(action)
-            if action.startswith("open_app "):
-                previous_action_prefix = "open_app"
-            elif action.startswith("close_app "):
-                previous_action_prefix = "close_app"
+            
+            # Identify action prefix for possible continuation (e.g., "open whatsapp and notepad")
+            parts = action.split()
+            if len(parts) >= 2 and parts[0] in {"open_app", "close_app", "system", "search", "download"}:
+                previous_action_prefix = f"{parts[0]} {parts[1]}" if parts[0] == "system" else parts[0]
             else:
                 previous_action_prefix = None
             continue
 
+        # If it didn't match a direct action, try treating as a continuation of previous action
         if previous_action_prefix and _is_safe_continuation_target(cleaned):
             target = _normalize_target(cleaned)
             if not target:
@@ -534,18 +984,26 @@ def _classify_multi_segments(text: str) -> List[str]:
             results.append(f"{previous_action_prefix} {target}")
             continue
 
-        logger.debug("Rejected mixed multi-intent segment '%s' after source '%s'", cleaned, source)
+        # If we reach here, a segment is neither a direct action nor a valid continuation.
+        # Fall back to LLM.
+        logger.debug("Rejected multi-intent segment '%s' in guarded path; falling back to LLM.", cleaned)
         return []
 
     return results if len(results) > 1 else []
 
 
-def _invoke_llm_classifier(prompt_text: str) -> str:
+def _invoke_llm_classifier(prompt_text: str, history: List[dict] | None = None) -> str:
     messages: List[ChatMessage] = [
         {"role": "system", "content": preamble},
         *FEWSHOTS,
-        {"role": "user", "content": prompt_text},
     ]
+    
+    # Inject history if available (limit to last 5 for efficiency)
+    if history:
+        for msg in history[-5:]:
+            messages.append({"role": msg["role"], "content": msg["content"]})
+    
+    messages.append({"role": "user", "content": prompt_text})
 
     result = client.chat.completions.create(
         model=CONFIG["model_name"],
@@ -593,7 +1051,7 @@ def _log_classification(detail: ClassificationDetail) -> None:
 # INTENT CLASSIFICATION ENGINE
 # =============================================================================
 
-def classify_query_detailed(prompt: str) -> ClassificationDetail:
+def classify_query_detailed(prompt: str, history: List[dict] | None = None) -> ClassificationDetail:
     """
     Classify a user query and return structured trace information.
     """
@@ -628,6 +1086,35 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
         _log_classification(detail)
         return detail
 
+    history_actions = normalize_response(_classify_history_reference(normalized_prompt, history=history))
+    if history_actions:
+        detail = ClassificationDetail(
+            prompt=prompt,
+            normalized_prompt=normalized_prompt,
+            mode="semantic",
+            actions=tuple(history_actions),
+            source="history_reference",
+            confidence="high",
+            reason="resolved_from_recent_context",
+        )
+        _log_classification(detail)
+        return detail
+
+    if any(normalized_prompt.startswith(prefix) for prefix in GREETING_PREFIXES) and any(
+        topic in normalized_prompt for topic in ("weather", "temperature", "forecast")
+    ):
+        detail = ClassificationDetail(
+            prompt=prompt,
+            normalized_prompt=normalized_prompt,
+            mode="semantic",
+            actions=(f"chat {normalized_prompt}", f"system get_weather {normalized_prompt}"),
+            source="greeting_weather_guard",
+            confidence="medium",
+            reason="greeting_plus_realtime_query",
+        )
+        _log_classification(detail)
+        return detail
+
     multi_actions = normalize_response(_classify_multi_segments(direct_candidate))
     if multi_actions:
         detail = ClassificationDetail(
@@ -645,7 +1132,13 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
     source, actions = _classify_single_direct_segment(direct_candidate)
     normalized_actions = normalize_response(actions)
     if normalized_actions:
-        mode = "direct_query" if normalized_actions[0].startswith(("realtime ", "google search ", "youtube search ", "system_info ")) else "direct_command"
+        mode = (
+            "direct_query"
+            if normalized_actions[0].startswith(
+                ("realtime ", "google search ", "bing search ", "youtube search ", "system_info ")
+            )
+            else "direct_command"
+        )
         detail = ClassificationDetail(
             prompt=prompt,
             normalized_prompt=normalized_prompt,
@@ -660,13 +1153,20 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
 
     general_actions = normalize_response(_classify_general_guard(normalized_prompt))
     if general_actions:
+        first_action = general_actions[0]
+        if first_action.startswith("chat "):
+            conv_mode, conf = "greeting", "high"
+        elif first_action.startswith("capability_query "):
+            conv_mode, conf = "capability_query", "high"
+        else:
+            conv_mode, conf = "conversational_query", "medium"
         detail = ClassificationDetail(
             prompt=prompt,
             normalized_prompt=normalized_prompt,
-            mode="conversational_query",
+            mode=conv_mode,
             actions=tuple(general_actions),
             source="general_guard",
-            confidence="medium",
+            confidence=conf,
             reason="obvious_general_prompt",
         )
         _log_classification(detail)
@@ -674,10 +1174,11 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
 
     llm_output = None
     try:
-        llm_output = _invoke_llm_classifier(normalized_prompt)
+        llm_output = _invoke_llm_classifier(normalized_prompt, history=history)
         llm_actions = _parse_llm_actions(llm_output)
-    except Exception as exc:
-        logger.error("Error in classify_query LLM stage: %s", exc)
+        llm_actions = _filter_llm_actions_by_prompt(llm_actions, normalized_prompt)
+    except Exception:
+        logger.exception("Error in classify_query LLM stage")
         llm_actions = []
 
     if not llm_actions:
@@ -697,14 +1198,14 @@ def classify_query_detailed(prompt: str) -> ClassificationDetail:
     return detail
 
 
-def classify_query(prompt: str) -> List[str]:
+def classify_query(prompt: str, history: List[dict] | None = None) -> List[str]:
     """
     Classify a user query using guarded deterministic routing plus an LLM fallback.
 
     Returns:
         List[str]: Canonical intent/action strings.
     """
-    return list(classify_query_detailed(prompt).actions)
+    return list(classify_query_detailed(prompt, history=history).actions)
 
 
 # =============================================================================

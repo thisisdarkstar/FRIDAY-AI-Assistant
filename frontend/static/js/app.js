@@ -24,24 +24,63 @@ let state = {
     fridayListening: false,
     fridayTriggered: false,
     voicePollingInterval: null,
-    ignoreNextResult: false,
-    listeningForCommand: false  // Track command listening mode
+    listeningForCommand: false,  // Track command listening mode
+    pendingCommandTranscript: null, // command heard while TTS was playing — execute after TTS ends
+    wakeAckSuppressUntil: 0,
+    ttsState: {
+        playing: false,
+        currentRequestId: null,
+        currentText: '',
+        echoReferenceText: '',
+        bargeInActive: false,
+    },
+    recentTtsStop: {
+        until: 0,
+        echoReferenceText: '',
+    },
+    pendingTtsSpeechFlush: false,
+    recognitionResetPending: false,
+    ignoreResultsUntil: 0,
 };
 
 let recognition = null;
+let _ttsPollTimer = null;
 let isFridayWakeWord = false;
+let _lastBargeInAt = 0;
+let _voiceRecoveryTimer = null;
+let _interruptMonitorTimer = null;
+let _sttWatchdogTimer = null;
+let _sttRestartTimer = null;
+let _sttRestartAttempts = 0;
+let _sttLastActivityAt = Date.now();
+
+const STT_RESTART_BASE_MS = 500;
+const STT_RESTART_MAX_MS = 8000;
+const STT_WATCHDOG_INTERVAL_MS = 5000;
+const STT_STALE_MS = 45000;
 
 const TTS_INTERRUPT_PHRASES = new Set([
     'stop',
+    'stop please',
     'stop now',
     'stop right now',
     'stop it',
+    'just stop',
     'stop talking',
     'stop speaking',
+    'stop reading',
+    'stop reading this',
+    'stop reading that',
+    'dont read this',
+    'dont read that',
+    'dont say this',
+    'dont say that',
     'quiet',
     'quit',
     'quite',
+    'quiet please',
     'be quiet',
+    'be quiet please',
     'shut up',
     'silence',
     'pause',
@@ -50,6 +89,134 @@ const TTS_INTERRUPT_PHRASES = new Set([
     'thats enough',
     'that is enough'
 ]);
+
+const PROBABLE_INTERRUPT_STEMS = [
+    'sto',
+    'stop',
+    'qui',
+    'quiet',
+    'quite',
+    'be qui',
+    'be quiet',
+    'shut',
+    'sil',
+    'pau',
+    'enou',
+    'enough',
+    'thats en',
+    'that is en',
+    'shh'
+];
+
+const WAKE_ACK_REFERENCE_TEXT = "I'm back, Boss.";
+
+function isVoiceModeActive() {
+    return state.fridayListening || state.listeningForCommand;
+}
+
+function noteSttActivity() {
+    _sttLastActivityAt = Date.now();
+}
+
+async function logClientEvent(level, event, details = {}) {
+    try {
+        await fetch(`${CONFIG.apiBase}/client-log`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ level, event, details })
+        });
+    } catch (_) {
+        // Browser diagnostics must never interfere with the voice loop.
+    }
+}
+
+function scheduleRecognitionRestart(reason, options = {}) {
+    if (!isVoiceModeActive()) return;
+
+    const recreate = options.recreate !== false;
+    const immediate = !!options.immediate;
+    if (_sttRestartTimer) {
+        clearTimeout(_sttRestartTimer);
+    }
+
+    _sttRestartAttempts += 1;
+    const delay = immediate
+        ? 0
+        : Math.min(STT_RESTART_MAX_MS, STT_RESTART_BASE_MS * (2 ** Math.min(_sttRestartAttempts - 1, 4)));
+
+    logClientEvent('warning', 'stt_restart_scheduled', {
+        reason,
+        delay_ms: delay,
+        attempts: _sttRestartAttempts,
+        fridayListening: state.fridayListening,
+        listeningForCommand: state.listeningForCommand
+    });
+
+    _sttRestartTimer = setTimeout(() => {
+        _sttRestartTimer = null;
+        if (!isVoiceModeActive()) return;
+
+        if (recognition) {
+            const oldRecognition = recognition;
+            if (recreate) {
+                recognition = null;
+                oldRecognition.onend = null;
+                oldRecognition.onerror = null;
+                oldRecognition.onresult = null;
+            }
+            try {
+                oldRecognition.abort();
+            } catch (_) {
+                try { oldRecognition.stop(); } catch (_ignored) {}
+            }
+        }
+
+        if (!recognition) {
+            recognition = initSpeechRecognition();
+        }
+        if (!recognition) {
+            flashVoiceStatus('Speech recognition not supported');
+            logClientEvent('error', 'stt_restart_unavailable', { reason });
+            return;
+        }
+
+        try {
+            noteSttActivity();
+            recognition.start();
+            _sttRestartAttempts = 0;
+            logClientEvent('info', 'stt_restart_started', { reason });
+        } catch (e) {
+            const message = e?.message || String(e);
+            if (!message.toLowerCase().includes('already started')) {
+                logClientEvent('warning', 'stt_restart_failed', { reason, error: message });
+                scheduleRecognitionRestart(`restart_failed:${reason}`, { recreate: true });
+            }
+        }
+    }, delay);
+}
+
+function startSttWatchdog() {
+    if (_sttWatchdogTimer) return;
+    _sttWatchdogTimer = setInterval(() => {
+        if (!isVoiceModeActive() || !recognition || state.recognitionResetPending) {
+            return;
+        }
+
+        const ageMs = Date.now() - _sttLastActivityAt;
+        if (ageMs < STT_STALE_MS || isTtsPlaybackActive()) {
+            return;
+        }
+
+        flashVoiceStatus('Restarting voice listener...');
+        logClientEvent('warning', 'stt_watchdog_stale', {
+            age_ms: ageMs,
+            fridayListening: state.fridayListening,
+            listeningForCommand: state.listeningForCommand
+        });
+        noteSttActivity();
+        scheduleRecognitionRestart('watchdog_stale', { recreate: true, immediate: true });
+    }, STT_WATCHDOG_INTERVAL_MS);
+}
 
 // ==================== Initialization ====================
 document.addEventListener('DOMContentLoaded', () => {
@@ -67,6 +234,8 @@ document.addEventListener('DOMContentLoaded', () => {
     
     loadVoiceCatalog();
     loadSettings();  // Load LLM settings
+    startTtsStatusPolling();  // Always poll so Stop button shows for text commands too
+    startSttWatchdog();
     console.log('[JS] Initialization complete');
 });
 
@@ -218,6 +387,16 @@ function resizeCanvas(canvas) {
 
 // ==================== Event Listeners ====================
 function initEventListeners() {
+    // Stop TTS button — always visible while TTS is playing, click or voice "stop"
+    const stopTtsBtn = document.getElementById('stopTtsBtn');
+    if (stopTtsBtn) {
+        stopTtsBtn.addEventListener('click', (e) => {
+            e.stopPropagation(); // don't toggle voice mode
+            stopTtsPlayback();
+            stopTtsBtn.style.display = 'none';
+        });
+    }
+
     // Voice section click
     const voiceSection = document.querySelector('.voice-section');
     if (voiceSection) {
@@ -301,61 +480,145 @@ function initSpeechRecognition() {
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = 'en-US';
+    noteSttActivity();
     
     rec.onresult = async (event) => {
-        // Get the latest result only
+        noteSttActivity();
+        _sttRestartAttempts = 0;
         const result = event.results[event.results.length - 1];
         const transcript = result[0].transcript.trim();
-        
-        console.log('--- onresult --- isFinal:', result.isFinal, '| transcript:', transcript, '| listeningForCommand:', state.listeningForCommand);
-        
-        if (!result.isFinal) {
-            if (isTtsInterruptPhrase(transcript)) {
-                await stopTtsPlayback();
-                flashVoiceStatus('Stopping speech...');
+        const isStopPhrase = isTtsInterruptPhrase(transcript);
+
+        // Ignore window (post-TTS echo flush) — stop phrases always pass through.
+        if (Date.now() < state.ignoreResultsUntil && !isStopPhrase) {
+            return;
+        }
+
+        if (isStopPhrase) {
+            // Only skip if TTS is confirmed not playing — prevents echo suppression
+            // from swallowing legitimate stop commands during multi-chunk playback.
+            if (isRecentTtsStopActive() && !isTtsPlaybackActive()) {
+                console.log('[STT] Duplicate stop phrase after recent stop, ignoring:', transcript);
+                recoverVoiceStateAfterTtsStop();
                 return;
             }
-            if (state.listeningForCommand && transcript.length > 0 && !state.ignoreNextResult) {
+            console.log('>>> TTS INTERRUPT (local) <<<');
+            state.pendingCommandTranscript = null;
+            flashVoiceStatus('Stopping speech...');
+            stopTtsPlayback();
+            return;
+        }
+
+        // Partial stop-word stem (e.g. "sto", "qui") while TTS is audibly playing.
+        if (isTtsPlaybackActive() || state.ttsState.bargeInActive) {
+            if (isProbableInterruptStem(transcript)) {
+                console.log('>>> TTS INTERRUPT STEM DETECTED <<<');
+                state.pendingCommandTranscript = null;
+                flashVoiceStatus('Stopping speech...');
+                stopTtsPlayback();
+                return;
+            }
+        }
+
+        const mode = state.listeningForCommand ? 'command' : 'wake';
+        const ttsActive = isTtsPlaybackActive();
+        const recentStopActive = isRecentTtsStopActive();
+        const echoReferenceText = currentInterruptEchoReference();
+
+        console.log(
+            '--- onresult --- isFinal:',
+            result.isFinal,
+            '| transcript:',
+            transcript,
+            '| listeningForCommand:',
+            state.listeningForCommand,
+            '| ttsActive:',
+            ttsActive,
+            '| recentStopActive:',
+            recentStopActive
+        );
+
+        if (ttsActive || state.ttsState.bargeInActive) {
+            if (isProbableTtsEchoLocal(transcript, echoReferenceText)) {
+                return;
+            }
+            // Non-interrupt final result during TTS → queue for after TTS ends.
+            if (result.isFinal && transcript.length > 2 && state.listeningForCommand) {
+                state.pendingCommandTranscript = transcript;
+                flashVoiceStatus('Queued — will run after I finish speaking...');
+                console.log('[STT] Queued command during TTS:', transcript);
+            } else if (transcript.length > 0) {
+                state.pendingTtsSpeechFlush = true;
+            }
+            return;
+        }
+
+        if (recentStopActive && isProbableTtsEchoLocal(transcript, echoReferenceText)) {
+            console.log('[STT] Ignoring residual TTS echo after stop:', transcript);
+            return;
+        }
+
+        if (state.pendingTtsSpeechFlush && transcript.length > 0) {
+            console.log('[STT] Dropping buffered speech captured during TTS:', transcript);
+            state.pendingTtsSpeechFlush = false;
+            resetRecognitionAfterTtsStop();
+            return;
+        }
+
+        if (!result.isFinal) {
+            if (state.listeningForCommand && transcript.length > 0 && !isWakeAckSuppressed()) {
                 flashVoiceStatus('Heard: ' + transcript + '...');
             }
             return;
         }
 
-        const mode = state.listeningForCommand ? 'command' : 'wake';
-        const normalized = await normalizeVoiceText(transcript, mode);
+        const normalized = await normalizeVoiceText(transcript, mode, echoReferenceText);
         if (!normalized.success) {
             console.error('[JS] Normalize error:', normalized.error);
             return;
         }
 
         if (normalized.interrupt_detected) {
-            console.log('>>> TTS INTERRUPT DETECTED <<<');
-            await stopTtsPlayback();
-            flashVoiceStatus('Stopping speech...');
-            return;
+            if (shouldHandleTtsInterruptNow()) {
+                console.log('>>> TTS INTERRUPT DETECTED (API) <<<');
+                flashVoiceStatus('Stopping speech...');
+                stopTtsPlayback();
+                return;
+            }
+            if (recentStopActive && !isTtsPlaybackActive()) {
+                console.log('[STT] Ignoring duplicate backend interrupt after stop:', transcript);
+                recoverVoiceStateAfterTtsStop();
+                return;
+            }
+            if (!shouldHandleTtsInterruptNow()) {
+                console.log('[STT] Ignoring backend interrupt match with no active TTS:', transcript);
+            }
         }
 
-        if (state.ignoreNextResult) {
+        if (normalized.probable_tts_echo && (ttsActive || isWakeAckSuppressed() || recentStopActive)) {
             return;
         }
 
         if (!state.listeningForCommand && normalized.wake_word_detected) {
             console.log('>>> WAKE WORD DETECTED <<<');
             state.listeningForCommand = true;
-            state.ignoreNextResult = true;
+            state.wakeAckSuppressUntil = Date.now() + 2200;
 
             flashVoiceStatus('Wake word detected!');
-            speakText("I'm back, Boss.");
+            speakText("I'm back, Boss.", { wakeAck: true, suppressMs: 2200 });
 
             setTimeout(() => {
-                state.ignoreNextResult = false;
                 flashVoiceStatus('Listening for command...');
                 console.log('Ready for command - speak now!');
             }, 2200);
             return;
         }
 
-        if (state.listeningForCommand && !normalized.should_ignore && normalized.normalized_text.length > 2 && !state.ignoreNextResult) {
+        if (
+            state.listeningForCommand &&
+            !normalized.should_ignore &&
+            (normalized.normalized_text.length > 2 || normalized.confirmation_response)
+        ) {
             console.log('>>> SENDING COMMAND:', normalized.normalized_text);
             flashVoiceStatus('Processing...');
             processVoiceCommand(normalized.normalized_text);
@@ -368,19 +631,58 @@ function initSpeechRecognition() {
         }
     };
     
+    rec.onerror = (event) => {
+        noteSttActivity();
+        console.warn('[STT] Recognition error:', event.error);
+        state.recognitionResetPending = false;
+        logClientEvent('warning', 'stt_error', {
+            error: event.error,
+            message: event.message || '',
+            fridayListening: state.fridayListening,
+            listeningForCommand: state.listeningForCommand
+        });
+        if (event.error === 'not-allowed') {
+            flashVoiceStatus('Microphone permission denied');
+            state.fridayListening = false;
+            state.listeningForCommand = false;
+            return;
+        }
+        if (event.error === 'audio-capture') {
+            flashVoiceStatus('Microphone not found');
+            state.fridayListening = false;
+            state.listeningForCommand = false;
+            return;
+        }
+        if (event.error === 'network') {
+            console.warn('[STT] Network error — Web Speech API unavailable.');
+            flashVoiceStatus('Voice network error. Reconnecting...');
+            scheduleRecognitionRestart('error:network', { recreate: true });
+            return;
+        }
+        if (event.error !== 'aborted' || !state.recognitionResetPending) {
+            scheduleRecognitionRestart(`error:${event.error || 'unknown'}`, { recreate: true });
+        }
+    };
+
     rec.onend = () => {
+        noteSttActivity();
         console.log('Recognition ended, fridayListening:', state.fridayListening, 'listeningForCommand:', state.listeningForCommand);
-        
+        logClientEvent('debug', 'stt_end', {
+            fridayListening: state.fridayListening,
+            listeningForCommand: state.listeningForCommand,
+            resetPending: state.recognitionResetPending
+        });
+
         // Auto-restart if still in listening mode OR command mode
         if (state.fridayListening || state.listeningForCommand) {
             console.log('Auto-restarting...');
-            setTimeout(() => {
-                try {
-                    recognition?.start();
-                } catch(e) {
-                    console.log('Restart error:', e.message);
-                }
-            }, 300);
+            scheduleRecognitionRestart('onend', {
+                recreate: true,
+                immediate: state.recognitionResetPending
+            });
+            state.recognitionResetPending = false;
+        } else {
+            state.recognitionResetPending = false;
         }
     };
     
@@ -399,40 +701,43 @@ function toggleFridayVoice() {
         console.log('Stopping recognition');
         state.fridayListening = false;
         state.listeningForCommand = false;
-        state.ignoreNextResult = false;
+        state.wakeAckSuppressUntil = 0;
+        _applyTtsStatusSnapshot();
         isFridayWakeWord = false;
-        
+
         if (recognition) {
             try {
                 recognition.stop();
             } catch(e) {}
             recognition = null;
         }
-        
+        stopInterruptSpeechMonitor();
+
         statusDot?.classList.remove('listening');
         statusText.textContent = 'Click to start voice mode';
-        
+
         const canvas = document.getElementById('voiceCanvas');
         const ctx = canvas?.getContext('2d');
         if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
-        
+
     } else {
         // Start
         console.log('Starting recognition');
         state.fridayListening = true;
         state.justWokeUp = false;
         isFridayWakeWord = false;
-        
+
         recognition = initSpeechRecognition();
-        
+
         if (!recognition) {
             statusText.textContent = 'Speech recognition not supported';
             state.fridayListening = false;
             return;
         }
-        
+
         try {
             recognition.start();
+            startInterruptSpeechMonitor();
             statusDot?.classList.add('listening');
             statusText.textContent = 'Say "Friday" to activate...';
             drawIdleVoiceWave();
@@ -447,15 +752,16 @@ function toggleFridayVoice() {
 async function processVoiceCommand(text) {
     try {
         console.log('processVoiceCommand:', text);
-        if (isTtsInterruptPhrase(text)) {
-            await stopTtsPlayback();
+        if (isTtsInterruptPhrase(text) && shouldHandleTtsInterruptNow()) {
+            stopTtsPlayback();
             showResponse('Stopping speech...');
             flashVoiceStatus('Speech stopped.');
             return;
         }
         showResponse('Processing: ' + text);
         addToHistory(text, 'Processing...');
-        
+        activateTtsFastPoll();
+
         const res = await fetch(`${CONFIG.apiBase}/voice/process`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -508,23 +814,20 @@ async function processVoiceCommand(text) {
     }
 }
 
-function speakText(text) {
+function speakText(text, options = {}) {
+    const { wakeAck = false, suppressMs = 0 } = options;
     console.log('Speaking:', text.substring(0, 50));
     
     // Get selected voice from dropdown
     const voiceSelect = document.getElementById('voiceSelect');
     const voiceId = voiceSelect ? voiceSelect.value : 'friday';
     console.log('[TTS] Using voice:', voiceId);
-    
-    // Set ignore flag to prevent FRIDAY from hearing her own voice
-    state.ignoreNextResult = true;
-    
-    // Reset after estimated TTS duration (approx 100ms per character + buffer)
+
     const estimatedDuration = Math.max(1500, text.length * 80 + 1000);
-    setTimeout(() => {
-        state.ignoreNextResult = false;
-        console.log('[TTS] Ignore flag cleared');
-    }, estimatedDuration);
+    if (wakeAck) {
+        state.wakeAckSuppressUntil = Date.now() + Math.max(suppressMs || 0, estimatedDuration);
+    }
+    activateTtsFastPoll();
     
     fetch(`${CONFIG.apiBase}/tts`, {
         method: 'POST',
@@ -549,31 +852,447 @@ function normalizeInterruptCandidate(text) {
         .trim();
 }
 
-function isTtsInterruptPhrase(text) {
+function extractInterruptCandidate(text) {
     const normalized = normalizeInterruptCandidate(text);
-    if (!normalized) return false;
+    if (!normalized) return '';
 
-    let candidate = normalized
-        .replace(/^(hey\s+)?friday\s+/, '')
-        .replace(/^(ok|okay|please)\s+/, '')
-        .replace(/\s+(please|friday|now|right now)$/, '')
-        .trim();
-
-    if (!candidate) return false;
-    return TTS_INTERRUPT_PHRASES.has(candidate);
+    let candidate = normalized;
+    let updated = candidate;
+    do {
+        candidate = updated;
+        updated = candidate.replace(/^(?:(?:hey\s+)?friday|ok(?:ay)?|please|can\s+you|could\s+you|would\s+you|will\s+you|just)\s+/, '');
+    } while (updated !== candidate);
+    do {
+        candidate = updated;
+        updated = candidate.replace(/\s+(please|friday|boss|now|right now|for now|for a second)$/, '');
+    } while (updated !== candidate);
+    return updated.trim();
 }
 
-async function stopTtsPlayback() {
-    state.ignoreNextResult = false;
+function isTtsInterruptPhrase(text) {
+    const candidate = extractInterruptCandidate(text);
+
+    if (!candidate) return false;
+    if (TTS_INTERRUPT_PHRASES.has(candidate)) return true;
+
+    const interruptObjects = new Set([
+        'reading',
+        'reading this',
+        'reading that',
+        'talking',
+        'speaking',
+        'voice',
+        'the voice',
+        'tts',
+        'this',
+        'that'
+    ]);
+
+    for (const prefix of ['stop', 'quiet', 'pause', 'silence', 'shh']) {
+        if (candidate === prefix) return true;
+        if (candidate.startsWith(prefix + ' ')) {
+            const remainder = candidate.slice(prefix.length).trim();
+            if (interruptObjects.has(remainder)) return true;
+        }
+    }
+    return false;
+}
+
+function isProbableInterruptStem(text) {
+    const candidate = extractInterruptCandidate(text);
+    if (!candidate || TTS_INTERRUPT_PHRASES.has(candidate)) {
+        return false;
+    }
+    if (candidate.length < 3) {
+        return false;
+    }
+    if (!PROBABLE_INTERRUPT_STEMS.some((stem) => candidate.startsWith(stem))) {
+        return false;
+    }
+    return Array.from(TTS_INTERRUPT_PHRASES).some((phrase) => phrase.startsWith(candidate));
+}
+
+function isProbableTtsEchoLocal(text, ttsReferenceText) {
+    const transcript = normalizeInterruptCandidate(text);
+    const reference = normalizeInterruptCandidate(ttsReferenceText);
+    if (!transcript || !reference) {
+        return false;
+    }
+    if (isTtsInterruptPhrase(transcript)) {
+        return false;
+    }
+    if (transcript === reference) {
+        return true;
+    }
+
+    const transcriptTokens = transcript.split(' ');
+    if (transcript.length >= 6 && transcriptTokens.length <= 5) {
+        const boundedReference = ` ${reference} `;
+        if (boundedReference.includes(` ${transcript} `)) {
+            return true;
+        }
+    }
+
+    const referenceTokenSet = new Set(reference.split(' '));
+    const sharedCount = transcriptTokens.filter((token) => referenceTokenSet.has(token)).length;
+    const overlap = sharedCount / transcriptTokens.length;
+
+    if (transcriptTokens.length >= 3 && overlap >= 0.8) {
+        return true;
+    }
+    if (transcriptTokens.length === 2 && overlap === 1) {
+        return true;
+    }
+    return false;
+}
+
+function stopTtsPlayback() {
+    const echoReferenceBeforeStop = currentInterruptEchoReference();
+
+    // Optimistically update local state so the UI and onresult stop treating
+    // TTS as active before the network round-trip completes.
+    state.ttsState.playing = false;
+    state.ttsState.bargeInActive = false;
+    const stopBtn = document.getElementById('stopTtsBtn');
+    if (stopBtn) stopBtn.style.display = 'none';
+
+    state.pendingTtsSpeechFlush = false;
+    state.pendingCommandTranscript = null;
+    state.wakeAckSuppressUntil = 0;
+    state.recentTtsStop.until = Date.now() + 800;
+    state.recentTtsStop.echoReferenceText = echoReferenceBeforeStop || '';
+
+    // Short ignore window to discard buffered TTS echo without aborting the
+    // recognition engine — recognition keeps running so the next stop phrase
+    // or command is caught immediately.
+    state.ignoreResultsUntil = Date.now() + 150;
+
+    _setTtsPollRate(_TTS_POLL_IDLE_MS);
+    recoverVoiceStateAfterTtsStop();
+
+    fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST' })
+        .then(() => console.log('[TTS] Stopped'))
+        .catch(e => console.error('[TTS] Stop error:', e));
+}
+
+// ==================== TTS ↔ STT coordination ====================
+// Poll TTS status so onresult knows whether TTS is active.
+// STT stays running the whole time — we only filter what gets processed.
+//
+// Adaptive rate: idle = 1500 ms (low overhead), active = 150 ms (responsive).
+// Fast mode is entered whenever a command is dispatched and exits automatically
+// once TTS finishes.
+
+const _TTS_POLL_IDLE_MS  = 400;
+const _TTS_POLL_ACTIVE_MS = 80;
+
+function _applyTtsStatusSnapshot(snapshot = null) {
+    const nextState = snapshot || {};
+    state.ttsState.playing = !!nextState.playing;
+    state.ttsState.currentRequestId = nextState.current_request_id || null;
+    state.ttsState.currentText = nextState.current_text || '';
+    state.ttsState.echoReferenceText = nextState.echo_reference_text || '';
+    // Guard: if we just issued a stop, the backend may not have processed it yet.
+    // Don't let a stale poll response flip bargeInActive back on and cause onresult
+    // to queue commands as if TTS is still active.
+    if (!isRecentTtsStopActive()) {
+        state.ttsState.bargeInActive = !!nextState.barge_in_active;
+    }
+    const stopBtn = document.getElementById('stopTtsBtn');
+    if (stopBtn) stopBtn.style.display = state.ttsState.playing ? 'inline-flex' : 'none';
+}
+
+function isTtsPlaybackActive() {
+    return !!state.ttsState.playing;
+}
+
+function currentTtsEchoReference() {
+    return state.ttsState.echoReferenceText
+        || state.ttsState.currentText
+        || (isWakeAckSuppressed() ? WAKE_ACK_REFERENCE_TEXT : '');
+}
+
+function isRecentTtsStopActive() {
+    return Date.now() < state.recentTtsStop.until;
+}
+
+function currentInterruptEchoReference() {
+    return currentTtsEchoReference()
+        || (isRecentTtsStopActive() ? state.recentTtsStop.echoReferenceText : '')
+        || '';
+}
+
+function shouldHandleTtsInterruptNow() {
+    return isTtsPlaybackActive() || !!state.ttsState.bargeInActive;
+}
+
+function isWakeAckSuppressed() {
+    return Date.now() < state.wakeAckSuppressUntil;
+}
+
+function getInterruptMonitorThreshold() {
+    const sensitivity = Math.max(1, Math.min(10, Number(CONFIG.voiceSensitivity) || 5));
+    return Math.max(0.014, 0.036 - ((sensitivity - 1) * 0.0025));
+}
+
+function getInterruptMonitorFrames() {
+    const sensitivity = Math.max(1, Math.min(10, Number(CONFIG.voiceSensitivity) || 5));
+    if (sensitivity >= 8) return 2;
+    if (sensitivity >= 5) return 3;
+    return 4;
+}
+
+async function ensureInterruptMicMonitor() {
+    if (state.analyser && state.mediaStream && state.audioContext) {
+        return true;
+    }
+
     try {
-        await fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST' });
-        console.log('[TTS] Stopped');
-    } catch (e) {
-        console.error('[TTS] Stop error:', e);
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+                channelCount: 1,
+            }
+        });
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+            return false;
+        }
+
+        const audioContext = state.audioContext || new AudioCtx();
+        const source = audioContext.createMediaStreamSource(stream);
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.2;
+        source.connect(analyser);
+
+        state.audioContext = audioContext;
+        state.mediaStream = stream;
+        state.analyser = analyser;
+        return true;
+    } catch (error) {
+        console.warn('[STT] Mic interrupt monitor unavailable:', error);
+        return false;
     }
 }
 
-async function normalizeVoiceText(text, mode) {
+function stopInterruptSpeechMonitor() {
+    if (_interruptMonitorTimer) {
+        clearInterval(_interruptMonitorTimer);
+        _interruptMonitorTimer = null;
+    }
+}
+
+async function startInterruptSpeechMonitor() {
+    stopInterruptSpeechMonitor();
+    const ready = await ensureInterruptMicMonitor();
+    if (!ready || !state.analyser) {
+        return;
+    }
+
+    if (state.audioContext && state.audioContext.state === 'suspended') {
+        try {
+            await state.audioContext.resume();
+        } catch (error) {
+            console.warn('[STT] Could not resume audio context for interrupt monitor:', error);
+        }
+    }
+
+    let consecutiveSpeechFrames = 0;
+    const timeData = new Uint8Array(state.analyser.fftSize);
+
+    _interruptMonitorTimer = setInterval(() => {
+        if (!(state.fridayListening || state.listeningForCommand)) {
+            consecutiveSpeechFrames = 0;
+            return;
+        }
+
+        if (!(isTtsPlaybackActive() || state.ttsState.bargeInActive) || isRecentTtsStopActive()) {
+            consecutiveSpeechFrames = 0;
+            return;
+        }
+
+        state.analyser.getByteTimeDomainData(timeData);
+        const speechThreshold = getInterruptMonitorThreshold();
+        const requiredFrames = getInterruptMonitorFrames();
+
+        let sum = 0;
+        for (let i = 0; i < timeData.length; i += 1) {
+            const normalized = (timeData[i] - 128) / 128;
+            sum += normalized * normalized;
+        }
+        const rms = Math.sqrt(sum / timeData.length);
+
+        if (rms >= speechThreshold) {
+            consecutiveSpeechFrames += 1;
+        } else {
+            consecutiveSpeechFrames = 0;
+        }
+
+        if (consecutiveSpeechFrames >= requiredFrames) {
+            consecutiveSpeechFrames = 0;
+            console.log('[STT] Energy barge-in: voice detected during TTS — pausing to verify phrase');
+            flashVoiceStatus('Listening...');
+            // Optimistic local flag so onresult immediately treats results as barge-in context.
+            state.ttsState.bargeInActive = true;
+            requestTtsBargeIn(2500);
+        }
+    }, 60);
+}
+
+function resetRecognitionAfterTtsStop() {
+    if (!(state.fridayListening || state.listeningForCommand) || !recognition || state.recognitionResetPending) {
+        return;
+    }
+
+    state.recognitionResetPending = true;
+    state.ignoreResultsUntil = Date.now() + 200;
+
+    try {
+        recognition.abort();
+    } catch (e) {
+        try {
+            recognition.stop();
+        } catch (_ignored) {
+            state.recognitionResetPending = false;
+        }
+    }
+}
+
+function ensureRecognitionActive() {
+    if (!(state.fridayListening || state.listeningForCommand)) {
+        return;
+    }
+
+    if (!recognition) {
+        recognition = initSpeechRecognition();
+        if (!recognition) {
+            return;
+        }
+    }
+
+    try {
+        recognition.start();
+    } catch (e) {
+        const message = String(e?.message || '').toLowerCase();
+        if (!message.includes('already started')) {
+            console.log('[STT] Recovery start skipped:', e.message || e);
+        }
+    }
+}
+
+function recoverVoiceStateAfterTtsStop() {
+    if (_voiceRecoveryTimer) {
+        clearTimeout(_voiceRecoveryTimer);
+    }
+
+    _voiceRecoveryTimer = setTimeout(() => {
+        if (isTtsPlaybackActive()) {
+            return;
+        }
+
+        if (!isRecentTtsStopActive()) {
+            state.recentTtsStop.echoReferenceText = '';
+        }
+
+        if (state.listeningForCommand) {
+            flashVoiceStatus('Listening for next command...');
+            showResponse('Speech stopped.');
+            ensureRecognitionActive();
+            return;
+        }
+
+        if (state.fridayListening) {
+            flashVoiceStatus('Say "Friday" to activate...');
+            showResponse('Speech stopped.');
+            ensureRecognitionActive();
+            return;
+        }
+
+        flashVoiceStatus('Click to start voice mode');
+    }, 50);
+}
+
+async function requestTtsBargeIn(holdMs = 1200) {
+    const now = Date.now();
+    if (now - _lastBargeInAt < 250) {
+        return;
+    }
+    _lastBargeInAt = now;
+    activateTtsFastPoll();
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/tts/barge-in`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ hold_ms: holdMs })
+        });
+        const data = await res.json();
+        if (data.success) {
+            _applyTtsStatusSnapshot(data);
+        }
+    } catch (e) {
+        console.error('[TTS] Barge-in error:', e);
+    }
+}
+
+async function _pollTtsOnce() {
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/tts/status`);
+        const data = await res.json();
+        const wasPlaying = isTtsPlaybackActive();
+        const wasBargeIn = state.ttsState.bargeInActive;
+        _applyTtsStatusSnapshot(data);
+        // Barge-in hold expired and TTS resumed — restore speaking status text.
+        if (wasBargeIn && !state.ttsState.bargeInActive && isTtsPlaybackActive()) {
+            flashVoiceStatus('Speaking...');
+        }
+        if (wasPlaying && !isTtsPlaybackActive()) {
+            _setTtsPollRate(_TTS_POLL_IDLE_MS);
+            const queued = state.pendingCommandTranscript;
+            state.pendingCommandTranscript = null;
+            if (state.pendingTtsSpeechFlush) {
+                state.pendingTtsSpeechFlush = false;
+                resetRecognitionAfterTtsStop();
+            }
+            if (queued && state.listeningForCommand) {
+                // Small delay so the TTS echo fully clears before we process.
+                console.log('[STT] Executing queued command after TTS:', queued);
+                setTimeout(() => {
+                    flashVoiceStatus('Executing: ' + queued);
+                    processVoiceCommand(queued);
+                }, 150);
+            }
+        }
+    } catch (e) { /* server busy */ }
+}
+
+function _setTtsPollRate(ms) {
+    if (_ttsPollTimer) clearInterval(_ttsPollTimer);
+    _ttsPollTimer = setInterval(_pollTtsOnce, ms);
+}
+
+function startTtsStatusPolling() {
+    if (_ttsPollTimer) return;
+    _ttsPollTimer = setInterval(_pollTtsOnce, _TTS_POLL_IDLE_MS);
+}
+
+/** Call this right after dispatching a command so the stop button appears quickly. */
+function activateTtsFastPoll() {
+    _setTtsPollRate(_TTS_POLL_ACTIVE_MS);
+    _pollTtsOnce();
+}
+
+function stopTtsStatusPolling() {
+    if (_ttsPollTimer) {
+        clearInterval(_ttsPollTimer);
+        _ttsPollTimer = null;
+    }
+}
+
+async function normalizeVoiceText(text, mode, ttsReferenceText = '') {
     try {
         const res = await fetch(`${CONFIG.apiBase}/voice/normalize`, {
             method: 'POST',
@@ -581,7 +1300,8 @@ async function normalizeVoiceText(text, mode) {
             body: JSON.stringify({
                 text,
                 mode,
-                sensitivity: CONFIG.voiceSensitivity
+                sensitivity: CONFIG.voiceSensitivity,
+                tts_reference_text: ttsReferenceText
             })
         });
         return await res.json();
@@ -669,15 +1389,16 @@ async function sendCommand() {
 
 async function processCommand(text) {
     // Check for stop command - stop TTS first
-    if (isTtsInterruptPhrase(text)) {
-        await stopTtsPlayback();
+    if (isTtsInterruptPhrase(text) && shouldHandleTtsInterruptNow()) {
+        stopTtsPlayback();
         showResponse('Stopping...');
         return;
     }
     
     showResponse('Processing: ' + text);
     addToHistory(text, 'Processing...');
-    
+    activateTtsFastPoll();
+
     try {
         const res = await fetch(`${CONFIG.apiBase}/command`, {
             method: 'POST',
@@ -688,8 +1409,34 @@ async function processCommand(text) {
         const data = await res.json();
         
         if (data.success) {
-            showResponse(data.response);
-            addToHistory(text, data.response);
+            const response = data.response;
+            
+            // Check for confirmation required
+            if (response && response.startsWith('CONFIRMATION_REQUIRED:')) {
+                const toolName = response.replace('CONFIRMATION_REQUIRED:', '').replace(':', '').trim();
+                const confirmed = confirm(`Are you sure you want to ${toolName}?`);
+                
+                if (confirmed) {
+                    showResponse('Confirmed. Executing...');
+                    // Re-send with confirmed flag
+                    const confirmRes = await fetch(`${CONFIG.apiBase}/command`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ query: text, confirmed: true })
+                    });
+                    const confirmData = await confirmRes.json();
+                    showResponse(confirmData.response || confirmData.error || 'Done');
+                    addToHistory(text, confirmData.response || confirmData.error);
+                    return;
+                } else {
+                    showResponse('Cancelled');
+                    addToHistory(text, 'Cancelled');
+                    return;
+                }
+            }
+            
+            showResponse(response);
+            addToHistory(text, response);
         } else {
             showResponse(data.error || 'Failed');
             addToHistory(text, data.error || 'Failed');

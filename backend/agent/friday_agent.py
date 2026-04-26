@@ -13,12 +13,19 @@ import logging
 import json
 import re
 from typing import Dict, Any, Optional, List, Union
-from enum import Enum
-from dataclasses import dataclass
 
-from backend.utils.intent_router import SimpleIntentRoute, route_simple_intents
+from backend.utils.intent_router import (
+    SimpleIntentRoute,
+    route_simple_intents,
+    FRIDAY_SLEEP_PHRASES,
+    is_negated_command,
+)
 
 logger = logging.getLogger(__name__)
+
+# Module-level store so both the voice agent and text agent share state.
+# Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
+_last_meaningful_response: str = ""
 
 SAFE_BRAIN_ACTION_PREFIXES = (
     "open_app ",
@@ -26,10 +33,108 @@ SAFE_BRAIN_ACTION_PREFIXES = (
     "system ",
     "system_info ",
     "realtime ",
+    "google search ",
+    "bing search ",
+    "youtube search ",
+    "download ",
     "window ",
     "screenshot ",
+    "code ",
+    "clipboard ",
+    "automation ",
+    "files ",
     "FRIDAY_SLEEP",
 )
+
+# Action prefixes that are conversational — never passed to tool handlers
+NON_EXECUTABLE_PREFIXES = (
+    "general ",
+    "chat ",
+    "capability_query ",
+)
+
+# Brain modes that are purely conversational (no action to execute)
+_CONVERSATIONAL_MODES = frozenset({
+    "greeting",
+    "conversational_query",
+    "conversational_reference",
+})
+
+# Brain modes that should return the capabilities list directly
+_CAPABILITY_MODES = frozenset({"capability_query"})
+
+# Regex for detecting capability questions in LLM validation
+_CAPABILITY_QUERY_RE = re.compile(
+    r"\b(?:what\s+can\s+you|list\s+your|your\s+capabilities|what\s+do\s+you\s+do)\b"
+)
+
+# Single source of truth — imported from intent_router
+_SLEEP_PHRASES = FRIDAY_SLEEP_PHRASES
+_ORDINAL_INDEX = {
+    "first": 1,
+    "1st": 1,
+    "second": 2,
+    "2nd": 2,
+    "third": 3,
+    "3rd": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+}
+
+_CONFIRMATION_AFFIRMATIVE = frozenset({
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "confirm",
+    "confirmed",
+    "affirmative",
+    "do it",
+    "go ahead",
+    "go for it",
+    "proceed",
+    "execute",
+    "run it",
+    "sure",
+    "absolutely",
+    "definitely",
+})
+
+_CONFIRMATION_NEGATIVE = frozenset({
+    "no",
+    "nope",
+    "nah",
+    "dont",
+    "dont do it",
+    "do not",
+    "do not do it",
+    "dont proceed",
+    "do not proceed",
+    "dont execute",
+    "do not execute",
+    "negative",
+    "cancel",
+    "cancel it",
+    "cancel that",
+    "cancelled",
+    "abort",
+    "leave it",
+    "leave it be",
+    "never mind",
+    "nevermind",
+    "forget it",
+    "skip",
+})
+
+_CONFIRMATION_TOOL_LABELS = {
+    "shutdown_pc": "shut down this computer",
+    "restart_pc": "restart this computer",
+    "delete_file": "delete {target}",
+    "delete_screenshot": "delete the latest screenshot",
+    "delete_all_screenshots": "delete all screenshots",
+}
 
 
 def _tool_error_suffix(result: Optional[Dict[str, Any]]) -> str:
@@ -39,282 +144,6 @@ def _tool_error_suffix(result: Optional[Dict[str, Any]]) -> str:
     return f" Error: {error}" if error else ""
 
 
-class IntentCategory(Enum):
-    """Categories for intent classification."""
-    SYSTEM = "system"         # Volume, brightness, shutdown, etc.
-    TIME = "time"             # Current time
-    WEATHER = "weather"       # Weather info
-    REALTIME = "realtime"     # News, search, web
-    GENERAL = "general"       # Static knowledge, chat
-    OPEN = "open"             # Open apps/websites
-    CLOSE = "close"           # Close apps
-    PLAY = "play"             # Play media
-    IMAGE = "generate image"  # Image generation
-    SEARCH = "google search"  # Explicit Google search
-    YOUTUBE = "youtube search"  # YouTube search
-    CONTENT = "content"       # Writing emails, code, essays
-    REMINDER = "reminder"     # Alarms, reminders
-    WINDOW = "window"         # Window management
-    CLIPBOARD = "clipboard"   # Clipboard operations
-    SCREENSHOT = "screenshot" # Screenshot capture
-    FILES = "files"           # File operations
-    DOWNLOAD = "download"      # Download files
-    AUTOMATION = "automation" # Mouse/keyboard automation
-    CODE = "code"            # Code writing/execution
-    MULTI = "multi"           # Multiple commands
-    COMPLEX = "complex"       # Multi-step tasks requiring agent
-    UNKNOWN = "unknown"
-
-
-@dataclass
-class Intent:
-    """Represents classified user intent."""
-    category: IntentCategory
-    action: str
-    raw_query: str
-
-
-class DecisionClassifier:
-    """Classifies user queries into intent categories using Model.py as brain."""
-    
-    SYSTEM_KEYWORDS = [
-        "volume", "brightness", "mute", "shutdown", "restart", "sleep",
-        "lock", "screen off", "turn up", "turn down", "increase", "decrease"
-    ]
-    TIME_KEYWORDS = ["time", "what time", "current time", "clock"]
-    WEATHER_KEYWORDS = ["weather", "temperature", "forecast", "sunny", "rainy", "climate"]
-    REALTIME_KEYWORDS = [
-        "news", "stock", "date", "today", "current",
-        "who is", "what is happening", "latest", "search"
-    ]
-    OPEN_KEYWORDS = ["open", "start", "launch", "check"]
-    CLOSE_KEYWORDS = ["close", "quit", "exit", "stop"]
-    PLAY_KEYWORDS = ["play", "resume", "pause", "skip"]
-    IMAGE_KEYWORDS = ["generate", "create image", "draw", "make image"]
-    SEARCH_KEYWORDS = ["search", "look up", "find"]
-    YOUTUBE_KEYWORDS = ["youtube", "watch", "video"]
-    CONTENT_KEYWORDS = ["write", "email", "essay", "letter", "compose"]
-    REMINDER_KEYWORDS = ["remind", "alarm", "schedule", "notify"]
-    WINDOW_KEYWORDS = ["minimize", "maximize", "window", "move window", "resize", "switch to", "switch app", "close tab", "next tab", "previous tab", "new tab", "activate", "app by name"]
-    SCREENSHOT_KEYWORDS = ["screenshot", "capture screen", "take photo", "screen shot", "take a screenshot"]
-    CLIPBOARD_KEYWORDS = ["copy", "paste", "clipboard", "copy text"]
-    FILES_KEYWORDS = ["read file", "write file", "delete file", "create folder", "list files", "list the files", "show files", "files in"]
-    DOWNLOAD_KEYWORDS = ["download", "save file", "save as", "save this"]
-    AUTOMATION_KEYWORDS = ["click", "type", "press key", "mouse"]
-    CODE_KEYWORDS = ["write code", "create script", "python", "javascript", "code", "program", "run code", "execute"]
-    
-    def __init__(self, llm_client=None):
-        self.llm_client = llm_client
-        self._model_classifier = None
-    
-    def _get_model_classifier(self):
-        """Lazy load Model.py classifier."""
-        if self._model_classifier is None:
-            try:
-                from backend.core.model import classify_query as model_classify
-                self._model_classifier = model_classify
-            except Exception as e:
-                logger.warning(f"Could not load Model.py classifier: {e}")
-                self._model_classifier = None
-        return self._model_classifier
-    
-    def classify(self, query: str) -> Intent:
-        """
-        Classify the user query into an intent.
-        Uses Model.py (LLM) as primary brain, falls back to rules.
-        
-        Args:
-            query: User input string
-            
-        Returns:
-            Intent object with category and action
-        """
-        # Try Model.py first (the brain) - use LLM for ALL queries
-        model_classify = self._get_model_classifier()
-        if model_classify:
-            try:
-                result = model_classify(query)
-                if result and len(result) > 0:
-                    # Parse "category action" format from Model.py
-                    first_result = result[0].strip()
-                    parts = first_result.split(" ", 1)
-                    category_str = parts[0].lower()
-                    action = parts[1] if len(parts) > 1 else query
-                    
-                    # Map to enum - expanded to include all categories
-                    category_map = {
-                        "system": IntentCategory.SYSTEM,
-                        "system_info": IntentCategory.SYSTEM,
-                        "realtime": IntentCategory.REALTIME,
-                        "general": IntentCategory.GENERAL,
-                        "open": IntentCategory.OPEN,
-                        "open_app": IntentCategory.OPEN,
-                        "close": IntentCategory.CLOSE,
-                        "close_app": IntentCategory.CLOSE,
-                        "play": IntentCategory.PLAY,
-                        "youtube": IntentCategory.YOUTUBE,
-                        "google": IntentCategory.REALTIME,
-                        "search": IntentCategory.REALTIME,
-                        "generate": IntentCategory.IMAGE,
-                        "content": IntentCategory.CONTENT,
-                        "reminder": IntentCategory.REMINDER,
-                        "window": IntentCategory.WINDOW,
-                        "screenshot": IntentCategory.SCREENSHOT,
-                        "clipboard": IntentCategory.CLIPBOARD,
-                        "files": IntentCategory.FILES,
-                        "download": IntentCategory.DOWNLOAD,
-                        "automation": IntentCategory.AUTOMATION,
-                        "code": IntentCategory.CODE,
-                        "click": IntentCategory.AUTOMATION,
-                        "double click": IntentCategory.AUTOMATION,
-                        "python": IntentCategory.CODE,
-                    }
-                    
-                    # Even if LLM returns "general", check keywords for specific commands
-                    category = category_map.get(category_str, IntentCategory.GENERAL)
-                    
-                    # If multiple intents (comma-separated results from LLM)
-                    if len(result) > 1:
-                        # Store multiple results for processing
-                        return Intent(
-                            category=IntentCategory.MULTI,
-                            action=query,  # Store original query
-                            raw_query=query
-                        )
-                    
-                    if category == IntentCategory.GENERAL:
-                        # Try rule-based classification as fallback for general
-                        rule_category, rule_action = self._rule_based_classify(query.lower().strip())
-                        if rule_category != IntentCategory.GENERAL:
-                            return Intent(
-                                category=rule_category,
-                                action=rule_action,
-                                raw_query=query
-                            )
-                    
-                    return Intent(
-                        category=category,
-                        action=action,
-                        raw_query=query
-                    )
-            except Exception as e:
-                logger.warning(f"Model.py classification failed: {e}")
-        
-        # Fall back to rule-based
-        query_lower = query.lower().strip()
-        
-        # Check for multi-intent (comma separated)
-        if "," in query:
-            query_lower = query_lower.split(",")[0].strip()
-        
-        category, action = self._rule_based_classify(query_lower)
-        
-        return Intent(
-            category=category,
-            action=action if action else query,
-            raw_query=query
-        )
-    
-    def _rule_based_classify(self, query: str) -> tuple[IntentCategory, str]:
-        """Rule-based intent classification."""
-        
-        # System commands
-        for kw in self.SYSTEM_KEYWORDS:
-            if kw in query:
-                return IntentCategory.SYSTEM, query
-        
-        # Time queries
-        for kw in self.TIME_KEYWORDS:
-            if kw in query:
-                return IntentCategory.TIME, query
-        
-        # Weather queries
-        for kw in self.WEATHER_KEYWORDS:
-            if kw in query:
-                return IntentCategory.WEATHER, query
-        
-        # Open apps/websites
-        for kw in self.OPEN_KEYWORDS:
-            if query.startswith(kw) or f" {kw}" in query:
-                return IntentCategory.OPEN, query.replace(kw, "").strip()
-        
-        # Close apps
-        for kw in self.CLOSE_KEYWORDS:
-            if query.startswith(kw) or f" {kw}" in query:
-                return IntentCategory.CLOSE, query.replace(kw, "").strip()
-        
-        # Play media
-        for kw in self.PLAY_KEYWORDS:
-            if query.startswith(kw) or f" {kw}" in query:
-                return IntentCategory.PLAY, query.replace(kw, "").strip()
-        
-        # Image generation
-        for kw in self.IMAGE_KEYWORDS:
-            if kw in query:
-                return IntentCategory.IMAGE, query.replace(kw, "").strip()
-        
-        # YouTube
-        for kw in self.YOUTUBE_KEYWORDS:
-            if kw in query:
-                return IntentCategory.YOUTUBE, query.replace(kw, "").strip()
-        
-        # Search
-        for kw in self.SEARCH_KEYWORDS:
-            if query.startswith(kw):
-                return IntentCategory.REALTIME, query.replace(kw, "").strip()
-        
-        # Content/Writing
-        for kw in self.CONTENT_KEYWORDS:
-            if kw in query:
-                return IntentCategory.CONTENT, query
-        
-        # Reminders
-        for kw in self.REMINDER_KEYWORDS:
-            if kw in query:
-                return IntentCategory.REMINDER, query
-        
-        # Window management
-        for kw in self.WINDOW_KEYWORDS:
-            if kw in query:
-                return IntentCategory.WINDOW, query
-        
-        # Screenshot
-        for kw in self.SCREENSHOT_KEYWORDS:
-            if kw in query:
-                return IntentCategory.SCREENSHOT, query
-        
-        # Clipboard
-        for kw in self.CLIPBOARD_KEYWORDS:
-            if kw in query:
-                return IntentCategory.CLIPBOARD, query
-        
-        # Files
-        for kw in self.FILES_KEYWORDS:
-            if kw in query:
-                return IntentCategory.FILES, query
-        
-        # Download
-        for kw in self.DOWNLOAD_KEYWORDS:
-            if kw in query:
-                return IntentCategory.DOWNLOAD, query
-        
-        # Automation
-        for kw in self.AUTOMATION_KEYWORDS:
-            if kw in query:
-                return IntentCategory.AUTOMATION, query
-        
-        # Code
-        for kw in self.CODE_KEYWORDS:
-            if kw in query:
-                return IntentCategory.CODE, query
-        
-        # Realtime
-        for kw in self.REALTIME_KEYWORDS:
-            if kw in query:
-                return IntentCategory.REALTIME, query
-        
-        # Default to general
-        return IntentCategory.GENERAL, query
 
 
 class FridayAgent:
@@ -331,8 +160,11 @@ class FridayAgent:
     def __init__(self, config: Optional[Dict] = None):
         # Merge provided config with LLM config
         from backend.config import get_llm_config
+        from backend.agent.tool_dispatcher import ToolDispatcher
+        from backend.core.session_memory import get_session_memory
         
         self.llm_config = get_llm_config()
+        self._mem = get_session_memory()
         
         # Use provided config as override, but prefer LLM config values
         self.config = {
@@ -345,12 +177,23 @@ class FridayAgent:
         }
         
         # Store last screenshot path for "open screenshot" command
-        self.last_screenshot_path = None
+        self.last_screenshot_path = self._mem.last_screenshot_path
+        self._last_search_results: List[Dict[str, Any]] = list(self._mem.last_search_results or [])
+        self._last_search_query: Optional[str] = self._mem.last_search_query
+        self._last_search_cursor = self._mem.last_search_cursor
+        self._last_download_candidates: List[Dict[str, Any]] = list(self._mem.last_download_candidates or [])
+        self._last_download_query: Optional[str] = self._mem.last_download_query
+        self._last_downloaded_path: Optional[str] = self._mem.last_downloaded_path  # Store path for "open that"
+        self._last_source: str = self._mem.last_source  # Track source (text/voice) for speech optimization
         
         if config:
             self.config.update(config)
         
         self._init_components()
+        self.dispatcher = ToolDispatcher(self)
+        
+        # Pending confirmation for voice confirmation
+        self._pending_confirmation = None
     
     def _init_components(self):
         """Initialize all components lazily."""
@@ -360,8 +203,80 @@ class FridayAgent:
         self._agent = None
         self._tools = {}
         
-        # Initialize classifier without LLM client first
-        self.classifier = DecisionClassifier(None)
+    @staticmethod
+    def _normalize_confirmation_text(text: str) -> str:
+        normalized = (text or "").lower().strip()
+        normalized = normalized.replace("don't", "dont")
+        normalized = normalized.replace("do n't", "dont")
+        normalized = normalized.replace("’", "'")
+        normalized = re.sub(r"^(?:hey\s+)?friday[\s,]+\s*", "", normalized)
+        normalized = re.sub(r"^(?:okay|ok|please)\s+", "", normalized)
+        normalized = re.sub(r"\s+(?:please|friday|boss)$", "", normalized)
+        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+        return re.sub(r"\s+", " ", normalized).strip()
+
+    @classmethod
+    def parse_confirmation_response(cls, text: str) -> Optional[bool]:
+        """Return True/False for strict confirmation replies, None otherwise."""
+        normalized = cls._normalize_confirmation_text(text)
+        if not normalized:
+            return None
+
+        # Negative must win.  This prevents "don't do it" from matching "do it".
+        if normalized in _CONFIRMATION_NEGATIVE:
+            return False
+        if normalized in _CONFIRMATION_AFFIRMATIVE:
+            return True
+        return None
+
+    def has_pending_confirmation(self) -> bool:
+        return bool(self._pending_confirmation)
+
+    def _describe_confirmation_action(self, tool_name: str, args: str = "") -> str:
+        target = (args or "").strip()
+        label_template = _CONFIRMATION_TOOL_LABELS.get(tool_name, tool_name.replace("_", " "))
+        if "{target}" in label_template:
+            target = target or "that"
+            return label_template.format(target=target)
+        return label_template
+
+    def _confirmation_prompt(self, tool_name: str, args: str = "") -> str:
+        action_label = self._describe_confirmation_action(tool_name, args)
+        return (
+            f"I can {action_label}, but I need your confirmation first. "
+            "Say yes to continue, or no to cancel."
+        )
+
+    def _confirmation_cancelled_response(self) -> str:
+        return "Cancelled. I won't do that."
+
+    def _handle_confirmation_required(self, raw_result: str, pending_action: str) -> str:
+        payload = raw_result[len("CONFIRMATION_REQUIRED:"):].strip()
+        tool_name, _, args = payload.partition(":")
+        tool_name = tool_name.strip()
+        self._pending_confirmation = pending_action
+        return self._confirmation_prompt(tool_name, args)
+
+    def _is_chat_intent(self, intent_name: str) -> bool:
+        if not intent_name:
+            return False
+        return intent_name in _CONVERSATIONAL_MODES or intent_name in {
+            "chat",
+            "chat_low_confidence",
+            "llm_brain",
+            "negated_command",
+        }
+
+    def _remember_interaction(self, user_input: str, response: str, intent_name: str) -> None:
+        if not user_input or not response or self._is_chat_intent(intent_name):
+            return
+        if response in {"FRIDAY_SLEEP", "Reading the full response.", "There is no previous response to read."}:
+            return
+        try:
+            self._mem.commit_interaction(user_input, response)
+        except Exception as exc:
+            logger.debug("[FridayAgent] Could not commit interaction to memory: %s", exc)
+
     
     @property
     def llm_client(self):
@@ -371,10 +286,8 @@ class FridayAgent:
                 from openai import OpenAI
                 client_config = self.llm_config.get_openai_client_config()
                 self._llm_client = OpenAI(**client_config)
-                # Update classifier with client
-                self.classifier.llm_client = self._llm_client
             except Exception as e:
-                logger.warning(f"Could not initialize LLM client: {e}")
+                logger.warning("Could not initialize LLM client: %s", e, exc_info=True)
         return self._llm_client
     
     @property
@@ -408,102 +321,167 @@ class FridayAgent:
             )
         return self._agent
     
-    def process(self, user_input: str, return_intent: bool = False):
+    def process(self, user_input: str, source: str = "text", return_intent: bool = False, stream: bool = False):
         """
-        Process user input and return response.
-        Deterministic routing handles simple commands first, then the LLM
-        handles ambiguous or open-ended requests.
-        
+        Process user input and return a response.
+
+        Pipeline:
+          1. Deterministic regex routing — fast, no LLM, handles the majority of commands.
+          2. Brain classification (model.py) — guarded deterministic + LLM semantic fallback.
+             Routes by mode: greeting→chat, capability_query→capabilities list,
+             conversational→chat, direct_command/multi→tool execution.
+          3. LLM handler — only for genuinely ambiguous queries that slipped through.
+
         Args:
-            user_input: Raw user input string
-            return_intent: If True, returns (response, intent_category) tuple
-            
-        Returns:
-            Response string, or tuple (response, intent_category) if return_intent=True
+            user_input: Raw user input string.
+            source: Input source, "text" or "voice" — affects normalization.
+            return_intent: If True, returns (response, intent_name) tuple.
+            stream: If True, returns a generator of speakable chunks.
         """
-        try:
-            # Check for capability queries first (before LLM)
-            user_lower = user_input.lower().strip()
-            capability_keywords = [
-                "what can you do", "what are your capabilities", "what can you help with",
-                "help me", "what do you know", "list your commands", "your capabilities",
-                "what things can you help with", "what can you help me with",
-                "what all can you do", "everything you can do", "show me what you can do"
-            ]
-            if any(kw in user_lower for kw in capability_keywords):
-                return self._get_capabilities_response()
+        if stream:
+            response, intent_name = self.process(
+                user_input,
+                source=source,
+                return_intent=True,
+                stream=False,
+            )
+            generator = self._stream_response_chunks(response)
+            if return_intent:
+                return generator, intent_name
+            return generator
+
+        # Store source for speech optimization
+        self._last_source = source
+        self._mem.last_source = source
+        
+        # Check for pending confirmation (voice confirmation)
+        if hasattr(self, '_pending_confirmation') and self._pending_confirmation:
+            confirmation = self.parse_confirmation_response(user_input)
+
+            if confirmation is True:
+                pending_action = self._pending_confirmation
+                self._pending_confirmation = None
+                response = self._dispatch_or_legacy(pending_action, confirmed=True)
+                if response is None:
+                    response = self._execute_action(pending_action)
+                self._remember_interaction(user_input, response, "confirmed")
+                if return_intent:
+                    return response, "confirmed"
+                return response
             
-            routes = route_simple_intents(user_input, source="text")
+            if confirmation is False:
+                self._pending_confirmation = None
+                response = self._confirmation_cancelled_response()
+                self._remember_interaction(user_input, response, "cancelled")
+                if return_intent:
+                    return response, "cancelled"
+                return response
+
+            response = "I still need a clear yes or no before I do that."
+            if return_intent:
+                return response, "confirmation_pending"
+            return response
+        
+        try:
+            # Guard: "don't open Chrome", "never close that" — send to chat, don't execute
+            if is_negated_command(user_input):
+                response = self._handle_chat(user_input)
+                if return_intent:
+                    return response, "negated_command"
+                return response
+
+            # 1. Deterministic routing — no LLM needed for well-formed commands
+            routes = route_simple_intents(user_input, source=source)
             if routes:
-                response = self._handle_deterministic_routes(routes)
+                response = self._handle_deterministic_routes(routes, confirmed=False)
                 intent_name = ", ".join(route.canonical_action for route in routes)
             else:
-                brain_actions = self._classify_with_brain(user_input)
-                actionable_brain_actions = [
-                    action for action in brain_actions if not action.lower().startswith("general")
-                ]
-
-                if actionable_brain_actions and all(
-                    action == "FRIDAY_SLEEP" or action.startswith(SAFE_BRAIN_ACTION_PREFIXES)
-                    for action in actionable_brain_actions
-                ):
-                    response = self._handle_brain_actions(actionable_brain_actions)
-                    intent_name = ", ".join(actionable_brain_actions)
-                elif brain_actions and all(action.lower().startswith("general") for action in brain_actions):
-                    response = self._handle_chat(user_input)
-                    intent_name = "general"
+                # 2. Brain classification — returns ClassificationDetail with mode + actions
+                detail = self._classify_with_brain(user_input)
+                if detail is not None:
+                    response, intent_name = self._dispatch_brain_detail(user_input, detail, source=source)
                 else:
-                    response = self._handle_with_llm(user_input)
-                    intent_name = "llm_brain"
-                    if response == "FRIDAY_SLEEP":
-                        intent_name = IntentCategory.SYSTEM.value
+                    # 3. Brain unavailable — fall back to LLM handler directly
+                    response = self._handle_with_llm(user_input, source=source)
+                    intent_name = "llm_fallback"
+
+            # Track the last meaningful response so "read the full response"
+            # works from both voice and text command paths.
+            global _last_meaningful_response
+            _META_RESPONSES = frozenset({
+                "Reading the full response.",
+                "There is no previous response to read.",
+                "FRIDAY_SLEEP",
+            })
+            if response and response not in _META_RESPONSES:
+                _last_meaningful_response = response
+                logger.debug("[process] Stored last_meaningful_response (%d chars)", len(response))
+
+            self._remember_interaction(user_input, response, intent_name)
+
             if return_intent:
                 return response, intent_name
             return response
         except Exception as e:
-            logger.error(f"Error processing intent: {e}")
+            logger.exception("Error processing intent")
             err_msg = f"I encountered an error: {str(e)}"
             if return_intent:
                 return err_msg, "error"
             return err_msg
 
-    def _handle_deterministic_routes(self, routes: List[SimpleIntentRoute]) -> str:
+    def _handle_deterministic_routes(self, routes: List[SimpleIntentRoute], confirmed: bool = False) -> str:
         responses: List[str] = []
         for route in routes:
-            result = self._execute_deterministic_route(route)
+            result = self._execute_deterministic_route(route, confirmed=confirmed)
             if result:
+                # Check for confirmation required
+                if result.startswith("CONFIRMATION_REQUIRED:"):
+                    result = self._handle_confirmation_required(result, route.canonical_action)
                 responses.append(result)
         return " | ".join(responses) if responses else "Action executed."
 
-    def _classify_with_brain(self, user_input: str) -> List[str]:
-        model_classify = self.classifier._get_model_classifier()
-        if not model_classify:
-            return []
+    def _stream_response_chunks(self, response: str):
+        """Yield response chunks suitable for low-latency TTS."""
+        if response == "FRIDAY_SLEEP":
+            yield response
+            return
 
-        try:
-            results = model_classify(user_input)
-        except Exception as exc:
-            logger.warning(f"Model.py classification failed inside FridayAgent: {exc}")
-            return []
+        text = str(response or "").strip()
+        if not text:
+            return
 
-        cleaned = [
-            item.strip()
-            for item in results
-            if isinstance(item, str) and item.strip()
-        ]
-        return cleaned
+        chunks = re.split(r"(?<=[.!?])\s+", text)
+        for chunk in chunks:
+            chunk = chunk.strip()
+            if chunk:
+                yield chunk
 
-    def _handle_brain_actions(self, action_lines: List[str]) -> str:
-        responses: List[str] = []
-        for action in action_lines:
-            result = self._execute_canonical_brain_action(action)
-            if result:
-                responses.append(result)
-        return " | ".join(responses) if responses else "Action executed."
+    def _sync_agent_state_from_memory(self) -> None:
+        self.last_screenshot_path = self._mem.last_screenshot_path
+        self._last_search_query = self._mem.last_search_query
+        self._last_search_results = list(self._mem.last_search_results or [])
+        self._last_search_cursor = self._mem.last_search_cursor
+        self._last_download_query = self._mem.last_download_query
+        self._last_download_candidates = list(self._mem.last_download_candidates or [])
+        self._last_downloaded_path = self._mem.last_downloaded_path
 
-    def _execute_canonical_brain_action(self, action: str) -> Optional[str]:
+    def _dispatch_or_legacy(self, action: str, confirmed: bool = False) -> Optional[str]:
+        """Prefer ToolDispatcher, with small legacy fallbacks for agent-only actions."""
+        action = (action or "").strip()
+        if not action:
+            return None
+
         if action == "FRIDAY_SLEEP":
             return "FRIDAY_SLEEP"
+
+        if action == "READ_FULL_RESPONSE":
+            global _last_meaningful_response
+            if _last_meaningful_response:
+                logger.info("[READ_FULL] Speaking full response (%d chars)", len(_last_meaningful_response))
+                from backend.core.tts import speak
+                speak(_last_meaningful_response, summarize=False)
+                return "Reading the full response."
+            return "There is no previous response to read."
 
         if action.startswith("system_info "):
             metric = action.replace("system_info", "", 1).strip() or "summary"
@@ -512,31 +490,174 @@ class FridayAgent:
         if action.startswith("realtime "):
             return self._handle_realtime(action.replace("realtime", "", 1).strip())
 
+        if action in {"system get_date", "system get_day"}:
+            return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
+
+        if action.startswith("files "):
+            return self._handle_files(action[len("files "):].strip())
+
+        if action == "search more_results":
+            return self._show_more_results()
+
+        try:
+            if confirmed:
+                result = self.dispatcher.dispatch(action, confirmed=True)
+            else:
+                result = self.dispatcher.dispatch(action)
+        except Exception as exc:
+            logger.warning("[FridayAgent] Dispatcher failed for %s: %s", action, exc)
+            result = None
+
+        if result:
+            self._sync_agent_state_from_memory()
+            if result.startswith("CONFIRMATION_REQUIRED:"):
+                return self._handle_confirmation_required(result, action)
+            if result == "Success.":
+                if action.startswith("search ") and self._last_search_results:
+                    for_speech = getattr(self, '_last_source', 'text') == 'voice'
+                    return self._summarize_search_results(for_speech=for_speech)
+                if action.startswith("download download_from_query ") and self._last_download_candidates:
+                    for_speech = getattr(self, '_last_source', 'text') == 'voice'
+                    return self._summarize_download_candidates(self._last_download_candidates, for_speech=for_speech)
+                if action.startswith("download download_from_cache ") and self._last_downloaded_path:
+                    return f"Downloaded to: {self._last_downloaded_path}"
+            return result
+
+        if action.startswith("download "):
+            return self._handle_download(action[len("download "):].strip())
+
         if action.startswith("system "):
-            return self._handle_system(action.replace("system", "", 1).strip())
+            legacy_result = self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
+            if isinstance(legacy_result, str) and legacy_result.startswith("CONFIRMATION_REQUIRED:"):
+                return self._handle_confirmation_required(legacy_result, action)
+            return legacy_result
 
-        return self._execute_action(action)
+        if action.startswith("clipboard "):
+            return self._handle_clipboard(action[len("clipboard "):].strip())
 
-    def _execute_deterministic_route(self, route: SimpleIntentRoute) -> Optional[str]:
-        action = route.canonical_action
-
-        if action == "FRIDAY_SLEEP":
-            return "FRIDAY_SLEEP"
-
-        if action.startswith("system_info "):
-            metric = route.target or "summary"
-            return self._format_system_info(metric)
-
-        if action.startswith("realtime "):
-            return self._handle_realtime(action.replace("realtime", "", 1).strip())
+        if action.startswith("automation "):
+            return self._handle_automation(action[len("automation "):].strip())
 
         if action.startswith("screenshot "):
             return self._handle_screenshot(action)
 
-        if action.startswith("system "):
-            return self._handle_system(action.replace("system", "", 1).strip())
-
         return self._execute_action(action)
+
+    def _classify_with_brain(self, user_input: str):
+        """Classify using the brain (model.py). Returns ClassificationDetail or None on failure."""
+        try:
+            from backend.core.model import classify_query_detailed
+            return classify_query_detailed(user_input)
+        except Exception as exc:
+            logger.warning("Brain classification failed: %s", exc, exc_info=True)
+            return None
+
+    def _handle_brain_actions(self, action_lines: List[str]) -> str:
+        responses: List[str] = []
+        for action in action_lines:
+            result = self._execute_canonical_brain_action(action)
+            if result:
+                if result.startswith("CONFIRMATION_REQUIRED:"):
+                    result = self._handle_confirmation_required(result, action)
+                responses.append(result)
+        return " | ".join(responses) if responses else "Action executed."
+
+    def _execute_canonical_brain_action(self, action: str) -> Optional[str]:
+        if action.startswith("google search "):
+            action = f"search search {action[len('google search '):].strip()}"
+
+        if action.startswith("bing search "):
+            action = f"search bing_search {action[len('bing search '):].strip()}"
+
+        if action.startswith("youtube search "):
+            action = f"search youtube_search {action[len('youtube search '):].strip()}"
+
+        if action.startswith("code "):
+            return self._handle_code(action[len("code "):].strip())
+
+        return self._dispatch_or_legacy(action)
+
+    def _action_matches_query(self, action: str, query: str) -> bool:
+        try:
+            from backend.core.model import action_matches_prompt
+            return action_matches_prompt(action, query)
+        except Exception as exc:
+            logger.debug("[FridayAgent] Action safety check failed for %s: %s", action, exc)
+            return True
+
+    def _dispatch_brain_detail(self, user_input: str, detail, source: str = "text") -> tuple:
+        """Route a ClassificationDetail to the correct handler."""
+        mode = detail.mode
+        actions = list(detail.actions)
+
+        # Pure conversational — send straight to chatbot, no action execution
+        if mode in _CONVERSATIONAL_MODES:
+            return self._handle_chat(user_input), mode
+
+        # Capability question — return capabilities list without LLM call
+        if mode in _CAPABILITY_MODES:
+            return self._get_capabilities_response(), mode
+
+        # Low-confidence semantic result → chat is safer than a blind execution attempt
+        if detail.confidence == "low" and detail.mode == "semantic":
+            return self._handle_chat(user_input), "chat_low_confidence"
+
+        # Executable modes: direct_command, direct_query, mixed_or_multi, semantic
+        actionable = [
+            a for a in actions
+            if not any(a.startswith(pfx) for pfx in NON_EXECUTABLE_PREFIXES)
+            and a != "general"
+        ]
+        actionable = [
+            a for a in actionable
+            if self._action_matches_query(a, user_input)
+        ]
+
+        if actionable and all(
+            a == "FRIDAY_SLEEP" or a.startswith(SAFE_BRAIN_ACTION_PREFIXES)
+            for a in actionable
+        ):
+            return self._handle_brain_actions(actionable), ", ".join(actionable)
+
+        # All actions were conversational / general — go to chatbot
+        if not actionable:
+            return self._handle_chat(user_input), "chat"
+
+        # Mixed or unrecognized — let the full LLM handler decide
+        return self._handle_with_llm(user_input, source=source), "llm_brain"
+
+    def _validate_llm_actions(self, action_lines: List[str], query: str) -> List[str]:
+        """Filter LLM-suggested actions that don't match the query intent."""
+        if not action_lines:
+            return action_lines
+        query_lower = query.lower()
+        validated = []
+        for action in action_lines:
+            action_lower = action.lower()
+            if not self._action_matches_query(action, query):
+                continue
+            # Screenshot: query must contain the word "screenshot"
+            if "screenshot" in action_lower or "take_screenshot" in action_lower:
+                if "screenshot" not in query_lower:
+                    continue
+            # Sleep: require an explicit sleep phrase
+            if "friday_sleep" in action_lower:
+                if not any(phrase in query_lower for phrase in _SLEEP_PHRASES):
+                    continue
+            # open_app: block if the query is clearly a capability question
+            if "open_app" in action_lower or action_lower.startswith("open "):
+                if _CAPABILITY_QUERY_RE.search(query_lower):
+                    continue
+            validated.append(action)
+        return validated
+
+    def _execute_deterministic_route(self, route: SimpleIntentRoute, confirmed: bool = False) -> Optional[str]:
+        action = route.canonical_action
+
+        # Capability queries detected by the deterministic router
+        if route.matched_rule == "capabilities":
+            return self._get_capabilities_response()
+        return self._dispatch_or_legacy(action, confirmed=confirmed)
 
     def _format_system_info(self, metric: str = "summary") -> str:
         from backend.tools.system import system_info
@@ -575,7 +696,7 @@ class FridayAgent:
 
 **Screenshots**
 - Take: "screenshot", "take a screenshot"
-- Open: "open the latest screenshot", "open screenshot 2"
+- Open: "open the latest screenshot"
 - Delete: "delete screenshot", "delete all screenshots"
 - List: "list screenshots"
 
@@ -583,53 +704,38 @@ class FridayAgent:
 - Time/Date: "what's the time?", "what day is it?"
 - System: "system info", "cpu usage", "battery status"
 - Web: "search for python tutorial", "who is Elon Musk"
+- Media: "find cat images", "find python cheatsheet pdf", "download result 2"
 
-**More**
-- Control media (play/pause), clipboard, files, code"""
+**Clipboard**
+- Read: "read my clipboard", "what's on my clipboard", "show clipboard"
+- Copy: "copy hello world to clipboard"
+- History: "show clipboard history"
+
+**Files** (user folders only)
+- List: "list my downloads", "show files in documents", "list desktop"
+- Create: "create folder my project"
+
+**Keyboard Shortcuts**
+- "press ctrl c", "press ctrl v", "press ctrl z", "alt tab", "lock screen", "show desktop", "open task manager"
+
+**Code Generation**
+- "write a python script to rename files", "create a REST API in node.js", "plan a web scraper" """
     
-    def _execute_single_intent(self, category: IntentCategory, action: str) -> Optional[str]:
-        """Execute a single intent and return response."""
-        try:
-            if category == IntentCategory.OPEN:
-                return self._handle_open(action)
-            elif category == IntentCategory.CLOSE:
-                return self._handle_close(action)
-            elif category == IntentCategory.SYSTEM:
-                return self._handle_system(action)
-            elif category == IntentCategory.SCREENSHOT:
-                return self._handle_screenshot(action)
-            elif category == IntentCategory.REALTIME:
-                return self._handle_realtime(action)
-            elif category == IntentCategory.YOUTUBE:
-                return self._handle_youtube(action)
-            elif category == IntentCategory.FILES:
-                return self._handle_files(action)
-            elif category == IntentCategory.DOWNLOAD:
-                return self._handle_download(action)
-            elif category == IntentCategory.AUTOMATION:
-                return self._handle_automation(action)
-            elif category == IntentCategory.CODE:
-                return self._handle_code(action)
-            elif category == IntentCategory.WINDOW:
-                return self._handle_window(action)
-            elif category == IntentCategory.CLIPBOARD:
-                return self._handle_clipboard(action)
-            # GENERAL falls through to chatbot
-            return None
-        except Exception as e:
-            logger.error(f"Error executing intent: {e}")
-            return None
     
     def _handle_time(self, query: str) -> str:
         """Handle time queries - completely free!"""
         from datetime import datetime
         
+        query_lower = query.lower()
         now = datetime.now()
         time_str = now.strftime("%I:%M %p")
-        date_str = now.strftime("%A, %B %d, %Y")
+        date_str = now.strftime("%B %d, %Y")
+        day_str = now.strftime("%A")
         
-        if "date" in query.lower():
-            return f"Today is {date_str}."
+        if "date" in query_lower or "month" in query_lower or "year" in query_lower:
+            return f"Today's date is {date_str}."
+        if "day" in query_lower or "today" in query_lower:
+            return f"Today is {day_str}."
         return f"The current time is {time_str}."
     
     def _handle_weather(self, query: str) -> str:
@@ -670,11 +776,11 @@ class FridayAgent:
                 return f"Weather in {location_name}: {weather}. Temperature: {temp_c}°C ({temp_f}°F). Humidity: {humidity}%."
             else:
                 return "Could not fetch weather data."
-        except Exception as e:
-            logger.error(f"Weather error: {e}")
+        except Exception:
+            logger.exception("Weather error")
             return "Weather service is currently unavailable."
     
-    def _handle_system(self, action: str) -> str:
+    def _handle_system(self, action: str, confirmed: bool = False) -> str:
         """Handle system control commands."""
         from backend.tools.system import (
             adjust_volume, adjust_brightness, mute_audio,
@@ -749,13 +855,18 @@ class FridayAgent:
                     f"Brightness decreased to {new_level}%."
                     if result.get("success")
                     else f"Failed to decrease brightness.{_tool_error_suffix(result)}"
-                )
+)
         
+        # Check for confirmation-required actions
         if "shutdown" in action_lower or "shut down" in action_lower:
+            if not confirmed:
+                return "CONFIRMATION_REQUIRED:shutdown_pc"
             result = shutdown_pc()
             return "Shutting down." if result.get("success") else "Failed to shutdown."
         
         if "restart" in action_lower or "reboot" in action_lower:
+            if not confirmed:
+                return "CONFIRMATION_REQUIRED:restart_pc"
             result = restart_pc()
             return "Restarting." if result.get("success") else "Failed to restart."
         
@@ -777,6 +888,21 @@ class FridayAgent:
                        f"CPU: {info['cpu_percent']}% | "
                        f"RAM: {info['memory_percent']}% | "
                        f"Battery: {info.get('battery', 'N/A')}%")
+        
+        if action_lower == "get_time" or action_lower in ["time", "what time", "tell me the time"]:
+            from datetime import datetime
+            now = datetime.now()
+            return f"The current time is {now.strftime('%I:%M %p')}."
+        
+        if action_lower == "get_date" or "date" in action_lower:
+            from datetime import datetime
+            now = datetime.now()
+            return f"Today's date is {now.strftime('%B %d, %Y')}."
+
+        if action_lower == "get_day" or "day" in action_lower:
+            from datetime import datetime
+            now = datetime.now()
+            return f"Today is {now.strftime('%A')}."
         
         return "System command not recognized."
     
@@ -825,12 +951,248 @@ class FridayAgent:
         
         result = close_app(target.strip())
         return f"Closing {target}." if result.get("success") else f"Could not close: {target}"
+
+    def _remember_search_results(self, query: str, results: List[Dict[str, Any]]) -> None:
+        self._last_search_query = query
+        self._last_search_results = list(results or [])
+        self._last_search_cursor = 0
+        self._mem.remember_search_results(query, results or [])
+        self._mem.remember_download_candidates(query, results or [])
+    
+    def _open_search_result(self, result_num: str) -> str:
+        """Open cached search result in browser."""
+        try:
+            index = int(result_num) - 1  # 0-based
+        except ValueError:
+            return f"Invalid result number: {result_num}"
+        
+        if not self._last_search_results:
+            return "No active search results. Search first."
+        
+        if index < 0 or index >= len(self._last_search_results):
+            return f"Result {result_num} not found. Available: 1-{len(self._last_search_results)}"
+        
+        result = self._last_search_results[index]
+        url = result.get("href") or result.get("url")
+        title = result.get("title", "Result")
+        
+        if not url:
+            return f"Result {result_num} has no URL."
+        
+        # Open in browser
+        import webbrowser
+        webbrowser.open(url)
+        return f"Opened: {title}"
+    
+    def _show_more_results(self) -> str:
+        """Show more search results (pagination)."""
+        if not self._last_search_results:
+            return "No active search results."
+        
+        self._last_search_cursor += 5
+        if self._last_search_cursor >= len(self._last_search_results):
+            self._last_search_cursor = len(self._last_search_results) - 5
+            return "No more results."
+        
+        return self._summarize_search_results()
+    
+    def _download_search_result(self, result_num: str) -> str:
+        """Download specific search result from cache."""
+        from backend.tools.downloader import download_from_cache
+        
+        try:
+            index = int(result_num)
+        except ValueError:
+            return f"Invalid result number: {result_num}"
+        
+        result = download_from_cache(index)
+        
+        if result.get("success"):
+            path = result.get("path", "file")
+            self._last_downloaded_path = result.get("path")
+            self._mem.last_downloaded_path = self._last_downloaded_path
+            return f"Downloaded to: {path}"
+        
+        # Need clarification
+        if result.get("needs_clarification"):
+            options = result.get("options", [])
+            options_text = "\n".join(options)
+            return f"Which result?\n{options_text}"
+        
+        return f"Download failed: {result.get('error', 'Unknown error')}"
+
+    def _remember_download_candidates(self, query: str, candidates: List[Dict[str, Any]]) -> None:
+        self._last_download_query = query
+        self._last_download_candidates = list(candidates or [])
+        self._mem.remember_download_candidates(query, candidates or [])
+
+    def _format_result_snippet(self, item: Dict[str, Any]) -> str:
+        title = item.get("title") or item.get("url") or "Untitled"
+        domain = item.get("domain") or ""
+        snippet = (item.get("snippet") or item.get("body") or "").strip()
+        summary = f"{title} ({domain})" if domain else title
+        if snippet:
+            summary += f" - {snippet[:90]}"
+        return summary
+
+    def _summarize_search_results(self, *, show_more: bool = False, limit: int = 3, for_speech: bool = False) -> str:
+        if not self._last_search_results:
+            return "I don't have an active search result list yet."
+
+        start = self._last_search_cursor if show_more else 0
+        items = self._last_search_results[start:start + limit]
+        if not items:
+            return "There are no more saved search results."
+
+        self._last_search_cursor = start + len(items)
+        
+        # Short response for TTS - just say count
+        if for_speech:
+            total = len(self._last_search_results)
+            remaining = total - self._last_search_cursor
+            if remaining > 0:
+                return f"Found {total} results. {remaining} more available. Check the screen to view them."
+            return f"Found {total} results. Check the screen to view them."
+        
+        # Full response for text display
+        joined = " | ".join(
+            f"{start + index}. {self._format_result_snippet(item)}"
+            for index, item in enumerate(items, start=1)
+        )
+        if self._last_search_cursor < len(self._last_search_results):
+            return f"I found these results: {joined}. Say show more results if you want the next set."
+        return f"I found these results: {joined}."
+
+    def _extract_requested_extension(self, query: str) -> Optional[str]:
+        lowered = query.lower()
+        for extension in (
+            "pdf",
+            "docx",
+            "doc",
+            "pptx",
+            "ppt",
+            "xlsx",
+            "xls",
+            "csv",
+            "txt",
+            "zip",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+        ):
+            if re.search(rf"\b{re.escape(extension)}\b", lowered):
+                return extension
+        return None
+
+    def _infer_download_kind(self, query: str) -> str:
+        lowered = query.lower()
+        if any(word in lowered for word in ("image", "images", "picture", "pictures", "photo", "photos", "wallpaper", "icon", "logo")):
+            return "image"
+        requested_extension = self._extract_requested_extension(lowered)
+        if requested_extension in {"png", "jpg", "jpeg", "gif", "webp"}:
+            return "image"
+        return "file"
+
+    def _summarize_download_candidates(self, candidates: List[Dict[str, Any]], for_speech: bool = False) -> str:
+        if not candidates:
+            return "I couldn't find any download candidates."
+
+        # Short speech response
+        if for_speech:
+            count = len(candidates)
+            total = len(candidates)
+            return f"Found {count} download options. Say download result 1, 2, or 3 to choose one."
+        
+        # Full response for text display
+        top_candidates = candidates[:3]
+        joined = " | ".join(
+            f"{candidate['index']}. {candidate.get('title') or candidate.get('url')} ({candidate.get('domain') or 'unknown source'})"
+            for candidate in top_candidates
+        )
+        return (
+            f"I found these download options: {joined}. "
+            "Say download result 2 to fetch one."
+        )
+
+    def _resolve_download_candidate_reference(self, action: str) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if not self._last_download_candidates and self._mem.last_download_candidates:
+            self._sync_agent_state_from_memory()
+
+        if not self._last_download_candidates:
+            return None, "I don't have any saved download candidates yet."
+
+        lowered = action.lower()
+        requested_ext = self._extract_requested_extension(lowered)
+
+        result_match = re.search(r"\bresult\s+(\d+)\b", lowered)
+        if result_match:
+            requested_index = int(result_match.group(1))
+            candidate = next(
+                (item for item in self._last_download_candidates if item.get("index") == requested_index),
+                None,
+            )
+            if not candidate:
+                return None, f"I couldn't find saved result {requested_index}."
+            if requested_ext and candidate.get("file_ext") != requested_ext:
+                return None, f"Saved result {requested_index} is not a {requested_ext} file."
+            return candidate, None
+
+        ordinal_match = re.search(r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\b", lowered)
+        if not ordinal_match:
+            return None, "Please tell me which saved result to download."
+
+        filtered_candidates = [
+            item for item in self._last_download_candidates
+            if not requested_ext or item.get("file_ext") == requested_ext
+        ]
+        requested_index = _ORDINAL_INDEX.get(ordinal_match.group(1), 1)
+        if requested_index > len(filtered_candidates):
+            return None, "I couldn't find that saved download option."
+        return filtered_candidates[requested_index - 1], None
+
+    def _handle_search_request(self, query: str, *, provider: str = "auto", kind: str = "web") -> str:
+        from backend.tools.search import file_search, image_search, search
+
+        cleaned_query = query.strip()
+        if not cleaned_query:
+            return "Search query is missing."
+
+        if kind == "image":
+            result = image_search(cleaned_query, provider=provider, max_results=5)
+        elif kind == "file":
+            result = file_search(
+                cleaned_query,
+                provider=provider,
+                max_results=5,
+                file_ext=self._extract_requested_extension(cleaned_query),
+            )
+        else:
+            result = search(cleaned_query, kind="web", provider=provider, max_results=5)
+
+        if not result.get("success"):
+            return f"Search failed: {result.get('error', 'No results found.')}"
+
+        self._remember_search_results(cleaned_query, result.get("results", []))
+        # Use short speech response for voice, full for text
+        for_speech = getattr(self, '_last_source', 'text') == 'voice'
+        return self._summarize_search_results(for_speech=for_speech)
     
     def _handle_realtime(self, query: str) -> str:
         """Handle realtime/search queries."""
-        from backend.tools.search import web_search, wikipedia_search, news_search
+        from backend.tools.search import news_search, wikipedia_search
         
         query_lower = query.strip().lower()
+
+        if query_lower in {"show more results", "more results", "show more"}:
+            return self._summarize_search_results(show_more=True)
+
+        if query_lower.startswith("image search "):
+            return self._handle_search_request(query[len("image search "):].strip(), kind="image")
+
+        if query_lower.startswith("file search "):
+            return self._handle_search_request(query[len("file search "):].strip(), kind="file")
         
         # Catch time queries (misclassified as realtime)
         if any(kw in query_lower for kw in ["time", "clock", "what time"]):
@@ -843,12 +1205,14 @@ class FridayAgent:
         if any(kw in query_lower for kw in ["weather", "temperature", "forecast", "sunny", "rainy"]):
             return self._handle_weather(query)
         
-        # Check for Wikipedia
+        # Check for Wikipedia — fall back to web search if Wikipedia has no article
         if "who is" in query_lower or "what is" in query_lower or "explain" in query_lower:
             topic = query_lower.replace("who is", "").replace("what is", "").replace("explain", "").strip()
             result = wikipedia_search(topic)
             if result.get("success"):
                 return result["summary"]
+            # Wikipedia had nothing — do a web search on the topic instead
+            return self._handle_search_request(topic, provider="auto", kind="web")
         
         # Check for news
         if "news" in query_lower:
@@ -857,31 +1221,25 @@ class FridayAgent:
                 if result["results"]:
                     return f"Top news: {result['results'][0]['title']}"
         
-        # Regular web search
-        result = web_search(query)
-        if result.get("success") and result["results"]:
-            top = result["results"][0]
-            return f"{top['title']}: {top['body'][:200]}..."
-        
-        return "Search failed."
+        normalized_query = query.strip()
+        if query_lower.startswith("search for "):
+            normalized_query = query[11:].strip()
+        elif query_lower.startswith("search "):
+            normalized_query = query[7:].strip()
+
+        return self._handle_search_request(normalized_query, provider="auto", kind="web")
     
     def _handle_youtube(self, query: str) -> str:
-        """Handle YouTube search."""
-        from backend.tools.search import youtube_search
-        from backend.tools.apps import open_url
+        """Handle YouTube search - opens in browser."""
+        from backend.tools.search import youtube_search_and_open
         
         query = query.strip()
+        result = youtube_search_and_open(query)
         
-        # First search
-        result = youtube_search(query)
+        if result.get("success"):
+            return f"Opened YouTube search for '{query}' in browser."
         
-        if result.get("success") and result["results"]:
-            # Open first result
-            video_url = result["results"][0]["href"]
-            open_url(video_url)
-            return f"Playing: {result['results'][0]['title']}"
-        
-        return "No videos found."
+        return f"No videos found. {result.get('error', '')}"
     
     def _handle_image(self, prompt: str) -> str:
         """Handle image generation."""
@@ -900,7 +1258,7 @@ class FridayAgent:
             result = self.smolagent.run(query)
             return str(result)
         except Exception as e:
-            logger.error(f"Agent error: {e}")
+            logger.exception("Agent error")
             return f"Agent error: {str(e)}. Falling back to chatbot."
     
     def _handle_content(self, query: str) -> str:
@@ -1116,191 +1474,263 @@ class FridayAgent:
     def _handle_clipboard(self, action: str) -> str:
         """Handle clipboard commands."""
         from backend.tools.clipboard import read_clipboard, write_clipboard, get_clipboard_history
-        
-        action_lower = action.lower()
-        
-        if "read" in action_lower or "show" in action_lower or "what" in action_lower:
-            content = read_clipboard()
-            if content:
-                return f"Clipboard: {content[:200]}"
-            return "Clipboard is empty."
-        
-        if "history" in action_lower:
+
+        action_lower = action.lower().strip()
+
+        if action_lower in {"history", "log", "past"}:
             history = get_clipboard_history()
             if history:
-                return f"Clipboard history: {'; '.join(history[-3:])}"
-            return "No clipboard history."
-        
-        # If there's a target like "copy X", extract it
-        if "copy" in action_lower:
-            # Extract what to copy from action
-            text = action_lower.replace("copy", "").strip()
-            if text:
-                write_clipboard(text)
-                return f"Copied to clipboard: {text}"
-        
-        return "Clipboard command not recognized."
+                entries = list(history)[-5:]
+                lines = "\n".join(f"  {i+1}. {e[:80]}" for i, e in enumerate(entries))
+                return f"Recent clipboard items:\n{lines}"
+            return "No clipboard history available."
+
+        if action_lower.startswith(("write ", "copy ", "write_clipboard ")):
+            payload = re.sub(r"^(?:write_clipboard|write|copy)\s+", "", action, flags=re.IGNORECASE).strip()
+            if not payload:
+                return "No text provided to copy."
+            result = write_clipboard(payload)
+            if isinstance(result, dict):
+                if result.get("success"):
+                    return f"Copied to clipboard: {payload[:80]}"
+                return f"Could not write to clipboard: {result.get('error')}"
+            if result:
+                return f"Copied to clipboard: {payload[:80]}"
+            return "Could not write to clipboard."
+
+        # Default: read clipboard
+        content = read_clipboard()
+        if content:
+            preview = content[:300]
+            suffix = "…" if len(content) > 300 else ""
+            return f"Clipboard contains: {preview}{suffix}"
+        return "Clipboard is empty."
     
     def _handle_files(self, action: str) -> str:
-        """Handle file operations."""
-        from backend.tools.files import (
-            read_file, write_file, delete_file,
-            list_directory, create_directory, file_exists
-        )
-        
-        action_lower = action.lower()
-        
-        # List files/directory - check for drive letters or paths
-        if "list" in action_lower or "show files" in action_lower or "what files" in action_lower or "files in" in action_lower:
-            import os
-            
-            # Extract path from command
-            path = None
-            
-            # Check for drive letters (c drive, d drive, etc.)
-            if "c:" in action_lower or "c drive" in action_lower:
-                path = "C:/"
-            elif "d:" in action_lower or "d drive" in action_lower:
-                path = "D:/"
-            elif "e:" in action_lower or "e drive" in action_lower:
-                path = "E:/"
-            elif "downloads" in action_lower:
-                path = os.path.expanduser("~/Downloads")
-            elif "desktop" in action_lower:
-                path = os.path.expanduser("~/Desktop")
-            elif "documents" in action_lower:
-                path = os.path.expanduser("~/Documents")
-            
-            # Default to Downloads if no specific path found
-            if path is None:
-                path = os.path.expanduser("~/Downloads")
-            
-            result = list_directory(path)
+        """Handle file operations (user-safe directories only)."""
+        import os
+        from pathlib import Path
+        from backend.tools.files import list_directory, create_directory
+
+        action_lower = action.lower().strip()
+
+        _DIR_MAP = {
+            "downloads": Path.home() / "Downloads",
+            "documents": Path.home() / "Documents",
+            "desktop":   Path.home() / "Desktop",
+            "pictures":  Path.home() / "Pictures",
+            "music":     Path.home() / "Music",
+            "videos":    Path.home() / "Videos",
+        }
+
+        # list <dir>
+        if action_lower.startswith("list"):
+            tail = action_lower[4:].strip()
+            target_path = _DIR_MAP.get(tail, _DIR_MAP["downloads"])
+            result = list_directory(str(target_path))
             if result.get("success"):
-                items = result.get("items", [])[:10]
-                names = [i["name"] for i in items]
-                return f"Files in {path}: {', '.join(names)}"
+                items = result.get("items", [])
+                if not items:
+                    return f"No files found in {target_path.name}."
+                names = [i["name"] for i in items[:15]]
+                total = len(result["items"])
+                suffix = f" (showing 15 of {total})" if total > 15 else ""
+                return f"Files in {target_path.name}{suffix}: {', '.join(names)}"
             return f"Could not list directory: {result.get('error')}"
-        
-        # Create folder
-        if "create folder" in action_lower or "make folder" in action_lower:
-            # Extract folder name
-            folder_name = action_lower.replace("create folder", "").replace("make folder", "").strip()
-            if folder_name:
-                import os
-                path = os.path.join(os.path.expanduser("~"), folder_name)
-                result = create_directory(path)
-                if result.get("success"):
-                    return f"Created folder: {folder_name}"
-                return f"Failed: {result.get('error')}"
-        
-        return "File command not recognized. Try: list files, create folder."
+
+        # create folder <name> — only inside Downloads by default
+        if action_lower.startswith(("create folder", "make folder", "new folder")):
+            folder_name = re.sub(
+                r"^(?:create|make|new)\s+folder\s*", "", action, flags=re.IGNORECASE
+            ).strip()
+            # Defense-in-depth: reject folder names with path separators
+            if not folder_name or any(c in folder_name for c in (os.sep, "/", "\\", "..")):
+                return "Invalid folder name."
+            target = str(Path.home() / "Downloads" / folder_name)
+            result = create_directory(target)
+            if result.get("success"):
+                return f"Created folder '{folder_name}' in Downloads."
+            return f"Could not create folder: {result.get('error')}"
+
+        return "File command not recognised. Try: 'list downloads', 'list desktop', 'create folder my project'."
     
     def _handle_download(self, action: str) -> str:
         """Handle download commands."""
-        from backend.tools.downloader import download_file, download_youtube, get_download_path
-        
-        action_lower = action.lower()
-        
-        # YouTube download
-        if "youtube" in action_lower or "video" in action_lower or "song" in action_lower:
-            # This would need URL extraction - return a prompt
-            return "For YouTube downloads, please provide the video URL."
-        
-        # Generic URL download
-        if "http://" in action_lower or "https://" in action_lower:
-            # Extract URL
-            urls = re.findall(r'https?://[^\s]+', action_lower)
-            if urls:
-                result = download_file(urls[0])
-                if result.get("success"):
-                    return f"Downloaded: {result.get('filename')} to {result.get('path')}"
-                return f"Download failed: {result.get('error')}"
-        
-        return "For downloads, please provide a URL."
-    
-    def _handle_automation(self, action: str) -> str:
-        """Handle mouse/keyboard automation."""
-        from backend.tools.automation import (
-            mouse_click, mouse_move, type_text, press_key, press_hotkey
+        from backend.tools.downloader import (
+            download_candidate,
+            download_file,
+            download_youtube,
+            find_download_candidates,
         )
         
+        action = action.strip()
         action_lower = action.lower()
+
+        if not action:
+            return "Download query is missing."
+
+        if action_lower.startswith("download_from_query "):
+            action = action[len("download_from_query "):].strip()
+            action_lower = action.lower()
+
+        if action_lower.startswith("download_from_cache "):
+            raw_index = action[len("download_from_cache "):].strip()
+            from backend.tools.downloader import download_from_cache
+            result = download_from_cache(raw_index)
+            if result.get("success"):
+                self._last_downloaded_path = result.get("path")
+                self._mem.last_downloaded_path = self._last_downloaded_path
+                if result.get("message"):
+                    return result["message"]
+                filename = result.get("filename") or result.get("title") or "file"
+                path = result.get("path") or "Downloads"
+                return f"Downloaded {filename} to {path}."
+            return f"Download failed: {result.get('error', 'Unknown error')}"
+
+        if action_lower.startswith("query "):
+            action = action[6:].strip()
+            action_lower = action.lower()
+
+        if "result " in action_lower or re.search(r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\b", action_lower):
+            candidate, error = self._resolve_download_candidate_reference(action_lower)
+            if error:
+                return error
+            result = download_candidate(candidate)
+            if result.get("success"):
+                self._last_downloaded_path = result.get("path")
+                self._mem.last_downloaded_path = self._last_downloaded_path
+                if result.get("message"):
+                    return result["message"]
+                return f"Downloaded {result.get('filename')} to {result.get('path')}."
+            return f"Download failed: {result.get('error')}"
         
-        if "click" in action_lower:
-            if "double" in action_lower:
-                result = mouse_click()
-                return "Clicked." if result.get("success") else f"Failed: {result.get('error')}"
-            
-            # Try to parse coordinates
-            nums = re.findall(r'\d+', action)
-            if len(nums) >= 2:
-                x, y = int(nums[0]), int(nums[1])
-                result = mouse_click(x, y)
-            else:
-                result = mouse_click()
-            return "Clicked." if result.get("success") else f"Failed: {result.get('error')}"
+        # URL-based download — detect YouTube by the URL itself, not the surrounding text
+        if "http://" in action_lower or "https://" in action_lower:
+            urls = re.findall(r'https?://[^\s]+', action)
+            if urls:
+                url = urls[0]
+                if "youtube.com" in url or "youtu.be" in url:
+                    result = download_youtube(url)
+                    if result.get("success"):
+                        self._last_downloaded_path = result.get("path")
+                        self._mem.last_downloaded_path = self._last_downloaded_path
+                        return f"Downloaded {result.get('title')}."
+                    return f"Download failed: {result.get('error')}"
+                result = download_file(url)
+                if result.get("success"):
+                    self._last_downloaded_path = result.get("path")
+                    self._mem.last_downloaded_path = self._last_downloaded_path
+                    return f"Downloaded {result.get('filename')} to {result.get('path')}."
+                return f"Download failed: {result.get('error')}"
         
-        if "type" in action_lower or "write" in action_lower:
-            text = action_lower.replace("type", "").replace("write", "").strip()
-            if text:
-                result = type_text(text)
-                return f"Typed: {text}" if result.get("success") else f"Failed: {result.get('error')}"
-        
-        if "press" in action_lower:
-            key = action_lower.replace("press", "").strip()
-            if key:
-                result = press_key(key)
-                return f"Pressed: {key}" if result.get("success") else f"Failed: {result.get('error')}"
-        
-        return "Automation command not recognized."
+        content_kind = self._infer_download_kind(action)
+        requested_ext = self._extract_requested_extension(action)
+        result = find_download_candidates(
+            action,
+            content_kind=content_kind,
+            file_ext=requested_ext,
+            provider="auto",
+            max_results=5,
+        )
+        if not result.get("success"):
+            return f"Download search failed: {result.get('error', 'No candidates found.')}"
+
+        self._remember_download_candidates(action, result.get("candidates", []))
+        for_speech = getattr(self, '_last_source', 'text') == 'voice'
+        return self._summarize_download_candidates(result.get("candidates", []), for_speech=for_speech)
+    
+    def _handle_automation(self, action: str) -> str:
+        """Handle keyboard automation — safe hotkeys only. Mouse and type_text are blocked."""
+        from backend.tools.automation import press_hotkey
+
+        _SAFE_HOTKEYS: dict[str, tuple] = {
+            "ctrl+c": ("ctrl", "c"),
+            "ctrl+v": ("ctrl", "v"),
+            "ctrl+x": ("ctrl", "x"),
+            "ctrl+z": ("ctrl", "z"),
+            "ctrl+y": ("ctrl", "y"),
+            "ctrl+a": ("ctrl", "a"),
+            "ctrl+f": ("ctrl", "f"),
+            "ctrl+s": ("ctrl", "s"),
+            "ctrl+n": ("ctrl", "n"),
+            "ctrl+t": ("ctrl", "t"),
+            "ctrl+w": ("ctrl", "w"),
+            "ctrl+shift+t": ("ctrl", "shift", "t"),
+            "ctrl+shift+esc": ("ctrl", "shift", "esc"),
+            "alt+tab": ("alt", "tab"),
+            "win+l": ("win", "l"),
+            "win+d": ("win", "d"),
+            "win+shift+s": ("win", "shift", "s"),
+        }
+
+        action_lower = action.lower().strip()
+
+        # Block mouse/type actions regardless of how they arrive
+        if any(w in action_lower for w in ("click", "move", "drag", "type", "write", "scroll")):
+            return (
+                "Mouse and text-input automation commands are not available via voice. "
+                "Use a keyboard shortcut instead."
+            )
+
+        # Expect "hotkey <combo>" from the router
+        combo = action_lower
+        if combo.startswith("hotkey "):
+            combo = combo[len("hotkey "):].strip()
+        if combo.startswith("press_hotkey "):
+            combo = combo[len("press_hotkey "):].strip()
+
+        keys = _SAFE_HOTKEYS.get(combo)
+        if keys:
+            result = press_hotkey(*keys)
+            label = combo.upper()
+            return f"Pressed {label}." if result.get("success") else f"Hotkey failed: {result.get('error')}"
+
+        return (
+            f"Hotkey '{combo}' is not in the allowed list. "
+            "Supported: ctrl+c/v/z/a/s/f/n, alt+tab, win+l, and more."
+        )
     
     def _handle_code(self, query: str) -> str:
-        """Handle code generation and execution."""
-        from backend.tools.code import create_code_file, execute_code
-        
-        query_lower = query.lower()
-        
-        # Check if user wants to run code
-        if "run" in query_lower or "execute" in query_lower or "run code" in query_lower:
-            # Extract code to run - this is complex, so use smolagent
-            return self._handle_complex(query)
-        
-        # Check if user wants to create a file
-        if "create" in query_lower or "write" in query_lower or "make" in query_lower:
-            # Detect language
-            language = "python"
-            if "javascript" in query_lower or " js " in query_lower:
-                language = "javascript"
-            elif "html" in query_lower:
-                language = "html"
-            elif "css" in query_lower:
-                language = "css"
-            elif "batch" in query_lower or ".bat" in query_lower:
-                language = "batch"
-            elif "powershell" in query_lower or " ps1" in query_lower:
-                language = "powershell"
-            
-            # Extract filename
-            filename_match = re.search(r'(?:file|script|program|called|named)\s+["\']?(\w+\.?\w*)["\']?', query_lower)
-            if filename_match:
-                filename = filename_match.group(1)
-            else:
-                filename = f"script_{language}"
-            
-            # Extract description
-            description = query
-            
-            result = create_code_file(filename, template=language, description=description)
-            
-            if result.get("success"):
-                return f"Created {filename} at {result.get('path')}. Would you like me to run it?"
-            return f"Failed to create file: {result.get('error')}"
-        
-        # Default - ask LLM for code
-        return self._handle_chat(query)
+        """Handle code generation using the hybrid CodingAgent (plan / build modes)."""
+        try:
+            from backend.core.coding_agent import get_coding_agent
+            agent = get_coding_agent()
+            mode = agent.detect_mode(query)
+
+            if mode == "plan":
+                result = agent.plan(query)
+                if result.success:
+                    footer = (
+                        f"\n\n---\n*Plan saved to `{result.plan_file_path}`*"
+                        if result.plan_file_path else ""
+                    )
+                    return result.markdown + footer
+                return f"Could not generate plan: {result.error}"
+
+            # build mode
+            result = agent.build(query)
+            if result.success:
+                parts = [f"Done — saved to `{result.file_path}`."]
+                if result.attempts > 1:
+                    parts.append(f"(Fixed on attempt {result.attempts}.)")
+                if result.output:
+                    parts.append(f"\nOutput:\n```\n{result.output.strip()}\n```")
+                lines = result.code.splitlines()
+                preview = "\n".join(lines[:12])
+                if len(lines) > 12:
+                    preview += f"\n... ({len(lines) - 12} more lines)"
+                parts.append(f"\n```{result.language}\n{preview}\n```")
+                return "\n".join(parts)
+
+            return (
+                f"Build failed after {result.attempts} attempt(s). "
+                f"Error: {result.error}"
+            )
+        except Exception:
+            logger.exception("_handle_code error")
+            return self._handle_chat(query)
     
-    def _handle_with_llm(self, query: str) -> str:
+    def _handle_with_llm(self, query: str, source: str = "text") -> str:
         """
         Use LLM brain to process query with tool context.
         This allows the LLM to better understand user intent.
@@ -1390,173 +1820,33 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 if line.lower().startswith("action:"):
                     action_lines.append(line[7:].strip())
             
-            # BEFORE executing actions, validate they make sense for the query
+            # Validate that LLM-suggested actions match the query's actual intent
             if action_lines:
-                query_lower = query.lower()
-                
-                # If query doesn't contain explicit action words, don't execute screenshot
-                if any("screenshot" in a.lower() or "take_screenshot" in a.lower() for a in action_lines):
-                    if "screenshot" not in query_lower:
-                        action_lines = []  # Clear - shouldn't take screenshot
-                
-                # If query is a question or statement, don't open apps
-                if any("open" in a.lower() or "open_app" in a.lower() for a in action_lines):
-                    if any(q in query_lower for q in ["what", "how", "can you", "list", "your"]):
-                        action_lines = []
-                
-                # FRIDAY_SLEEP validation - only trigger if query explicitly contains sleep words
-                if any("friday_sleep" in a.lower() for a in action_lines):
-                    sleep_words = ["go to sleep", "sleep friday", "friday sleep", "go to bed", "goodnight"]
-                    if not any(s in query_lower for s in sleep_words):
-                        action_lines = []  # Don't trigger sleep unless explicitly requested
+                action_lines = self._validate_llm_actions(action_lines, query)
             
-            # If no ACTION lines, check user query intent directly
+            # If LLM returned no action lines, try the deterministic router one more time
             if not action_lines:
-                query_lower = query.lower()
-                routed_actions = route_simple_intents(query, source="text")
-                if routed_actions:
-                    action_lines = [route.canonical_action for route in routed_actions]
-                
-                # Check for screenshot/screen source - handle common misheard variations
-                if not action_lines and any(kw in query_lower for kw in ["screenshot", "screen source", "screen shot", "screen snap", "snap"]):
-                    if "delete" in query_lower:
-                        action_lines = ["delete_screenshot"]
-                    elif "open" in query_lower or "show" in query_lower:
-                        action_lines = ["take_screenshot_and_open"]
-                    elif "list" in query_lower:
-                        action_lines = ["list_screenshots"]
-                    elif "close" in query_lower:
-                        action_lines = ["close_current_window"]
-                    else:
-                        action_lines = ["take_screenshot"]
-                
-                # Check for delete all screenshots
-                elif not action_lines and "delete" in query_lower and ("all" in query_lower or "clear" in query_lower):
-                    if "screenshot" in query_lower or "screen" in query_lower:
-                        action_lines = ["delete_all_screenshots"]
-                    else:
-                        return self._handle_chat(query) if len(query.split()) > 3 else "I didn't catch that. What would you like to delete?"
-                
-                # Check for delete commands without screenshot keyword
-                elif not action_lines and "delete" in query_lower:
-                    return self._handle_chat(query) if len(query.split()) > 3 else "I didn't catch that. What would you like to delete?"
-                
-                # Check for open commands - direct match
-                elif not action_lines and (query_lower.startswith("open ") or " open " in query_lower):
-                    # Extract app name from "open X"
-                    import re
-                    match = re.search(r'open\s+(.+?)(?:\s+and|\s+then|$)', query_lower)
-                    if match:
-                        app_name = match.group(1).strip()
-                        action_lines = [f"open_app {app_name}"]
-                    elif query_lower.startswith("open "):
-                        app_name = query_lower[5:].strip()
-                        action_lines = [f"open_app {app_name}"]
-                
-                # Check for close commands
-                elif not action_lines and (query_lower.startswith("close ") or " close " in query_lower):
-                    import re
-                    match = re.search(r'close\s+(.+?)(?:\s+and|\s+then|$)', query_lower)
-                    if match:
-                        app_name = match.group(1).strip()
-                        action_lines = [f"close_app {app_name}"]
-                    elif query_lower.startswith("close "):
-                        app_name = query_lower[6:].strip()
-                        action_lines = [f"close_app {app_name}"]
-                
-                # Check for switch to app / activate app
-                if not action_lines and ("switch to " in query_lower or "activate " in query_lower):
-                    import re
-                    match = re.search(r'(?:switch to|activate)\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
-                    if match:
-                        app_name = match.group(1).strip()
-                        action_lines = [f"window activate_app_by_name {app_name}"]
-                
-                # Check for minimize/maximize specific app
-                if not action_lines and "minimize " in query_lower:
-                    import re
-                    match = re.search(r'minimize\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
-                    if match:
-                        app_name = match.group(1).strip()
-                        action_lines = [f"window minimize_app_by_name {app_name}"]
-                
-                if not action_lines and ("maximize " in query_lower or "expand " in query_lower):
-                    import re
-                    match = re.search(r'(?:maximize|expand)\s+(?:the\s+)?(.+?)(?:\s|$)', query_lower)
-                    if match:
-                        app_name = match.group(1).strip()
-                        action_lines = [f"window maximize_app_by_name {app_name}"]
-                
-                # Check for browser tab operations
-                if not action_lines and "close" in query_lower and ("tab" in query_lower or "browser" in query_lower):
-                    action_lines = ["window close_browser_tab"]
-                elif not action_lines and ("next tab" in query_lower or "switch tab" in query_lower):
-                    action_lines = ["window switch_browser_tab next"]
-                elif not action_lines and "previous tab" in query_lower:
-                    action_lines = ["window switch_browser_tab previous"]
-                elif not action_lines and ("new tab" in query_lower or "open new tab" in query_lower):
-                    action_lines = ["window open_new_browser_tab"]
-
-                if not action_lines and (
-                    any(kw in query_lower for kw in ["system info", "check stats", "check system", "system stats", "current system stats"])
-                    or ("battery" in query_lower and any(x in query_lower for x in ["status", "percent", "level"]))
-                    or ("cpu" in query_lower and any(x in query_lower for x in ["usage", "status", "percent", "stats", "info"]))
-                    or (any(x in query_lower for x in ["ram", "memory"]) and any(x in query_lower for x in ["usage", "status", "percent", "stats", "info"]))
-                ):
-                    routed_actions = route_simple_intents(query, source="text")
-                    if routed_actions:
-                        return self._handle_deterministic_routes(routed_actions)
-                
-                # Check for time queries
-                elif not action_lines and ("time" in query_lower or "what time" in query_lower):
-                    from datetime import datetime
-                    current_time = datetime.now().strftime("%I:%M %p")
-                    return f"Current time is {current_time}."
-                
-                # Check for capabilities/questions about what FRIDAY can do
-                elif not action_lines and any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features"]):
-                    return self._get_capabilities_response()
-                
-                # Check for code/program creation - more strict
-                elif not action_lines and any(kw in query_lower for kw in ["write", "create", "make", "code", "program"]):
-                    # Only take screenshot if explicitly "screenshot" or "capture"
-                    if "screenshot" not in query_lower and "capture" not in query_lower:
-                        return self._handle_code(query)
-            
-            if not action_lines:
-                # No actions - check if it's a question or statement that needs conversational response
-                query_lower = query.lower()
-                
-                # System info query
-                if any(kw in query_lower for kw in ["system info", "check stats", "check system", "system stats"]):
-                    return self._format_system_info("summary")
-                
-                # Time query
-                if "time" in query_lower:
-                    from datetime import datetime
-                    current_time = datetime.now().strftime("%I:%M %p")
-                    return f"Current time is {current_time}."
-                
-                # Capabilities question
-                if any(kw in query_lower for kw in ["what can you", "what do you", "list your", "your capabilities", "tasks you", "features", "things you"]):
-                    return self._get_capabilities_response()
-                
-                # Just return the LLM response for other cases
+                fallback_routes = route_simple_intents(query, source=source)
+                if fallback_routes:
+                    return self._handle_deterministic_routes(fallback_routes)
+                # Nothing matched — return the LLM's conversational reply as-is
                 return response
             
             # Execute each action
             responses = []
             for action_line in action_lines:
-                action_result = self._execute_action(action_line)
+                action_result = self._dispatch_or_legacy(action_line)
                 if action_result:
+                    if action_result.startswith("CONFIRMATION_REQUIRED:"):
+                        action_result = self._handle_confirmation_required(action_result, action_line)
                     responses.append(action_result)
             
             if responses:
                 return " | ".join(responses)
             return "Action executed."
             
-        except Exception as e:
-            logger.error(f"LLM handle error: {e}")
+        except Exception:
+            logger.exception("LLM handle error")
         
         # Fallback to chatbot
         return self._handle_chat(query)
@@ -1573,6 +1863,9 @@ If uncertain what to do, ask for clarification or respond conversationally.
         sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "friday goodnight"]
         if any(phrase in action_lower for phrase in sleep_phrases):
             return "FRIDAY_SLEEP"
+
+        if action_line.startswith("realtime "):
+            return self._handle_realtime(action_line[len("realtime "):].strip())
         
         # Open app
         
@@ -1661,15 +1954,44 @@ If uncertain what to do, ask for clarification or respond conversationally.
             result = mute_audio(True)
             return "Audio muted." if result.get("success") else "Failed."
         
+        if action_line.startswith("download "):
+            return self._handle_download(action_line[len("download "):].strip())
+
+        if action_line.startswith("bing search "):
+            return self._handle_search_request(
+                action_line[len("bing search "):].strip(),
+                provider="bing",
+                kind="web",
+            )
+
+        if action_line.startswith("google search "):
+            return self._handle_search_request(
+                action_line[len("google search "):].strip(),
+                provider="auto",
+                kind="web",
+            )
+
+        if action_line.startswith("youtube search "):
+            return self._handle_youtube(action_line[len("youtube search "):].strip())
+
+        # Search result X - open cached result in browser
+        if action_line.startswith("search result "):
+            result_num = action_line.replace("search result ", "").strip()
+            return self._open_search_result(result_num)
+        
+        # Search more results - pagination
+        if action_line in {"search more results", "more results"}:
+            return self._show_more_results()
+        
+        # Download result X - download cached file
+        if action_line.startswith("download result "):
+            result_num = action_line.replace("download result ", "").strip()
+            return self._download_search_result(result_num)
+
         # Web search
         if action_line.startswith("web_search ") or action_line.startswith("search "):
-            query = action_line.replace("web_search", "").replace("search", "").strip()
-            from backend.tools.search import web_search
-            result = web_search(query)
-            if result.get("success") and result.get("results"):
-                top = result["results"][0]
-                return f"{top.get('title', 'Result')}: {top.get('body', '')[:200]}..."
-            return "Search failed."
+            query = action_line.replace("web_search", "", 1).replace("search", "", 1).strip()
+            return self._handle_search_request(query, provider="auto", kind="web")
         
         # Screenshot (only take, don't open)
         if action_line == "take_screenshot":
@@ -1678,6 +2000,14 @@ If uncertain what to do, ask for clarification or respond conversationally.
             if result.get("success"):
                 return "Screenshot taken."
             return "Screenshot failed."
+        
+        # Open that / open downloaded file
+        if action_line in {"open that", "open the file", "open downloaded", "open last download"}:
+            if self._last_downloaded_path:
+                import webbrowser
+                webbrowser.open(f"file://{self._last_downloaded_path}")
+                return f"Opened: {self._last_downloaded_path}"
+            return "No recently downloaded file to open."
         
         # Take a picture (using camera app)
         if action_line == "take_picture":
@@ -1898,7 +2228,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
             response = self.chatbot.chat(query, stream=False)
             return response if response else "No response."
         except Exception as e:
-            logger.error(f"Chatbot error: {e}")
+            logger.exception("Chatbot error")
             return f"I encountered an error: {str(e)}"
 
 

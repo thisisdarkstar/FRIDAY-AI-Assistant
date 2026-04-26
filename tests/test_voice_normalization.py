@@ -3,6 +3,7 @@ import unittest
 from backend.utils.voice_normalization import (
     analyze_transcript,
     contains_wake_word,
+    is_probable_tts_echo,
     is_tts_interrupt,
     normalize_transcript,
 )
@@ -40,15 +41,33 @@ class VoiceNormalizationTests(unittest.TestCase):
 
     def test_detects_tts_interrupt_phrases(self):
         self.assertTrue(is_tts_interrupt("stop"))
+        self.assertTrue(is_tts_interrupt("friday stop"))
         self.assertTrue(is_tts_interrupt("Friday, be quiet"))
         self.assertTrue(is_tts_interrupt("that's enough"))
+        self.assertTrue(is_tts_interrupt("quiet"))
         self.assertTrue(is_tts_interrupt("okay stop"))
         self.assertTrue(is_tts_interrupt("quite"))
+        self.assertTrue(is_tts_interrupt("can you stop please"))
+        self.assertTrue(is_tts_interrupt("please stop reading this"))
+        self.assertTrue(is_tts_interrupt("Friday stop talking please"))
+        self.assertTrue(is_tts_interrupt("be quite"))
 
     def test_tts_interrupt_does_not_steal_normal_commands(self):
         self.assertFalse(is_tts_interrupt("stop chrome"))
         self.assertFalse(is_tts_interrupt("quit whatsapp"))
         self.assertFalse(is_tts_interrupt("can you stop the music"))
+
+    def test_detects_probable_tts_echo_from_current_reference_window(self):
+        reference = "I found the answer for you. Check the screen for the full response."
+        self.assertTrue(is_probable_tts_echo("check the screen for the full response", reference))
+        self.assertTrue(is_probable_tts_echo("the answer for you", reference))
+
+    def test_interrupt_phrases_are_never_misclassified_as_tts_echo(self):
+        reference = "Please stop reading after the next paragraph if you want me to."
+        self.assertFalse(is_probable_tts_echo("stop", reference))
+        self.assertFalse(is_probable_tts_echo("quiet", reference))
+        self.assertFalse(is_probable_tts_echo("quite", reference))
+        self.assertFalse(is_probable_tts_echo("that's enough", reference))
 
 
 if __name__ == "__main__":

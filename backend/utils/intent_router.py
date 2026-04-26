@@ -11,17 +11,44 @@ from typing import Literal
 from backend.utils.voice_normalization import normalize_intent_text as _shared_normalize_intent_text
 
 
-COMMAND_SPLIT_RE = re.compile(r"\s*(?:,|\band then\b|\bthen\b|\band\b)\s*", re.IGNORECASE)
+COMMAND_SPLIT_RE = re.compile(
+    r"\s*(?:,|\band\s+then\b|\band\s+also\b|\bthen\b|\band\b|\balong\s+with\b|\bas\s+well\s+as\b)\s*",
+    re.IGNORECASE,
+)
 POLITE_COMMAND_PREFIX_RE = re.compile(
     r"^(?:(?:can|could|would|will)\s+(?:you|u)|(?:i\s+need\s+you\s+to|i\s+want\s+you\s+to))\s+"
 )
 POLITE_COMMAND_VERB_RE = re.compile(
     r"^(?:open|close|launch|start|switch|focus|activate|minimi[sz]e|maximi[sz]e|expand|restore|"
     r"take|capture|set|increase|decrease|raise|lower|mute|unmute|turn|shutdown|restart|lock|sleep|"
-    r"search|find|look\s+up|play|pause|resume|quit|exit|create|write|download|copy|paste)\b"
+    r"search|find|look\s+up|play|pause|resume|quit|exit|create|write|download|copy|paste|delete|remove|"
+    r"reload|refresh|show|give)\b"
 )
-SYSTEM_INFO_TERMS = ("system info", "system stats", "check system", "check stats", "current system stats")
-TIME_PATTERNS = (
+# Matches gerund forms of common command verbs at the start of a segment so that
+# constructs like "would you mind opening X" can be accepted after polite-prefix
+# stripping and routed identically to their base-verb equivalents.
+_LEADING_GERUND_RE = re.compile(
+    r"^(?:open|clos|launch|start|quit|exit|terminat|kill|minimiz|minimis|maximiz|maximis|"
+    r"switch|focus|search|find|show|creat|writ|download|cop|past|reload|refresh|"
+    r"muting|unmuting|turn|tak|captur|set|increas|decreas)(?:ing|ting|ying|ping)\b",
+    re.IGNORECASE,
+)
+SYSTEM_INFO_TERMS = frozenset({
+    "system info", "system stats", "check system", "check stats", "current system stats",
+    "check the system", "system information", "show system info", "show system stats",
+    "show my system", "system overview", "computer stats", "pc stats",
+    "show system information", "system status", "show me system info",
+    "tell me about my system", "how is my system", "system health",
+    "my system stats", "give me system info", "display system info",
+    # Additional variants
+    "check my pc", "system check", "computer health", "check computer",
+    "check pc health", "system performance", "pc performance",
+    "system report", "computer report", "show system report",
+    "how is my computer doing", "how is my pc doing",
+    "get system info", "give me system stats",
+    "system details", "computer details",
+})
+TIME_PATTERNS = frozenset({
     "what time is it",
     "what is the time",
     "what is the current time",
@@ -29,22 +56,79 @@ TIME_PATTERNS = (
     "whats the current time",
     "current time",
     "tell me the time",
+    "tell me the current time",
+    "tell me what time it is",
+    "what time is it right now",
+    "give me the time",
+    "give me the current time",
+    "show me the time",
     "time now",
     "time",
-)
-DATE_PATTERNS = (
+    "what is the time right now",
+    "whats the time right now",
+    "do you know the time",
+    "what is the current time right now",
+    # Additional variants
+    "check the time", "get the time", "give me time",
+    "time please", "what time please", "could you tell me the time",
+    "do you have the time", "have you got the time",
+    "its what time", "its time", "what the time",
+    "tell me what time it is now", "what is time now",
+    "what time it is",
+    "what time is now",
+    "what hour is it",
+})
+
+DATE_PATTERNS = frozenset({
     "what is the date",
     "what is the current date",
     "whats the date",
     "whats the current date",
-    "what day is it",
-    "what day is it today",
     "todays date",
     "today date",
     "current date",
-    "what is today's date",
-    "today's date",
-)
+    "what is todays date",
+    "tell me the date",
+    "tell me the current date",
+    "what date is it today",
+    "what date is it",
+    "give me todays date",
+    "give me the date",
+    "show me the date",
+    "whats todays date",
+    "what date is today",
+    "what is the date today",
+    # Additional variants
+    "check the date", "get the date", "give me date",
+    "date please", "what date please", "could you tell me the date",
+    "do you have the date", "have you got the date",
+    "what month are we in", "what month is it",
+    "current month", "this month", "what year is it",
+})
+
+DAY_PATTERNS = frozenset({
+    "what day is it",
+    "what day is it today",
+    "what day is today",
+    "what day do we have today",
+    "what day are we on",
+    "what day are we",
+    "tell me what day it is",
+    "tell me the day",
+    "what is today",
+    "what is today's day",
+    "whats today",
+    "what day of the week is it",
+    "day of the week",
+    "current day",
+    "what's the day",
+    "whats the day",
+    "today is what day",
+    "what is the day today",
+    "which day is today",
+    "which day is it",
+    "day today",
+})
 TARGET_ALIASES = {
     "microsoft edge": "edge",
     "ms edge": "edge",
@@ -68,20 +152,142 @@ class SimpleIntentRoute:
     matched_rule: str
 
 
+FRIDAY_SLEEP_PHRASES: frozenset = frozenset({
+    "go to sleep", "friday go to sleep", "friday sleep", "sleep friday",
+    "go back to sleep", "goodnight", "good night", "friday goodnight",
+    "goodnight friday", "sleep now", "go to sleep now", "time to sleep",
+    "friday go to sleep now", "go back to sleep friday",
+    # Extended exact phrases
+    "stand by", "friday stand by", "stand by friday",
+    "pause friday", "friday pause", "pause listening",
+    "stop listening", "stop listening friday",
+    "be quiet", "be quiet friday", "friday be quiet",
+    "go dormant", "enter sleep mode friday", "sleep mode friday",
+    "take a break", "take a break friday", "friday take a break",
+    "go quiet", "go quiet friday",
+    "you can rest", "rest now", "rest friday",
+    "i'm done for now", "im done for now", "done for now",
+    "snooze", "snooze friday",
+    # Additional variants
+    "thats all", "that's all", "thats all for now", "that's all for now",
+    "stop working", "stop working friday", "friday stop working",
+    "you can stop", "you can go to sleep", "you can rest now",
+    "finish for now", "done for today", "done for the day",
+    "go to rest", "go to rest friday", "rest mode",
+})
+
+# Regex for FRIDAY_SLEEP paraphrases that can't be covered by exact phrases.
+# Note: "stop" alone is in the negation prefix set, but "stop listening" is
+# specifically a FRIDAY-directed deactivation request, not a command negation.
+_FRIDAY_SLEEP_RE = re.compile(
+    r"^(?:"
+    r"(?:hey\s+)?friday[\s,]+(?:stand\s+by|pause|rest|sleep|be\s+quiet|take\s+a\s+break|go\s+(?:to\s+)?sleep|stop\s+listening|go\s+dormant|go\s+quiet|snooze)"
+    r"|stop\s+(?:listening|responding)(?:\s+(?:for\s+now|please))?"
+    r"|(?:stand|be)\s+by(?:\s+friday)?"
+    r"|(?:pause|snooze)(?:\s+friday)?"
+    r"|(?:i(?:'m|\s+am)\s+done(?:\s+for\s+now)?)"
+    r"|(?:that(?:'s|\s+is)\s+all\s+for\s+now)"
+    r")$",
+    re.IGNORECASE,
+)
+
+_NEGATION_PREFIX = re.compile(
+    r"^(?:don'?t|do not|never|stop|cancel|abort|no)\s+", re.IGNORECASE
+)
+
+
 def _collapse_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
 def normalize_intent_text(text: str, source: Literal["voice", "text"] = "voice") -> str:
     normalized = _shared_normalize_intent_text(text, source=source)
+    # Collapse contractions so frozenset and regex patterns don't need apostrophe variants
+    normalized = re.sub(r"\bwhat's\b", "whats", normalized)
+    normalized = re.sub(r"\bwhat're\b", "what are", normalized)
+    normalized = re.sub(r"\bwhat've\b", "what have", normalized)
+    normalized = re.sub(r"\bthat's\b", "thats", normalized)
+    normalized = re.sub(r"\bit's\b", "its", normalized)
+    normalized = re.sub(r"\bdon't\b", "dont", normalized)
+    normalized = re.sub(r"\bcan't\b", "cant", normalized)
+    normalized = re.sub(r"\bi'm\b", "im", normalized)
+    # Common STT typos and corruptions
+    normalized = re.sub(r"\bserch\b", "search", normalized)
+    normalized = re.sub(r"\bscrenshot\b", "screenshot", normalized)
+    normalized = re.sub(r"\bscreenshoot\b", "screenshot", normalized)
+    normalized = re.sub(r"\bscreenshot\b", "screenshot", normalized)  # idempotent guard
+    normalized = re.sub(r"\bselec\b", "select", normalized)
+    normalized = re.sub(r"\bbrightnes+\b", "brightness", normalized)
+    normalized = re.sub(r"\bvolumme\b", "volume", normalized)
+    normalized = re.sub(r"\bshutdwon\b", "shutdown", normalized)
+    normalized = re.sub(r"\bshut down\b", "shutdown", normalized)
+    normalized = re.sub(r"\bpow+er\s*off\b", "poweroff", normalized)
+    normalized = re.sub(r"\brestat\b", "restart", normalized)
+    normalized = re.sub(r"\bcalcuator\b", "calculator", normalized)
+    normalized = re.sub(r"\bnotepadd?\b", "notepad", normalized)
+    normalized = re.sub(r"\bcan u\b", "can you", normalized)
+    normalized = re.sub(r"\bi want u\b", "i want you", normalized)
+    normalized = re.sub(r"\bi need u\b", "i need you", normalized)
+    normalized = re.sub(r"\bturn down d volume\b", "turn down the volume", normalized)
+    normalized = re.sub(r"\bpls\b", "please", normalized)
+    # Web Speech/STT sometimes hears "tab" as "time" in browser-tab commands.
+    # Keep this context-bound so ordinary phrases like "next time" stay conversational.
+    normalized = re.sub(
+        r"\b((?:go|switch)\s+to\s+(?:the\s+)?(?:previous|prev|next))\s+time\b",
+        r"\1 tab",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    # Web Speech can hear "files here" as "file share" in paste/copy/select flows.
+    normalized = re.sub(
+        r"\b((?:paste|copy|cut|select)\b.*\b)files?\s+share\b",
+        r"\1files here",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    # Remove filler words that STT inserts mid-command
+    normalized = re.sub(r"\s+\buh+\b\s+", " ", normalized)
+    normalized = re.sub(r"\s+\bum+\b\s+", " ", normalized)
+    normalized = re.sub(r"\s+\blike\b\s+", " ", normalized)
+    # Remove partial wake-word fragments at start (e.g. "frid open chrome")
+    normalized = re.sub(r"^(?:frid(?:a(?:y?)?)?|fride)\s+", "", normalized)
     normalized = re.sub(r"^(?:hey\s+)?friday[\s,]+", "", normalized)
+    normalized = re.sub(r"\bun\s+mute\b", "unmute", normalized)
+    normalized = re.sub(r"\bun\s+silence\b", "unsilence", normalized)
+    # Strip leading discourse markers / interjections that precede a real command
+    normalized = re.sub(
+        r"^(?:ok(?:ay)?\s+(?:so\s+)?|alright\s+(?:so\s+)?|right\s+(?:so\s+)?|"
+        r"yeah\s+(?:so\s+)?|well\s+(?:then\s+)?|hey\s+(?!friday\b))",
+        "", normalized, flags=re.IGNORECASE,
+    )
     normalized = re.sub(r"^(?:please\s+)+", "", normalized)
+    # Strip "go ahead (and)" used as a filler before the real action verb
+    normalized = re.sub(r"\bgo\s+ahead\s+(?:and\s+)?", "", normalized, flags=re.IGNORECASE)
+    # Normalize phrasal-verb particles so they don't leak into app names
+    normalized = re.sub(r"\bopen\s+up\b", "open", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"\bclose\s+down\b", "close", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"\bstart\s+up\b", "start", normalized, flags=re.IGNORECASE)
+    # Polite-prefix strip: "can/could/would/will you …" → bare command
     stripped = POLITE_COMMAND_PREFIX_RE.sub("", normalized, count=1)
-    if stripped != normalized and POLITE_COMMAND_VERB_RE.match(stripped):
-        normalized = stripped
+    if stripped != normalized:
+        # Drop "please" or "mind" that may immediately follow the polite subject,
+        # e.g. "could you please open" / "would you mind opening"
+        stripped = re.sub(r"^(?:please|mind)\s+", "", stripped, flags=re.IGNORECASE)
+        # Drop "go ahead (and)" that may follow, e.g. "can you go ahead and open"
+        stripped = re.sub(r"^go\s+ahead\s+(?:and\s+)?", "", stripped, flags=re.IGNORECASE)
+        if POLITE_COMMAND_VERB_RE.match(stripped) or _LEADING_GERUND_RE.match(stripped):
+            normalized = stripped
     normalized = re.sub(r"(?:\s+please)+$", "", normalized)
+    # Strip trailing punctuation that STT engines (Whisper) commonly append.
+    # "go to sleep." must match FRIDAY_SLEEP_PHRASES just like "go to sleep".
+    normalized = re.sub(r"[.,!?;:]+$", "", normalized)
     normalized = _collapse_whitespace(normalized)
     return normalized
+
+
+def is_negated_command(text: str) -> bool:
+    """Return True if the text opens with a negation — should not be executed."""
+    return bool(_NEGATION_PREFIX.match(text.strip()))
 
 
 def _make_route(
@@ -105,9 +311,11 @@ def _normalize_target(target: str | None) -> str | None:
     if not target:
         return None
     cleaned = _collapse_whitespace(target)
-    cleaned = re.sub(r"^(?:the|my|this)\s+", "", cleaned)
+    cleaned = re.sub(r"^(?:the|my|this|both)\s+", "", cleaned)
     cleaned = re.sub(r"\s+(?:app|application)\s*$", "", cleaned)
+    cleaned = re.sub(r"\s+process\s*$", "", cleaned)
     cleaned = re.sub(r"\s+(?:please|now|right now)$", "", cleaned)
+    cleaned = re.sub(r"\s+for\s+(?:me|us)\s*$", "", cleaned)
     cleaned = _collapse_whitespace(cleaned)
     cleaned = TARGET_ALIASES.get(cleaned, cleaned)
     return cleaned or None
@@ -121,7 +329,7 @@ def _extract_target(text: str, pattern: str) -> str | None:
 
 
 def _route_tab_command(text: str) -> SimpleIntentRoute | None:
-    if re.fullmatch(r"(?:close|quit|exit)\s+(?:the\s+)?(?:current\s+|this\s+)?(?:browser\s+)?tab", text):
+    if re.fullmatch(r"(?:close|quit|exit)\s+(?:(?:the|this|my)\s+)?(?:current\s+|active\s+)?(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
             canonical_action="window close_browser_tab",
@@ -129,7 +337,11 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="close_tab",
         )
 
-    if re.fullmatch(r"(?:open|create|start)\s+(?:a\s+|another\s+)?new\s+(?:browser\s+)?tab", text) or text in {"new tab", "open tab", "open new tab", "open a new tab", "open another tab", "create another tab"}:
+    if re.fullmatch(r"(?:open|create|start)\s+(?:a\s+|another\s+)?new\s+(?:browser\s+)?tab", text) or text in {
+        "new tab", "open tab", "open new tab", "open a new tab", "open another tab",
+        "create another tab", "open a tab", "create a new tab", "add a new tab", "add new tab",
+        "open a browser tab",
+    }:
         return _make_route(
             category="window",
             canonical_action="window open_new_browser_tab",
@@ -137,7 +349,17 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="open_new_tab",
         )
 
-    if re.fullmatch(r"(?:switch to\s+|go to\s+)?next tab", text):
+    if re.fullmatch(r"(?:reload|refresh)\s+(?:(?:the|this)\s+)?(?:current\s+)?(?:browser\s+)?(?:tab|page)", text) or text in {
+        "reload", "refresh", "reload page", "refresh page", "reload tab", "refresh tab",
+    }:
+        return _make_route(
+            category="window",
+            canonical_action="window reload_tab",
+            normalized_text=text,
+            matched_rule="reload_tab",
+        )
+
+    if re.fullmatch(r"(?:switch\s+to\s+|go\s+to\s+)?(?:the\s+)?next\s+(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
             canonical_action="window switch_browser_tab next",
@@ -145,7 +367,7 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="next_tab",
         )
 
-    if re.fullmatch(r"(?:switch to\s+|go to\s+)?(?:previous|prev) tab", text):
+    if re.fullmatch(r"(?:switch\s+to\s+|go\s+to\s+)?(?:the\s+)?(?:previous|prev)\s+(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
             canonical_action="window switch_browser_tab previous",
@@ -153,8 +375,9 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="previous_tab",
         )
 
-    if re.fullmatch(r"(?:go to|switch to|open)\s+tab\s+(?P<number>[1-9])", text):
-        number = re.fullmatch(r"(?:go to|switch to|open)\s+tab\s+(?P<number>[1-9])", text).group("number")
+    number_match = re.fullmatch(r"(?:go\s+to|switch\s+to|open)\s+(?:the\s+)?(?:browser\s+)?tab\s+(?:number\s+)?(?P<number>\d{1,2})", text)
+    if number_match:
+        number = number_match.group("number")
         return _make_route(
             category="window",
             canonical_action=f"window switch_to_browser_tab {number}",
@@ -167,10 +390,11 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
 
 
 def _route_window_command(text: str) -> SimpleIntentRoute | None:
-    if re.fullmatch(r"(?:switch(?:\s+to)?|change)\s+(?:to\s+)?next app", text) or text == "switch app":
+    if re.fullmatch(r"(?:switch(?:\s+to)?|change)\s+(?:to\s+)?next app", text) or text in {"switch app", "next app"}:
+        canonical_action = "window switch_to_app alt+tab" if text == "switch app" else "window switch_to_app"
         return _make_route(
             category="window",
-            canonical_action="window switch_to_app",
+            canonical_action=canonical_action,
             normalized_text=text,
             matched_rule="switch_to_next_app",
         )
@@ -183,7 +407,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="switch_to_previous_app",
         )
 
-    if re.fullmatch(r"minimi[sz]e(?:\s+(?:the\s+)?window)?", text):
+    if re.fullmatch(r"minimi[sz]e(?:\s+(?:(?:the|this|my)\s+)?(?:current\s+)?window)?", text):
         return _make_route(
             category="window",
             canonical_action="window minimize_window",
@@ -191,7 +415,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="minimize_window",
         )
 
-    if re.fullmatch(r"(?:maximi[sz]e|expand|restore)(?:\s+(?:the\s+)?window)?", text):
+    if re.fullmatch(r"(?:maximi[sz]e|expand|restore)(?:\s+(?:(?:the|this|my)\s+)?(?:current\s+)?window)?", text):
         return _make_route(
             category="window",
             canonical_action="window maximize_window",
@@ -199,7 +423,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="maximize_window",
         )
 
-    if re.fullmatch(r"close(?:\s+(?:the\s+)?(?:current\s+)?window)", text):
+    if re.fullmatch(r"close\s+(?:(?:the|this|my)\s+)?(?:current\s+)?window", text):
         return _make_route(
             category="window",
             canonical_action="window close_window",
@@ -217,7 +441,7 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="activate_app_by_name",
         )
 
-    bring_target = _extract_target(text, r"bring\s+(?P<target>.+?)\s+to\s+front")
+    bring_target = _extract_target(text, r"bring\s+(?P<target>.+?)\s+to\s+(?:the\s+)?front")
     if bring_target and bring_target not in IGNORED_TARGETS:
         return _make_route(
             category="window",
@@ -226,6 +450,12 @@ def _route_window_command(text: str) -> SimpleIntentRoute | None:
             normalized_text=text,
             matched_rule="bring_to_front",
         )
+    
+    # Generic window activation
+    if text in {"switch to next window", "next window", "switch window"}:
+        return _make_route(category="window", canonical_action="window switch_to_app", normalized_text=text, matched_rule="switch_to_app")
+    if text in {"switch to previous window", "previous window"}:
+        return _make_route(category="window", canonical_action="window switch_to_previous_app", normalized_text=text, matched_rule="switch_to_previous_app")
 
     minimize_target = _extract_target(text, r"minimi[sz]e\s+(?P<target>.+)")
     if minimize_target and minimize_target not in {"window"}:
@@ -262,7 +492,7 @@ def _route_capabilities_command(text: str) -> SimpleIntentRoute | None:
         if pattern in text:
             return _make_route(
                 category="general",
-                canonical_action="general capabilities",
+                canonical_action=f"capability_query {text}",
                 normalized_text=text,
                 matched_rule="capabilities",
             )
@@ -272,7 +502,8 @@ def _route_capabilities_command(text: str) -> SimpleIntentRoute | None:
 
 def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
     # Combined take + open patterns
-    if re.fullmatch(r"(?:take\s+(?:a\s+)?screenshot|capture\s+(?:the\s+)?screen|screenshot)\s+(?:and\s+)?open(?:\s+it)?", text):
+    if re.fullmatch(r"(?:take\s+(?:a\s+|the\s+|my\s+)?screenshot|capture\s+(?:the\s+|my\s+)?screen|screenshot|grab\s+a\s+screenshot)\s+(?:and\s+)?open(?:\s+it)?", text) or \
+       re.fullmatch(r"screenshot\s+and\s+open(?:\s+it)?", text):
         return _make_route(
             category="screenshot",
             canonical_action="screenshot take_and_open_screenshot",
@@ -280,26 +511,27 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="take_and_open_screenshot",
         )
     
-    # Open existing screenshot patterns
-    if re.fullmatch(r"open\s+(?:the\s+)?(?:latest|last) screenshot", text):
+    # Open/show existing screenshot patterns
+    if re.fullmatch(r"(?:open|show|display|view)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:latest|last|recent)\s+screenshot", text) or \
+       re.fullmatch(r"(?:open|show|display|view)\s+(?:the\s+|my\s+)?last\s+screenshot", text):
         return _make_route(
             category="screenshot",
-            canonical_action="screenshot open_last_screenshot",
+            canonical_action="screenshot open_latest_screenshot",
             normalized_text=text,
             matched_rule="open_last_screenshot",
         )
-    
+
     # Open screenshot (alias for latest)
-    if text in {"open screenshot", "open the screenshot", "open screenshot it"}:
+    if text in {"open screenshot", "open the screenshot", "open screenshot it", "show screenshot", "show the screenshot", "show last screenshot", "view screenshot"}:
         return _make_route(
             category="screenshot",
-            canonical_action="screenshot open_last_screenshot",
+            canonical_action="screenshot open_latest_screenshot",
             normalized_text=text,
             matched_rule="open_last_screenshot",
         )
     
     # Close screenshot viewer
-    if re.fullmatch(r"close\s+(?:the\s+)?(?:screenshot\s+)?(?:viewer|window|app)", text) or text in {"close screenshot", "close the screenshot"}:
+    if re.fullmatch(r"close\s+(?:the\s+)?(?:viewer|screenshot(?:\s+(?:viewer|window|app))?)", text) or text in {"close screenshot", "close the screenshot"}:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot close_viewer",
@@ -307,7 +539,9 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="close_viewer",
         )
 
-    if text in {"screenshot", "take screenshot", "take a screenshot", "capture screen", "screen capture", "capture the screen", "take a screen capture"}:
+    if re.fullmatch(r"(?:take|grab|snap|capture|get|take\s+a)\s+(?:a|the|my|one)?\s*(?:quick\s+)?(?:screenshot|screen\s+capture|screen\s+shot|capture\s+of\s+screen)", text) or \
+       re.fullmatch(r"capture\s+(?:the\s+|my\s+)?screen", text) or \
+       text in {"screenshot", "take screenshot", "take a screenshot", "take the screenshot", "capture screen", "screen capture"}:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot take_screenshot",
@@ -315,7 +549,8 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="take_screenshot",
         )
 
-    if text in {"delete screenshot", "delete the screenshot"}:
+    if re.fullmatch(r"(?:delete|remove|clear)(?:\s+(?:the\s+|my\s+)?(?:last|latest|recent))?\s+screenshot", text) or \
+       text in {"delete screenshot", "delete the screenshot"}:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot delete_screenshot",
@@ -323,7 +558,8 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="delete_screenshot",
         )
 
-    if text in {"delete all screenshots", "clear screenshots", "delete all screenshot"}:
+    if re.fullmatch(r"(?:delete|remove|clear)\s+(?:all\s+)?screenshots", text) or \
+       text in {"delete all screenshots", "clear screenshots", "delete all screenshot"}:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot delete_all_screenshots",
@@ -331,7 +567,8 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="delete_all_screenshots",
         )
 
-    if text in {"list screenshots", "show screenshots", "show all screenshots", "list all screenshots"}:
+    if re.fullmatch(r"(?:list|show|display|view)\s+(?:my\s+|all\s+)?screenshots", text) or \
+       text in {"list screenshots", "show screenshots", "show all screenshots", "list all screenshots"}:
         return _make_route(
             category="screenshot",
             canonical_action="screenshot list_screenshots",
@@ -342,161 +579,840 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
     return None
 
 
+_POLITE_TIME_PREFIX = r"(?:(?:can|could)\s+you\s+)?(?:please\s+)?"
+_TIME_FLEX_RE = re.compile(
+    r"^(?:"
+    r"what\s+time\s+is\s+it(?:\s+(?:right\s+now|now|please))?|"
+    r"(?:whats?|what\s+is)\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:right\s+now|now|please))?|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+(?:the\s+)?(?:current\s+)?time(?:\s+(?:right\s+now|now|please))?|"
+    r"(?:current\s+)?time\s+(?:now|please|right\s+now)|"
+    r"what\s+(?:is\s+the\s+)?(?:current\s+)?hour(?:\s+(?:now|right\s+now))?|"
+    r"what\s+hour\s+is\s+it(?:\s+(?:now|right\s+now))?|"
+    r"(?:do\s+you\s+know\s+)?(?:the\s+)?(?:exact\s+)?time\s+(?:please|now|right\s+now)|"
+    r"how\s+late\s+is\s+it"
+    r")$",
+    re.IGNORECASE,
+)
+_DATE_FLEX_RE = re.compile(
+    r"^(?:"
+    r"what(?:s|\s+is)?\s+(?:the\s+)?(?:current\s+)?date(?:\s+today)?|"
+    r"what\s+date\s+is\s+it(?:\s+today)?|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+(?:the\s+)?(?:current\s+|todays?\s+)?date|"
+    r"(?:whats?|what\s+is)\s+today'?s\s+date|"
+    r"what\s+(?:month|year)\s+(?:is\s+it|are\s+we\s+in)(?:\s+today)?|"
+    r"(?:is\s+)?today\s+the\s+\d{1,2}(?:st|nd|rd|th)?"
+    r")$",
+    re.IGNORECASE,
+)
+_DAY_FLEX_RE = re.compile(
+    r"^(?:"
+    r"what\s+day\s+is\s+it(?:\s+today)?|"
+    r"what\s+day\s+is\s+today|"
+    r"which\s+day\s+(?:is\s+it|is\s+today)|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+(?:the\s+)?(?:current\s+)?day|"
+    + _POLITE_TIME_PREFIX + r"(?:tell|give|show)\s+me\s+what\s+day\s+it\s+is|"
+    r"(?:whats?|what\s+is)\s+today|"
+    r"what\s+is\s+today'?s\s+day|"
+    r"what\s+day\s+(?:of\s+the\s+week\s+)?(?:is\s+it|are\s+we\s+on)(?:\s+today)?|"
+    r"(?:whats?|what\s+is)\s+(?:the\s+)?day\s+(?:of\s+the\s+week\s+)?(?:today|now)?|"
+    r"(?:is\s+)?today\s+what\s+day"
+    r")$",
+    re.IGNORECASE,
+)
+
+
 def _route_system_info_command(text: str) -> SimpleIntentRoute | None:
-    if text in TIME_PATTERNS or re.fullmatch(r"(?:current\s+)?time", text):
+    if text in TIME_PATTERNS or re.fullmatch(r"(?:current\s+)?time", text) or _TIME_FLEX_RE.match(text):
         return _make_route(
-            category="realtime",
-            canonical_action="realtime what is the current time",
+            category="system",
+            canonical_action="system get_time",
             normalized_text=text,
             matched_rule="current_time",
         )
 
-    if text in DATE_PATTERNS:
+    if text in DATE_PATTERNS or _DATE_FLEX_RE.match(text):
         return _make_route(
-            category="realtime",
-            canonical_action="realtime what is the current date",
+            category="system",
+            canonical_action="system get_date",
             normalized_text=text,
             matched_rule="current_date",
         )
 
-    if text in SYSTEM_INFO_TERMS:
+    if text in DAY_PATTERNS or _DAY_FLEX_RE.match(text):
         return _make_route(
             category="system",
-            canonical_action="system_info summary",
+            canonical_action="system get_day",
+            normalized_text=text,
+            matched_rule="current_day",
+        )
+
+    _SYSINFO_HEALTH_RE = re.compile(
+        r"(?:hows?|how\s+is)\s+(?:my\s+)?(?:pc|laptop|computer|system|machine)|"
+        r"check\s+(?:my\s+)?(?:pc|laptop|computer|system|machine)(?:\s+health)?|"
+        r"(?:show\s+me\s+|display\s+)?(?:my\s+)?system\s+(?:info(?:rmation)?|stats?|status|overview|health)",
+        re.IGNORECASE,
+    )
+    if text in SYSTEM_INFO_TERMS or _SYSINFO_HEALTH_RE.search(text):
+        return _make_route(
+            category="system",
+            canonical_action="system system_info summary",
             normalized_text=text,
             matched_rule="system_info_summary",
             target="summary",
         )
 
-    if "battery" in text and any(term in text for term in ("status", "percent", "level", "battery")):
+    if re.search(r"\bbattery\b", text):
         return _make_route(
             category="system",
-            canonical_action="system_info battery",
+            canonical_action="system system_info battery",
             normalized_text=text,
             matched_rule="system_info_battery",
             target="battery",
         )
 
-    if "cpu" in text and any(term in text for term in ("usage", "status", "percent", "stats", "info", "how much")):
+    if re.search(r"\bcpu\b|\bprocessor\b", text):
         return _make_route(
             category="system",
-            canonical_action="system_info cpu",
+            canonical_action="system system_info cpu",
             normalized_text=text,
             matched_rule="system_info_cpu",
             target="cpu",
         )
 
-    if any(term in text for term in ("ram", "memory")) and any(term in text for term in ("usage", "status", "percent", "stats", "info", "how much")):
+    if re.search(r"\b(?:ram|memory)\b", text):
         return _make_route(
             category="system",
-            canonical_action="system_info memory",
+            canonical_action="system system_info memory",
             normalized_text=text,
             matched_rule="system_info_memory",
             target="memory",
+        )
+
+    if re.search(r"\b(?:disk|storage|drive|hard\s+drive|ssd|space)\b", text):
+        return _make_route(
+            category="system",
+            canonical_action="system system_info disk",
+            normalized_text=text,
+            matched_rule="system_info_disk",
+            target="disk",
         )
 
     return None
 
 
 def _route_system_command(text: str) -> SimpleIntentRoute | None:
-    if text == "mute" or text == "mute audio":
-        return _make_route(category="system", canonical_action="system mute", normalized_text=text, matched_rule="mute")
-    if text == "unmute" or text == "unmute audio":
-        return _make_route(category="system", canonical_action="system unmute", normalized_text=text, matched_rule="unmute")
+    # File Explorer commands
+    if re.fullmatch(r"(?:open\s+)?(?:file\s+)?explorer|open\s+(?:the\s+|my\s+)?files?|file\s+manager", text, re.IGNORECASE) or \
+       text in {"explorer", "file explorer", "open file explorer", "open explorer", "open files", "open files explorer", 
+              "open my files", "open the files", "open file manager", "open the file manager", "file manager", "files"}:
+        return _make_route(category="apps", canonical_action="open_app explorer", normalized_text=text, matched_rule="open_explorer")
 
-    volume_match = re.fullmatch(r"(?:set\s+)?volume(?:\s+to)?\s+(?P<level>\d{1,3})(?:\s*%|percent)?", text)
+    if re.fullmatch(r"(?:mute|silence)(?:\s+(?:the\s+|my\s+|this\s+)?(?:audio|sound|volume|mic(?:rophone)?|it|everything))?", text):
+        return _make_route(category="system", canonical_action="system mute_audio", normalized_text=text, matched_rule="mute")
+    if re.fullmatch(r"un(?:mute|silence)(?:\s+(?:the\s+|my\s+|this\s+)?(?:audio|sound|volume|mic(?:rophone)?))?", text):
+        return _make_route(category="system", canonical_action="system unmute_audio", normalized_text=text, matched_rule="unmute")
+
+    volume_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?volume(?:\s+to)?\s+(?P<level>\d{1,3})(?:\s*(?:%|percent))?", text)
     if volume_match:
-        level = volume_match.group("level")
+        level = str(max(0, min(100, int(volume_match.group("level")))))
         return _make_route(
             category="system",
-            canonical_action=f"system set volume to {level}",
+            canonical_action=f"system adjust_volume {level}",
             normalized_text=text,
             matched_rule="set_volume",
             target=level,
         )
 
-    brightness_match = re.fullmatch(r"(?:set\s+)?brightness(?:\s+to)?\s+(?P<level>\d{1,3})(?:\s*%|percent)?", text)
+    brightness_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?brightness(?:\s+to)?\s+(?P<level>\d{1,3})(?:\s*(?:%|percent))?", text)
     if brightness_match:
-        level = brightness_match.group("level")
+        level = str(max(0, min(100, int(brightness_match.group("level")))))
         return _make_route(
             category="system",
-            canonical_action=f"system set brightness to {level}",
+            canonical_action=f"system adjust_brightness {level}",
             normalized_text=text,
             matched_rule="set_brightness",
             target=level,
         )
 
-    if text in {"louder", "volume up", "increase volume", "turn up volume", "turn up the volume"} or re.fullmatch(
-        r"(?:increase|raise|turn up)(?:\s+(?:the\s+)?)?volume",
+    if text in {"louder", "volume up", "increase volume", "turn up volume", "turn up the volume", "make it louder", "be louder", 
+                "volume louder", "turn it up", "make louder", "louder please", "up volume"} or re.fullmatch(
+        r"(?:increase|raise|turn\s+up)(?:\s+(?:the\s+|my\s+)?)?volume",
         text,
     ):
-        return _make_route(category="system", canonical_action="system increase volume", normalized_text=text, matched_rule="increase_volume")
+        return _make_route(category="system", canonical_action="system increase_volume", normalized_text=text, matched_rule="increase_volume")
 
-    if text in {"quieter", "volume down", "decrease volume", "turn down volume", "turn down the volume", "lower the volume"} or re.fullmatch(
-        r"(?:decrease|lower|turn down)(?:\s+(?:the\s+)?)?volume",
+    if text in {"quieter", "volume down", "decrease volume", "turn down volume", "turn down the volume", "lower the volume", "make it quieter", "be quieter",
+                "down volume", "quieter please", "lower volume", "turn it down"} or re.fullmatch(
+        r"(?:decrease|lower|turn\s+down)(?:\s+(?:the\s+|my\s+)?)?volume",
         text,
     ):
-        return _make_route(category="system", canonical_action="system decrease volume", normalized_text=text, matched_rule="decrease_volume")
+        return _make_route(category="system", canonical_action="system decrease_volume", normalized_text=text, matched_rule="decrease_volume")
 
-    if text in {"brightness up", "increase brightness", "brighter", "raise brightness", "make it brighter"} or re.fullmatch(
-        r"(?:increase|raise|brighten)(?:\s+(?:the\s+)?)?brightness",
+    if text in {"brightness up", "increase brightness", "brighter", "raise brightness", "make it brighter", "make the screen brighter", "screen brighter",
+                "turn brightness up", "up brightness", "brightness brighter", "turn it brighter", "brighter please",
+                "increase screen brightness", "make screen brighter"} or re.fullmatch(
+        r"(?:increase|raise|brighten|make|turn\s+up)(?:\s+(?:the\s+|my\s+|this\s+)?)?(?:screen\s+)?brighter", text) or re.fullmatch(
+        r"(?:increase|raise|brighten)(?:\s+(?:the\s+|my\s+|this\s+)?)?brightness",
         text,
     ):
-        return _make_route(category="system", canonical_action="system increase brightness", normalized_text=text, matched_rule="increase_brightness")
+        return _make_route(category="system", canonical_action="system increase_brightness", normalized_text=text, matched_rule="increase_brightness")
 
-    if text in {"brightness down", "decrease brightness", "lower brightness", "dim the screen", "make it darker", "darker"} or re.fullmatch(
-        r"(?:decrease|lower|dim)(?:\s+(?:the\s+)?)?brightness",
+    if text in {"brightness down", "decrease brightness", "lower brightness", "dim the screen", "make it darker", "darker", "dim screen", "down brightness",
+                "turn brightness down", "turn it darker", "dimmer please", "darker please", "lower screen brightness",
+                "decrease screen brightness", "make screen darker"} or re.fullmatch(
+        r"(?:decrease|lower|dim|make)(?:\s+(?:the\s+|my\s+|this\s+)?)?(?:screen\s+)?(?:darker|dimmer)", text) or re.fullmatch(
+        r"(?:decrease|lower|dim)(?:\s+(?:the\s+|my\s+|this\s+)?)?brightness",
         text,
     ):
-        return _make_route(category="system", canonical_action="system decrease brightness", normalized_text=text, matched_rule="decrease_brightness")
+        return _make_route(category="system", canonical_action="system decrease_brightness", normalized_text=text, matched_rule="decrease_brightness")
 
-    if text in {"shutdown", "shutdown pc", "shut down pc", "shut down computer", "shutdown the computer", "shutdown computer", "shut down"}:
-        return _make_route(category="system", canonical_action="system shutdown", normalized_text=text, matched_rule="shutdown")
-    
-    if text in {"restart", "restart pc", "restart computer", "reboot", "restart the computer"}:
-        return _make_route(category="system", canonical_action="system restart", normalized_text=text, matched_rule="restart")
-    
-    if text in {"lock", "lock screen", "lock the screen", "lock pc", "lock computer", "lock the pc", "sleep", "go to sleep"}:
-        return _make_route(category="system", canonical_action="system lock", normalized_text=text, matched_rule="lock")
-    
-    if text in {"hibernate", "hibernation", "sleep mode"}:
-        return _make_route(category="system", canonical_action="system hibernate", normalized_text=text, matched_rule="hibernate")
-    
-    if text in {"power off", "poweroff", "turn off", "turn off computer"}:
-        return _make_route(category="system", canonical_action="system shutdown", normalized_text=text, matched_rule="shutdown")
+    if re.fullmatch(r"(?:shut\s*down|turn\s+off|power\s*off)(?:\s+(?:my\s+|the\s+|this\s+)?(?:computer|pc|laptop|machine|system))?", text) or \
+       text in {"shutdown", "shutdown pc", "poweroff"}:
+        return _make_route(category="system", canonical_action="system shutdown_pc", normalized_text=text, matched_rule="shutdown")
 
-    volume_max_match = re.fullmatch(r"(?:set\s+)?volume\s+to\s+(?:maximum|max|full)(?:\s*percent)?", text)
+    if re.fullmatch(r"restart(?:\s+(?:my\s+|the\s+)?(?:computer|pc|laptop|machine|system))?", text) or \
+       re.fullmatch(r"reboot(?:\s+(?:my\s+|the\s+)?(?:computer|pc|laptop|machine|system))?", text) or \
+       text in {"restart", "restart pc", "reboot"}:
+        return _make_route(category="system", canonical_action="system restart_pc", normalized_text=text, matched_rule="restart")
+
+    if re.fullmatch(r"lock(?:\s+(?:my\s+|the\s+)?(?:screen|computer|pc|laptop|machine|system))?", text) or \
+       text in {"lock", "lock screen", "lock pc"}:
+        return _make_route(category="system", canonical_action="system lock_pc", normalized_text=text, matched_rule="lock")
+
+    # PC sleep — distinct from hibernate and from FRIDAY sleep (handled earlier)
+    if re.fullmatch(
+        r"(?:put\s+)?(?:(?:my\s+|the\s+)?(?:computer|pc|laptop|machine|system)\s+)?(?:to\s+)?sleep(?:\s+(?:now|mode))?",
+        text,
+    ) or text in {"sleep mode", "pc sleep", "computer sleep", "sleep the pc", "sleep the computer"}:
+        return _make_route(category="system", canonical_action="system sleep_pc", normalized_text=text, matched_rule="sleep_pc")
+
+    if re.fullmatch(r"hibernate(?:\s+now)?", text) or \
+       re.fullmatch(r"hibernation(?:\s+mode)?", text) or \
+       text in {"hibernate", "hibernation"}:
+        return _make_route(category="system", canonical_action="system hibernate_pc", normalized_text=text, matched_rule="hibernate")
+
+    volume_max_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?volume\s+to\s+(?:maximum|max|full)(?:\s*percent)?", text)
     if volume_max_match:
-        return _make_route(category="system", canonical_action="system set volume to 100", normalized_text=text, matched_rule="set_volume_max")
-    volume_min_match = re.fullmatch(r"(?:set\s+)?volume\s+to\s+(?:minimum|min|zero)(?:\s*percent)?", text)
+        return _make_route(category="system", canonical_action="system adjust_volume 100", normalized_text=text, matched_rule="set_volume_max")
+    volume_min_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?volume\s+to\s+(?:minimum|min|zero|nothing)(?:\s*percent)?", text)
     if volume_min_match:
-        return _make_route(category="system", canonical_action="system set volume to 0", normalized_text=text, matched_rule="set_volume_min")
+        return _make_route(category="system", canonical_action="system adjust_volume 0", normalized_text=text, matched_rule="set_volume_min")
 
-    brightness_max_match = re.fullmatch(r"(?:set\s+)?brightness\s+to\s+(?:maximum|max|full)(?:\s*percent)?", text)
+    brightness_max_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?brightness\s+to\s+(?:maximum|max|full)(?:\s*percent)?", text)
     if brightness_max_match:
-        return _make_route(category="system", canonical_action="system set brightness to 100", normalized_text=text, matched_rule="set_brightness_max")
-    brightness_min_match = re.fullmatch(r"(?:set\s+)?brightness\s+to\s+(?:minimum|min|zero)(?:\s*percent)?", text)
+        return _make_route(category="system", canonical_action="system adjust_brightness 100", normalized_text=text, matched_rule="set_brightness_max")
+    brightness_min_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?brightness\s+to\s+(?:minimum|min|zero|lowest)(?:\s*percent)?", text)
     if brightness_min_match:
-        return _make_route(category="system", canonical_action="system set brightness to 0", normalized_text=text, matched_rule="set_brightness_min")
+        return _make_route(category="system", canonical_action="system adjust_brightness 0", normalized_text=text, matched_rule="set_brightness_min")
 
-    if text in {"maximum volume", "full volume", "max volume", "volume maximum", "volume full", "volume max"}:
-        return _make_route(category="system", canonical_action="system set volume to 100", normalized_text=text, matched_rule="volume_max")
-    if text in {"minimum volume", "min volume", "volume minimum", "volume min", "volume zero"}:
-        return _make_route(category="system", canonical_action="system set volume to 0", normalized_text=text, matched_rule="volume_min")
+    if text in {"maximum volume", "full volume", "max volume", "volume maximum", "volume full", "volume max"} or re.fullmatch(
+        r"(?:the\s+|my\s+|this\s+)?volume\s+(?:at\s+|is\s+)?(?:max(?:imum)?|full)", text
+    ):
+        return _make_route(category="system", canonical_action="system adjust_volume 100", normalized_text=text, matched_rule="volume_max")
+    if text in {"minimum volume", "min volume", "volume minimum", "volume min", "volume zero"} or re.fullmatch(
+        r"(?:the\s+|my\s+|this\s+)?volume\s+(?:at\s+|is\s+)?(?:min(?:imum)?|zero|lowest)", text
+    ):
+        return _make_route(category="system", canonical_action="system adjust_volume 0", normalized_text=text, matched_rule="volume_min")
 
-    if text in {"maximum brightness", "full brightness", "max brightness", "brightness maximum", "brightness full", "brightness max"}:
-        return _make_route(category="system", canonical_action="system set brightness to 100", normalized_text=text, matched_rule="brightness_max")
-    if text in {"minimum brightness", "min brightness", "brightness minimum", "brightness min", "brightness zero"}:
-        return _make_route(category="system", canonical_action="system set brightness to 0", normalized_text=text, matched_rule="brightness_min")
+    if text in {"maximum brightness", "full brightness", "max brightness", "brightness maximum", "brightness full", "brightness max"} or re.fullmatch(
+        r"(?:the\s+|my\s+|this\s+)?brightness\s+(?:at\s+|is\s+)?(?:max(?:imum)?|full)", text
+    ):
+        return _make_route(category="system", canonical_action="system adjust_brightness 100", normalized_text=text, matched_rule="brightness_max")
+    if text in {"minimum brightness", "min brightness", "brightness minimum", "brightness min", "brightness zero"} or re.fullmatch(
+        r"(?:the\s+|my\s+|this\s+)?brightness\s+(?:at\s+|is\s+)?(?:min(?:imum)?|zero|lowest)", text
+    ):
+        return _make_route(category="system", canonical_action="system adjust_brightness 0", normalized_text=text, matched_rule="brightness_min")
     
     # FRIDAY sleep now handled at top level in route_simple_intents
     
     return None
 
 
+def _route_search_command(text: str) -> SimpleIntentRoute | None:
+    """Handle search commands - generic and explicit providers."""
+    if re.fullmatch(r"find\s+(?:it\s+in\s+your\s+heart|your\s+inner\s+peace|myself)", text):
+        return None
+
+    # Robust provider detection (e.g., "search on google for spaceX")
+    provider_match = re.search(r"\b(?P<provider>google|bing|youtube|image|file)\b", text)
+    if provider_match and ("search" in text or "find" in text or "look up" in text):
+        p = provider_match.group("provider")
+        # Extract the part AFTER "search/find" and AFTER the provider name
+        # Simplified: just extract everything and strip noise
+        query = text
+        for word in ["search", "find", "look up", "on", "in", "the", "for", p]:
+            query = re.sub(rf"\b{word}\b", "", query, flags=re.IGNORECASE).strip()
+        
+        if query:
+            if p == "youtube":
+                return _make_route(category="search", canonical_action=f"search youtube_search {query}", target=query, normalized_text=text, matched_rule="youtube_search")
+            if p == "google":
+                return _make_route(category="search", canonical_action=f"search search {query}", target=query, normalized_text=text, matched_rule="google_search")
+            if p == "bing":
+                return _make_route(category="search", canonical_action=f"search bing_search {query}", target=query, normalized_text=text, matched_rule="bing_search")
+            if p == "image":
+                return _make_route(category="search", canonical_action=f"search image_search {query}", target=query, normalized_text=text, matched_rule="image_search")
+            if p == "file":
+                return _make_route(category="search", canonical_action=f"search file_search {query}", target=query, normalized_text=text, matched_rule="file_search")
+
+    # Generic search patterns
+    query_match = re.match(r"(?:search|find|look\s+up|search\s+for|find\s+me)(?:\s+(?:on|in|the))*\s+(?P<query>.+)", text)
+    if query_match:
+        query = query_match.group("query").strip()
+        query = re.sub(r"^(?:for|the|in|on)\s+", "", query)
+        
+        # Check for image/file keywords in generic search
+        _IMAGE_WORDS = frozenset({"image", "images", "photo", "photos", "picture", "pictures", "wallpaper", "wallpapers", "pics"})
+        _FILE_EXTS = frozenset({"pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "txt", "zip", "json", "xml", "md", "epub", "rtf"})
+        
+        words = set(query.lower().split())
+        query_lower = query.lower()
+        explicit_image_request = (
+            re.search(r"\b(?:images?|photos?|pictures?|wallpapers?)\s+of\b", query_lower)
+            or query_lower.startswith(("image ", "images ", "photo ", "photos ", "picture ", "pictures ", "wallpaper ", "wallpapers"))
+            or query_lower in {"wallpaper", "wallpapers"}
+        )
+        if words & _IMAGE_WORDS and explicit_image_request:
+            for word in _IMAGE_WORDS:
+                query = re.sub(rf"\b{word}\b", "", query, flags=re.IGNORECASE).strip()
+            return _make_route(category="search", canonical_action=f"search image_search {query}", target=query, normalized_text=text, matched_rule="image_search")
+        
+        if words & _FILE_EXTS:
+            return _make_route(category="search", canonical_action=f"search file_search {query}", target=query, normalized_text=text, matched_rule="file_search")
+
+        return _make_route(category="search", canonical_action=f"search search {query}", target=query, normalized_text=text, matched_rule="generic_search")
+
+    return None
+
+
+def _route_search_result_command(text: str) -> SimpleIntentRoute | None:
+    """Handle result selection after search."""
+    # Try ordinal phrasings first to avoid hitting open_app
+    ordinal_match = re.fullmatch(
+        r"(?:open|view|show|display|select)(?:\s+(?:me\s+)?(?:the\s+))?(?P<num>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)(?:\s+result)?",
+        text,
+        re.IGNORECASE,
+    )
+    if ordinal_match:
+        num_str = ordinal_match.group("num").lower()
+        num = _ORDINAL_TO_NUM.get(num_str, num_str)
+        return _make_route(
+            category="search",
+            canonical_action=f"search open_search_result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="search_result_ordinal",
+        )
+
+    result_match = re.fullmatch(r"(?:open\s+)?result\s+(?P<num>[1-5])", text)
+    if result_match:
+        num = result_match.group("num")
+        return _make_route(
+            category="search",
+            canonical_action=f"search open_search_result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="search_result",
+        )
+    
+    # open result 1/2/3 (alias)
+    open_result_match = re.fullmatch(r"open\s+(?:the\s+)?(?P<num>[1-5])(?:st|nd|rd|th)?\s+result", text)
+    if open_result_match:
+        num = open_result_match.group("num")
+        return _make_route(
+            category="search",
+            canonical_action=f"search open_search_result {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="search_result",
+        )
+    
+    if text in {"show more results", "more results", "next page", "see more"}:
+        return _make_route(
+            category="search",
+            canonical_action="search more_results",
+            normalized_text=text,
+            matched_rule="more_results",
+        )
+
+    return None
+
+
+_ORDINAL_TO_NUM = {
+    "first": "1", "1st": "1",
+    "second": "2", "2nd": "2",
+    "third": "3", "3rd": "3",
+    "fourth": "4", "4th": "4",
+    "fifth": "5", "5th": "5",
+}
+
+
+def _route_download_command(text: str) -> SimpleIntentRoute | None:
+    """Handle download commands deterministically."""
+    if text in {"download more ram"}:
+        return None
+
+    # "download result 2" / "download 3"
+    result_match = re.fullmatch(r"download\s+(?:result\s+)?(?P<num>[1-5])", text)
+    if result_match:
+        num = result_match.group("num")
+        return _make_route(
+            category="download",
+            canonical_action=f"download download_from_cache {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="download_result_num",
+        )
+
+    # "download the first result" / "download second result" / "download the second one"
+    ordinal_match = re.search(
+        r"download\s+(?:the\s+)?(?P<ord>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)(?:\s+(?:result|one))?",
+        text,
+        re.IGNORECASE,
+    )
+    if ordinal_match:
+        num = _ORDINAL_TO_NUM[ordinal_match.group("ord").lower()]
+        return _make_route(
+            category="download",
+            canonical_action=f"download download_from_cache {num}",
+            target=num,
+            normalized_text=text,
+            matched_rule="download_result_ordinal",
+        )
+
+    # "download X" — query-based download
+    if text.startswith("download "):
+        query = text[len("download "):].strip()
+        if query:
+            return _make_route(
+                category="download",
+                canonical_action=f"download download_from_query {query}",
+                target=query,
+                normalized_text=text,
+                matched_rule="download_query",
+            )
+
+    return None
+
+
+_READ_FULL_RE = re.compile(
+    r"^(?:read|say|speak|tell me)\s+(?:the\s+)?(?:full|whole|entire|complete|rest\s+of\s+(?:the\s+)?|all\s+of\s+(?:the\s+)?)?(?:response|answer|message|text|result|that|it|again)s?$",
+    re.IGNORECASE,
+)
+_READ_FULL_EXACT = frozenset({
+    "read full response",
+    "read the full response",
+    "read everything",
+    "read it all",
+    "read all",
+    "read again",
+    "say it again",
+    "read it again",
+    "speak it again",
+    "repeat that",
+    "read the whole thing",
+    "read that again",
+})
+
+
+def _route_read_full_response(text: str) -> SimpleIntentRoute | None:
+    if text in _READ_FULL_EXACT or _READ_FULL_RE.match(text):
+        return _make_route(
+            category="tts",
+            canonical_action="READ_FULL_RESPONSE",
+            normalized_text=text,
+            matched_rule="read_full_response",
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Clipboard router
+# ---------------------------------------------------------------------------
+
+_CLIPBOARD_READ_EXACT = frozenset({
+    "read clipboard", "read my clipboard", "show clipboard", "show my clipboard",
+    "show me my clipboard", "read the clipboard",
+    "clipboard", "clipboard content", "clipboard contents",
+    "what is on my clipboard", "what's on my clipboard", "whats on my clipboard",
+    "what is in my clipboard", "what's in my clipboard", "whats in my clipboard",
+    "check clipboard", "paste from clipboard", "what did i copy",
+    "display clipboard", "get clipboard", "view clipboard",
+    # Additional variants
+    "check my clipboard", "view my clipboard", "show me clipboard",
+    "what do i have in clipboard", "whats in the clipboard",
+    "access clipboard", "retrieve clipboard", "grab clipboard",
+    "open clipboard", "open my clipboard",
+})
+_CLIPBOARD_WRITE_RE = re.compile(
+    r"^(?:copy|add|put|save|write)\s+(?P<text>.+?)\s+(?:to|into?)\s+(?:my\s+|the\s+)?clipboard$",
+    re.IGNORECASE,
+)
+_CLIPBOARD_WRITE_COLON_RE = re.compile(
+    r"^(?:copy|add|put|save|write)\s+(?:this\s+text|text|that|this)\s+(?:to|into?)\s+(?:my\s+|the\s+)?clipboard:\s*(?P<text>.+)$",
+    re.IGNORECASE,
+)
+_CLIPBOARD_WRITE_FILES_RE = re.compile(
+    r"^(?:copy|copy files|copy the files|copy these files|copy all files|copy files here|copy to clipboard)(?:\s+(?:to|into?)\s+(?:my\s+|the\s+)?clipboard)?$",
+    re.IGNORECASE,
+)
+_CLIPBOARD_PASTE_HERE_RE = re.compile(
+    r"^(?:paste|paste here|paste it here|paste files here|paste the files here|paste content here|paste into here|paste this|paste that)$",
+    re.IGNORECASE,
+)
+_CLIPBOARD_HISTORY_EXACT = frozenset({
+    "clipboard history", "show clipboard history", "my clipboard history",
+    "show my clipboard history", "clipboard log", "past clipboard",
+    # Additional variants
+    "clipboard log", "clipboard items", "clipboard entries",
+    "view clipboard history", "show clipboard log",
+    "past clipboard items", "clipboard history list",
+})
+
+
+def _route_clipboard_command(text: str) -> SimpleIntentRoute | None:
+    if text in _CLIPBOARD_READ_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard read_clipboard",
+            normalized_text=text,
+            matched_rule="clipboard_read",
+        )
+    if text in _CLIPBOARD_HISTORY_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard clipboard_history",
+            normalized_text=text,
+            matched_rule="clipboard_history",
+        )
+    # Handle "copy files" / "copy the files"
+    if _CLIPBOARD_WRITE_FILES_RE.match(text):
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard copy_files",
+            normalized_text=text,
+            matched_rule="copy_files",
+        )
+    # Handle "paste here" / "paste here"
+    if _CLIPBOARD_PASTE_HERE_RE.match(text):
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard paste_files",
+            normalized_text=text,
+            matched_rule="paste_files",
+        )
+    m = _CLIPBOARD_WRITE_COLON_RE.match(text)
+    if not m:
+        m = _CLIPBOARD_WRITE_RE.match(text)
+    if m:
+        payload = m.group("text").strip()
+        return _make_route(
+            category="clipboard",
+            canonical_action=f"clipboard write_clipboard {payload}",
+            target=payload,
+            normalized_text=text,
+            matched_rule="clipboard_write",
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Automation router  (safe keyboard shortcuts only — no mouse)
+# ---------------------------------------------------------------------------
+
+# Maps plain-English phrases to normalized hotkey strings.
+# IMPORTANT: exclude phrases already handled by more-specific routers
+# (tab router handles "new tab"/"close tab"; system router handles "lock screen";
+#  window router handles "close window"). Only keep shortcuts with NO semantic handler.
+_SAFE_HOTKEY_MAP: dict[str, str] = {
+    # copy / paste / cut / undo / redo / select
+    "copy": "ctrl+c",
+    "paste": "ctrl+v",
+    "cut": "ctrl+x",
+    "undo": "ctrl+z",
+    "redo": "ctrl+y",
+    "select all": "ctrl+a",
+    # find / save
+    "find": "ctrl+f",
+    "save": "ctrl+s",
+    # app switching (no semantic handler — alt+tab has no dedicated router)
+    "switch application": "alt+tab",
+    "switch window": "alt+tab",
+    "alt tab": "alt+tab",
+    # desktop
+    "show desktop": "win+d",
+    "minimize all": "win+d",
+    # task manager
+    "task manager": "ctrl+shift+esc",
+    "open task manager": "ctrl+shift+esc",
+    # screenshot (Windows Snip — distinct from FRIDAY's screenshot command)
+    "snip": "win+shift+s",
+    "snipping tool": "win+shift+s",
+}
+
+# Explicit ctrl/alt/win+key patterns spoken as "press ctrl c" etc.
+_HOTKEY_SPOKEN_RE = re.compile(
+    r"^press\s+(?P<combo>"
+    r"ctrl\s*\+?\s*(?:shift\s*\+?\s*)?[a-z\d]"
+    r"|alt\s*\+?\s*(?:f\d{1,2}|tab|[a-z])"
+    r"|win(?:dows)?\s*\+?\s*[a-z\d]"
+    r"|ctrl\s*\+?\s*shift\s*\+?\s*esc"
+    r")$",
+    re.IGNORECASE,
+)
+
+_ALLOWED_SPOKEN_HOTKEY_COMBOS = frozenset({
+    "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
+    "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
+    "ctrl+shift+t", "ctrl+shift+esc",
+    "alt+tab", "win+l", "win+d", "win+shift+s",
+})
+_HOTKEY_COMBO_VALUES = frozenset(_SAFE_HOTKEY_MAP.values()) | _ALLOWED_SPOKEN_HOTKEY_COMBOS
+
+# Conversational patterns: each entry matches a loose spoken form and maps to a hotkey.
+# Ordered from most-specific to least-specific so earlier entries win.
+def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
+    # Vocabulary fragments reused across copy/paste/cut/delete patterns
+    demo  = r"(?:this|that|it|them|these|those)"
+    art   = r"(?:the|my|all|of)"
+    desc  = r"(?:selected?|highlighted?|current|visible|active|entire|whole)"
+    noun  = r"(?:text|content|code|selection|files?|items?|data|line|paragraph|document)"
+    loc   = r"(?:in\s+here|inside\s+here|into\s+here|over\s+here|here|there|now|back|in|above|below)"
+    place = r"(?:\s+(?:in|inside|from|on)\s+(?:here|there|this|that|this\s+folder|current\s+folder|this\s+window|this\s+page))?"
+
+    copy_re = re.compile(
+        rf"^(?:copy|ctrl\s*c)(?:\s+(?:"
+        rf"all\s+of\s+(?:this|that)|"
+        rf"all\s+(?:the\s+)?{noun}(?:\s+{loc})?|"
+        rf"(?:{art}\s+)?{desc}(?:\s+{noun})?|"
+        rf"(?:{art}\s+)?{noun}|"
+        rf"{demo}(?:\s+{noun})?|"
+        rf"everything|all|visible|current|active"
+        rf"))?$",
+        re.IGNORECASE,
+    )
+
+    paste_re = re.compile(
+        rf"^paste(?:\s+(?:"
+        rf"what\s+(?:i|you)\s+copied?|"
+        rf"all\s+(?:the\s+)?{noun}(?:\s+{loc})?|"
+        rf"{demo}(?:\s+{loc})?|"
+        rf"(?:{art}\s+)?{noun}(?:\s+{loc})?|"
+        rf"{loc}|"
+        rf"everything|all|visible|current|active"
+        rf"))?$",
+        re.IGNORECASE,
+    )
+
+    cut_re = re.compile(
+        rf"^cut(?:\s+(?:"
+        rf"all\s+of\s+(?:this|that)|"
+        rf"all\s+(?:the\s+)?{noun}(?:\s+{loc})?|"
+        rf"(?:{art}\s+)?{desc}(?:\s+{noun})?|"
+        rf"(?:{art}\s+)?{noun}|"
+        rf"{demo}(?:\s+{noun})?|"
+        rf"everything|all"
+        rf"))?$",
+        re.IGNORECASE,
+    )
+
+    delete_re = re.compile(
+        rf"^(?:delete|remove)(?:\s+(?:"
+        rf"(?:{art}\s+)?(?:selected?|highlighted?|current)\s+{noun}(?:\s+{loc})?|"
+        rf"{demo}(?:\s+{noun})?|"
+        rf"selection|selected\s+items?|selected\s+files?|highlighted\s+items?|highlighted\s+files?"
+        rf"))$",
+        re.IGNORECASE,
+    )
+
+    select_re = re.compile(
+        rf"^select\s+(?:"
+        rf"all\s+of\s+(?:this|that)|"
+        rf"all(?:\s+(?:the\s+)?)?{noun}{place}|"
+        rf"(?:{art}\s+)?{desc}(?:\s+{noun})?{place}|"
+        rf"(?:{art}\s+)?{noun}{place}|"
+        rf"{demo}(?:\s+{noun})?{place}|"
+        rf"everything|all|visible|current|active"
+        rf")$",
+        re.IGNORECASE,
+    )
+
+    save_re = re.compile(
+        r"^save(?:\s+(?:"
+        r"(?:" + art + r"\s+)?(?:changes?|work|progress|document|file)"
+        r"|it|this|now"
+        r"))?$",
+        re.IGNORECASE,
+    )
+
+    return [
+        # select all — must come before bare "select"
+        (re.compile(r"\bselect\s+all\b", re.IGNORECASE), "ctrl+a"),
+        # select a visible/current group before a following copy/cut/paste action
+        (select_re, "ctrl+a"),
+        # copy — clipboard router (higher priority) already handles "copy X to clipboard"
+        (copy_re, "ctrl+c"),
+        # paste
+        (paste_re, "ctrl+v"),
+        # cut
+        (cut_re, "ctrl+x"),
+        # delete selected/current UI items, usually Explorer files
+        (delete_re, "delete"),
+        # undo — broad: "undo that", "undo the last action", "undo what you just did"
+        (re.compile(r"^undo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+z"),
+        # redo
+        (re.compile(r"^redo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+y"),
+        # save
+        (save_re, "ctrl+s"),
+        # find — narrow to avoid stealing "find python docs" search queries
+        (re.compile(
+            r"^(?:open\s+)?find(?:\s+(?:in\s+(?:here|this|page|doc(?:ument)?)|bar|box|dialog|something|text))?$",
+            re.IGNORECASE,
+        ), "ctrl+f"),
+        # switch app / alt tab
+        (re.compile(r"\b(?:alt\s*tab|switch\s+(?:app(?:lication)?s|windows?))\b", re.IGNORECASE), "alt+tab"),
+        # show desktop
+        (re.compile(r"\bshow\s+desktop\b|\bminimize\s+all\b", re.IGNORECASE), "win+d"),
+        # task manager
+        (re.compile(r"\btask\s+manager\b", re.IGNORECASE), "ctrl+shift+esc"),
+        # snip / snipping tool
+        (re.compile(r"\b(?:snip(?:ping\s+tool)?)\b", re.IGNORECASE), "win+shift+s"),
+    ]
+
+
+_HOTKEY_CONVERSATIONAL: list[tuple[re.Pattern, str]] = _build_hotkey_patterns()
+
+
+def _normalise_combo(raw: str) -> str:
+    """e.g. 'ctrl  +  c' → 'ctrl+c', 'win l' → 'win+l'"""
+    return re.sub(r"\s*\+\s*|\s+", "+", raw.strip().lower())
+
+
+def _route_automation_command(text: str) -> SimpleIntentRoute | None:
+    def _make_hotkey_route(hotkey: str) -> SimpleIntentRoute:
+        if hotkey == "delete":
+            return _make_route(
+                category="automation",
+                canonical_action="automation press_key delete",
+                normalized_text=text,
+                matched_rule="safe_key",
+            )
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation press_hotkey {hotkey}",
+            normalized_text=text,
+            matched_rule="safe_hotkey",
+        )
+
+    # 1. Exact alias map (fastest path)
+    hotkey = _SAFE_HOTKEY_MAP.get(text)
+    if hotkey:
+        return _make_hotkey_route(hotkey)
+
+    # 2. "press ctrl c" / "press alt tab" explicit spoken combos
+    m = _HOTKEY_SPOKEN_RE.match(text)
+    if m:
+        combo = _normalise_combo(m.group("combo"))
+        if combo in _HOTKEY_COMBO_VALUES:
+            return _make_hotkey_route(combo)
+        return None
+
+    # 3. Conversational patterns  ("select all the files in here", "undo that", etc.)
+    for pattern, hotkey in _HOTKEY_CONVERSATIONAL:
+        if pattern.search(text):
+            return _make_hotkey_route(hotkey)
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Files router  (named safe directories only)
+# ---------------------------------------------------------------------------
+
+_NAMED_DIR_MAP: dict[str, str] = {
+    "downloads": "downloads",
+    "download": "downloads",
+    "documents": "documents",
+    "document": "documents",
+    "desktop": "desktop",
+    "pictures": "pictures",
+    "picture": "pictures",
+    "photos": "pictures",
+    "music": "music",
+    "videos": "videos",
+    "video": "videos",
+    "movies": "videos",
+}
+
+_FILES_LIST_RE = re.compile(
+    r"^(?:list|show|what(?:'s|s| is| are)?\s+(?:in|on|inside)|display|view)\s+(?:my\s+)?(?:files?\s+(?:in|on|inside)\s+)?(?P<dir>"
+    + "|".join(_NAMED_DIR_MAP)
+    + r")(?:\s+(?:files?|folder))?$",
+    re.IGNORECASE,
+)
+_FILES_LIST_EXACT = frozenset({
+    "list files", "show files", "list my files", "show my files",
+    "list downloads", "show downloads", "my downloads",
+})
+
+
+def _route_files_command(text: str) -> SimpleIntentRoute | None:
+    if text in _FILES_LIST_EXACT:
+        return _make_route(
+            category="files",
+            canonical_action="files list downloads",
+            normalized_text=text,
+            matched_rule="files_list_downloads",
+        )
+    m = _FILES_LIST_RE.match(text)
+    if m:
+        dir_key = _NAMED_DIR_MAP.get(m.group("dir").lower(), "downloads")
+        return _make_route(
+            category="files",
+            canonical_action=f"files list {dir_key}",
+            normalized_text=text,
+            matched_rule="files_list_named_dir",
+        )
+    return None
+
+
+_URL_RE = re.compile(
+    r"^(?:https?://|www\.)\S+|"        # explicit scheme or www.
+    r"^\S+\.(?:com|org|net|io|co|uk|edu|gov|dev|app|ai)\b",  # bare TLD patterns
+    re.IGNORECASE,
+)
+
+# Words that should never be treated as URLs (extracted targets from 'open X')
+_URL_EXCLUDE = {"explorer", "files", "file explorer", "file manager", "my files", "the files"}
+_OPEN_APP_FALSE_TARGETS = frozenset({"your mind"})
+_CLOSE_APP_FALSE_TARGETS = frozenset({"call", "enough"})
+
+
 def _route_open_close_command(text: str) -> SimpleIntentRoute | None:
-    open_target = _extract_target(text, r"(?:open|launch|start)\s+(?P<target>.+)")
+    open_target = _extract_target(text, r"(?:open(?:ing)?|launch(?:ing)?|start(?:ing)?)\s+(?P<target>.+)")
     if open_target and open_target not in IGNORED_TARGETS and "tab" not in open_target:
+        if open_target in _OPEN_APP_FALSE_TARGETS:
+            return None
+        # Skip known file explorer patterns - route to open_app explorer
+        if open_target.lower() in _URL_EXCLUDE:
+            return _make_route(
+                category="apps",
+                canonical_action="open_app explorer",
+                target=open_target,
+                normalized_text=text,
+                matched_rule="open_explorer",
+            )
+        
+        # Route URL-like targets to open_url rather than open_app
+        if _URL_RE.match(open_target):
+            url = open_target if open_target.startswith("http") else f"https://{open_target}"
+            return _make_route(
+                category="open",
+                canonical_action=f"open_url {url}",
+                target=url,
+                normalized_text=text,
+                matched_rule="open_url",
+            )
         return _make_route(
             category="open",
             canonical_action=f"open_app {open_target}",
@@ -505,8 +1421,10 @@ def _route_open_close_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="open_app",
         )
 
-    close_target = _extract_target(text, r"(?:close|quit|exit)\s+(?P<target>.+)")
+    close_target = _extract_target(text, r"(?:clos(?:e|ing)|quit(?:ting)?|exit(?:ing)?|kill(?:ing)?|terminat(?:e|ing)|stop(?:ping)?)\s+(?P<target>.+)")
     if close_target and close_target not in IGNORED_TARGETS and "tab" not in close_target and "window" not in close_target:
+        if close_target in _CLOSE_APP_FALSE_TARGETS:
+            return None
         return _make_route(
             category="close",
             canonical_action=f"close_app {close_target}",
@@ -525,11 +1443,18 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
 
     for router in (
         _route_capabilities_command,
+        _route_read_full_response,
+        _route_automation_command,
+        _route_clipboard_command,
+        _route_files_command,
         _route_tab_command,
         _route_window_command,
         _route_screenshot_command,
         _route_system_info_command,
         _route_system_command,
+        _route_download_command,
+        _route_search_result_command,
+        _route_search_command,
         _route_open_close_command,
     ):
         route = router(normalized)
@@ -543,18 +1468,25 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
     if not normalized:
         return []
 
+    # FRIDAY_SLEEP must be checked BEFORE negation — "stop listening" is a
+    # deactivation command, not a negated action, and must not be swallowed by
+    # the ^stop\s+ negation prefix.
+    if (
+        normalized in FRIDAY_SLEEP_PHRASES
+        or normalized in {"you go to sleep", "sleep"}
+        or _FRIDAY_SLEEP_RE.match(normalized)
+    ):
+        return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
+
+    # Reject negated whole-input commands ("don't shut down", "never restart")
+    if is_negated_command(normalized):
+        return []
+
     # Check for combined screenshot patterns BEFORE splitting
     combined_screenshot = _route_screenshot_command(normalized)
-    if combined_screenshot:
+    if combined_screenshot and combined_screenshot.matched_rule == "take_and_open_screenshot":
         return [combined_screenshot]
-    
-    # Check for FRIDAY sleep commands first
-    friday_sleep_phrases = {"go to sleep", "friday go to sleep", "friday sleep", "sleep friday", "go back to sleep", "goodnight", "good night", "friday goodnight"}
-    if normalized in friday_sleep_phrases:
-        return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
-    if normalized in {"you go to sleep", "sleep"}:
-        return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
-    
+
     segments = [part.strip() for part in COMMAND_SPLIT_RE.split(normalized) if part.strip()]
     if len(segments) > 1:
         routes = _route_multi_segment(segments, source=source)
@@ -569,27 +1501,126 @@ def _route_multi_segment(segments: list[str], source: str) -> list[SimpleIntentR
     if len(segments) < 2:
         return []
 
-    routes = []
-    first_action = None
+    routes: list[SimpleIntentRoute] = []
+    continuation_action: str | None = None
+    continuation_category: str | None = None
 
-    for i, segment in enumerate(segments):
-        route = route_simple_intent(segment, source=source)
+    for index, segment in enumerate(segments):
+        cleaned = _collapse_whitespace(segment)
+        if not cleaned:
+            continue
+
+        # Strip residual connector words left over after splitting (e.g. "also" from "and also")
+        cleaned = re.sub(r"^(?:also|additionally|likewise)\s+", "", cleaned, flags=re.IGNORECASE).strip()
+        if not cleaned:
+            continue
+
+        # Skip negated segments — never execute "and don't restart" or similar
+        if is_negated_command(cleaned):
+            continue
+
+        if cleaned == "select":
+            next_segment = _collapse_whitespace(segments[index + 1]) if index + 1 < len(segments) else ""
+            if re.match(r"^(?:copy|cut|paste|delete|remove|ctrl\s*[cvx])\b", next_segment, flags=re.IGNORECASE):
+                routes.append(
+                    _make_route(
+                        category="automation",
+                        canonical_action="automation press_hotkey ctrl+a",
+                        normalized_text=cleaned,
+                        matched_rule="select_before_clipboard_action",
+                    )
+                )
+                continuation_action = None
+                continuation_category = None
+                continue
+
+        if (
+            routes
+            and routes[-1].category == "screenshot"
+            and routes[-1].canonical_action == "screenshot take_screenshot"
+            and re.fullmatch(r"open(?:\s+it)?", cleaned)
+        ):
+            previous = routes[-1]
+            routes[-1] = _make_route(
+                category="screenshot",
+                canonical_action="screenshot take_and_open_screenshot",
+                normalized_text=f"{previous.normalized_text} and {cleaned}",
+                matched_rule="take_and_open_screenshot_merged",
+            )
+            continuation_action = None
+            continuation_category = None
+            continue
+
+        if (
+            cleaned in {"delete", "remove"}
+            and routes
+            and routes[-1].canonical_action == "automation press_hotkey ctrl+a"
+        ):
+            routes.append(
+                _make_route(
+                    category="automation",
+                    canonical_action="automation press_key delete",
+                    normalized_text=cleaned,
+                    matched_rule="delete_after_select",
+                )
+            )
+            continuation_action = None
+            continuation_category = None
+            continue
+
+        route = route_simple_intent(cleaned, source=source)
         if route:
-            routes.append(route)
-            if first_action is None:
-                first_action = route.canonical_action.split()[0]
-        elif first_action:
-            target_match = re.fullmatch(r"[a-zA-Z0-9\s\-]+", segment)
-            if target_match:
-                target = segment.strip()
-                if target:
-                    routes.append(_make_route(
-                        category=route.canonical_action.split()[0] if route else "open",
-                        canonical_action=f"{first_action} {target}",
+            canonical_action = route.canonical_action
+            route_category = route.category
+
+            # Keep open_app/close_app canonical_action as-is so _execute_deterministic_route
+            # can dispatch them correctly.  Only update continuation so subsequent verbless
+            # segments ("open chrome and notepad") inherit the right action prefix.
+            if canonical_action.startswith("open_app ") or canonical_action.startswith("open_url "):
+                route_category = "apps"
+                continuation_action = "open_app"
+                continuation_category = "apps"
+            elif canonical_action.startswith("close_app "):
+                route_category = "apps"
+                continuation_action = "close_app"
+                continuation_category = "apps"
+            elif canonical_action.startswith("automation press_hotkey "):
+                continuation_action = None
+                continuation_category = "automation"
+            else:
+                parts = canonical_action.split()
+                if len(parts) >= 2 and parts[0] in {"system", "search", "download", "files", "clipboard", "automation", "window", "screenshot"}:
+                    continuation_action = f"{parts[0]} {parts[1]}"
+                    continuation_category = parts[0]
+                else:
+                    continuation_action = None
+                    continuation_category = route.category
+
+            routes.append(
+                _make_route(
+                    category=route_category,
+                    canonical_action=canonical_action,
+                    target=route.target,
+                    normalized_text=route.normalized_text,
+                    matched_rule=route.matched_rule,
+                )
+            )
+            continue
+
+        if continuation_action:
+            target = _normalize_target(cleaned)
+            if target and target not in IGNORED_TARGETS:
+                routes.append(
+                    _make_route(
+                        category=continuation_category or "apps",
+                        canonical_action=f"{continuation_action} {target}",
                         target=target,
-                        normalized_text=segment,
+                        normalized_text=cleaned,
                         matched_rule="continuation",
-                    ))
-        else:
-            routes.append(None)
+                    )
+                )
+                continue
+
+        return []
+
     return routes

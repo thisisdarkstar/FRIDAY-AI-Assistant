@@ -9,6 +9,7 @@ pyenv*/*
 backend/data/*
 .vscode
 backend/tmp/
+tmp
 node_modules
 node_modules/*
 test

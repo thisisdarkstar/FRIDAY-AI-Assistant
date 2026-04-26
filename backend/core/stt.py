@@ -5,6 +5,7 @@ Speech to text using faster-whisper with low-latency frame VAD.
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import queue
@@ -22,6 +23,10 @@ from backend.utils.voice_normalization import analyze_transcript
 
 logger = logging.getLogger(__name__)
 
+_RMS_TARGET = 0.1    # target RMS level (~-20 dBFS)
+_RMS_MAX_GAIN = 10.0  # cap to avoid over-amplifying near-silence
+_ENERGY_GATE = 0.002  # RMS below this → treat as silence without calling webrtcvad
+
 
 class SpeechToText:
     MODE_CONFIGS = {
@@ -33,6 +38,7 @@ class SpeechToText:
             "pre_roll_frames": 3,
             "beam_size": 1,
             "confidence_threshold": 0.35,
+            "word_timestamps": False,
         },
         "command": {
             "vad_aggressiveness": 2,
@@ -42,6 +48,7 @@ class SpeechToText:
             "pre_roll_frames": 5,
             "beam_size": 3,
             "confidence_threshold": 0.45,
+            "word_timestamps": False,
         },
     }
 
@@ -71,6 +78,16 @@ class SpeechToText:
         self.transcription_active = False
         self.recorder_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self._session_lock = threading.Lock()
+        self._session_token = 0
+
+        # Single-worker executor: inference is submitted here so the listen loop
+        # stays responsive while Whisper runs on the previous utterance.
+        # max_workers=1 because WhisperModel is not safe for concurrent inference.
+        self._transcription_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="STT-Transcribe"
+        )
+
         self._load_model()
         self.set_mode(mode)
 
@@ -85,6 +102,7 @@ class SpeechToText:
         self.pre_roll_frames = config["pre_roll_frames"]
         self.beam_size = config["beam_size"]
         self.confidence_threshold = config["confidence_threshold"]
+        self.word_timestamps = config["word_timestamps"]
         self.vad = webrtcvad.Vad(self.vad_aggressiveness)
         self.silence_threshold_frames = max(1, int(self.silence_threshold_ms / (self.block_duration * 1000)))
         self.min_speech_frames = max(1, int(self.min_recording_ms / (self.block_duration * 1000)))
@@ -99,6 +117,15 @@ class SpeechToText:
             self.device = "cpu"
             self.compute_type = "int8"
             self.model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+
+    def _advance_session_token(self) -> int:
+        with self._session_lock:
+            self._session_token += 1
+            return self._session_token
+
+    def _current_session_token(self) -> int:
+        with self._session_lock:
+            return self._session_token
 
     def _reset_runtime_state(self):
         self._stop_event.clear()
@@ -149,22 +176,61 @@ class SpeechToText:
         return pcm.tobytes()
 
     def _is_speech_block(self, block: np.ndarray) -> bool:
+        # Fast energy gate: skip VAD entirely for very quiet blocks.
+        # webrtcvad can return false positives on low-amplitude noise; this
+        # filters ~80% of silent frames before they reach the VAD.
+        if float(np.sqrt(np.mean(block ** 2))) < _ENERGY_GATE:
+            return False
         try:
             return self.vad.is_speech(self._float_block_to_pcm(block), self.samplerate)
         except Exception as exc:
             logger.debug("VAD failure: %s", exc)
             return False
 
-    def start_listening(self, callback=None, mode: str | None = None):
-        """Start listening until stop() is called."""
+    @staticmethod
+    def _normalize_audio(audio: np.ndarray) -> np.ndarray:
+        """RMS-normalize to a consistent amplitude before Whisper inference."""
+        rms = float(np.sqrt(np.mean(audio ** 2)))
+        if rms < 1e-6:
+            return audio  # near-silence — don't amplify noise floor
+        gain = min(_RMS_TARGET / rms, _RMS_MAX_GAIN)
+        return np.clip(audio * gain, -1.0, 1.0)
+
+    def _build_transcription_job(self, callback, session_token: int) -> dict:
+        return {
+            "session_token": session_token,
+            "mode": self.mode,
+            "language": self.language,
+            "beam_size": self.beam_size,
+            "confidence_threshold": self.confidence_threshold,
+            "word_timestamps": self.word_timestamps,
+            "sensitivity": int(os.getenv("VOICE_WAKE_SENSITIVITY", "6")),
+            "callback": callback,
+            "error_callback": getattr(callback, 'on_error', None) if callback else None,
+        }
+
+    def start_listening(self, callback=None, mode: str | None = None, on_speech_onset=None):
+        """Start listening until stop() is called.
+
+        Args:
+            callback: Called with (transcript, confidence) after each recognised utterance.
+            mode: Optional STT mode override ("wake" or "command").
+            on_speech_onset: Optional zero-argument callable fired immediately when the
+                             VAD detects the *start* of a speech segment — before Whisper
+                             transcription.  Use this to trigger barge-in TTS interruption
+                             without waiting for a full transcription round-trip.
+        """
         if mode:
             self.set_mode(mode)
 
         self.stop()
         self._reset_runtime_state()
+        session_token = self._advance_session_token()
         self.transcription_active = True
 
-        self.recorder_thread = threading.Thread(target=self._recorder, daemon=True, name=f"STT-Recorder-{self.mode}")
+        self.recorder_thread = threading.Thread(
+            target=self._recorder, daemon=True, name=f"STT-Recorder-{self.mode}"
+        )
         self.recorder_thread.start()
 
         logger.info("Listening for speech in %s mode...", self.mode)
@@ -189,6 +255,15 @@ class SpeechToText:
                         utterance_frames = list(pre_roll)
                         in_utterance = True
                         speech_frames = 1
+                        # ── Barge-in hook ───────────────────────────────────────
+                        # Fire immediately on utterance onset so the caller can stop
+                        # TTS *before* waiting for a full Whisper round-trip.
+                        if on_speech_onset is not None:
+                            try:
+                                on_speech_onset()
+                            except Exception as _onset_exc:
+                                logger.debug("on_speech_onset error: %s", _onset_exc)
+                        # ────────────────────────────────────────────────────────
                     else:
                         utterance_frames.append(block)
                         speech_frames += 1
@@ -208,7 +283,10 @@ class SpeechToText:
 
                 if should_flush:
                     audio_data = np.concatenate(utterance_frames).flatten().astype(np.float32)
-                    self._transcribe_audio(audio_data, callback)
+                    job = self._build_transcription_job(callback, session_token)
+                    # Submit inference to background thread; the listen loop continues
+                    # capturing the next utterance immediately instead of blocking.
+                    self._transcription_executor.submit(self._transcribe_audio, audio_data, job)
                     pre_roll.clear()
                     utterance_frames = []
                     in_utterance = False
@@ -220,7 +298,8 @@ class SpeechToText:
         finally:
             if utterance_frames and speech_frames >= self.min_speech_frames:
                 audio_data = np.concatenate(utterance_frames).flatten().astype(np.float32)
-                self._transcribe_audio(audio_data, callback)
+                job = self._build_transcription_job(callback, session_token)
+                self._transcription_executor.submit(self._transcribe_audio, audio_data, job)
             self.stop()
 
     def _estimate_confidence(self, segments, info) -> float:
@@ -239,42 +318,61 @@ class SpeechToText:
 
         return 1.0
 
-    def _transcribe_audio(self, audio_data: np.ndarray, callback):
+    def _transcribe_audio(self, audio_data: np.ndarray, job: dict):
+        session_token = job["session_token"]
+        if session_token != self._current_session_token():
+            logger.debug("Skipping stale transcription job before inference")
+            return
+
         try:
+            audio_data = self._normalize_audio(audio_data)
             segments_iter, info = self.model.transcribe(
                 audio_data,
-                language=self.language,
-                beam_size=self.beam_size,
+                language=job["language"],
+                beam_size=job["beam_size"],
                 condition_on_previous_text=False,
-                vad_filter=True,
-                word_timestamps=True,
+                vad_filter=False,       # webrtcvad already segmented speech; double-VAD wastes time
+                word_timestamps=job["word_timestamps"],
             )
             segments = list(segments_iter)
+            if session_token != self._current_session_token():
+                logger.debug("Skipping stale transcription job after inference")
+                return
             texts = [segment.text.strip() for segment in segments if segment.text and segment.text.strip()]
             if not texts:
                 return
 
             raw_result = " ".join(texts)
             confidence = self._estimate_confidence(segments, info)
-            analysis = analyze_transcript(raw_result, mode=self.mode, sensitivity=int(os.getenv("VOICE_WAKE_SENSITIVITY", "6")))
+            analysis = analyze_transcript(raw_result, mode=job["mode"], sensitivity=job["sensitivity"])
 
             if analysis.should_ignore:
-                logger.info("Ignoring %s transcript (%s): %s", self.mode, analysis.ignore_reason, analysis.raw_text)
+                logger.info("Ignoring %s transcript (%s): %s", job["mode"], analysis.ignore_reason, analysis.raw_text)
                 return
 
-            if confidence < self.confidence_threshold:
-                logger.info("Ignoring low-confidence %s transcript: %s (%.2f)", self.mode, analysis.normalized_text, confidence)
+            if confidence < job["confidence_threshold"]:
+                logger.info("Ignoring low-confidence %s transcript: %s (%.2f)", job["mode"], analysis.normalized_text, confidence)
                 return
 
-            logger.info("Transcribed [%s]: %s (%.2f)", self.mode, analysis.normalized_text, confidence)
-            if callback:
+            logger.info("Transcribed [%s]: %s (%.2f)", job["mode"], analysis.normalized_text, confidence)
+            callback = job["callback"]
+            error_callback = job.get("error_callback")
+            if callback and session_token == self._current_session_token():
                 callback(analysis.normalized_text, confidence)
         except Exception as exc:
             logger.error("Transcription error: %s", exc)
+            # Notify caller of transcription failure
+            error_callback = job.get("error_callback")
+            if error_callback:
+                try:
+                    error_callback(f"STT_ERROR: {exc}")
+                except Exception as cb_err:
+                    logger.debug("Error callback failed: %s", cb_err)
 
     def stop(self):
         self.transcription_active = False
         self._stop_event.set()
+        self._advance_session_token()
         if self.recorder_thread and self.recorder_thread.is_alive() and self.recorder_thread is not threading.current_thread():
             self.recorder_thread.join(timeout=1.0)
         self._reset_runtime_state()

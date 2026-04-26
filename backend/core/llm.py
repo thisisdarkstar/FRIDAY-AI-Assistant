@@ -6,6 +6,7 @@ Provides unified interface for LLM interactions.
 
 import os
 import logging
+import time
 from typing import Optional, Generator
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -31,7 +32,7 @@ def get_llm_client() -> OpenAI:
             api_key=api_key,
             timeout=timeout
         )
-        logger.info(f"LLM client initialized: {endpoint}")
+        logger.info("LLM client initialized: %s", endpoint)
     
     return _llm_client
 
@@ -49,7 +50,15 @@ def chat_completion(
     if model is None:
         model = os.getenv("LLM_MODEL", os.getenv("MODEL_NAME", "qwen2.5-1.5b-instruct"))
     
+    started_at = time.perf_counter()
     try:
+        logger.debug(
+            "LLM completion start model=%s stream=%s message_count=%d max_tokens=%d",
+            model,
+            stream,
+            len(messages),
+            max_tokens,
+        )
         response = client.chat.completions.create(
             model=model,
             messages=messages,
@@ -57,13 +66,20 @@ def chat_completion(
             max_tokens=max_tokens,
             stream=stream
         )
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        logger.info(
+            "LLM completion ready model=%s stream=%s duration_ms=%.1f",
+            model,
+            stream,
+            duration_ms,
+        )
         
         if stream:
             return response
         return response.choices[0].message.content.strip()
         
     except Exception as e:
-        logger.error(f"LLM error: {e}")
+        logger.exception("LLM completion failed model=%s stream=%s", model, stream)
         return f"Error: {str(e)}"
 
 
@@ -74,7 +90,15 @@ def chat_stream(messages: list, model: str = None, temperature: float = 0.7) -> 
     if model is None:
         model = os.getenv("LLM_MODEL", os.getenv("MODEL_NAME", "qwen2.5-1.5b-instruct"))
     
+    started_at = time.perf_counter()
+    chunk_count = 0
+    char_count = 0
     try:
+        logger.debug(
+            "LLM stream start model=%s message_count=%d",
+            model,
+            len(messages),
+        )
         stream = client.chat.completions.create(
             model=model,
             messages=messages,
@@ -85,10 +109,21 @@ def chat_stream(messages: list, model: str = None, temperature: float = 0.7) -> 
         
         for chunk in stream:
             if chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+                text = chunk.choices[0].delta.content
+                chunk_count += 1
+                char_count += len(text)
+                yield text
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        logger.info(
+            "LLM stream complete model=%s chunks=%d chars=%d duration_ms=%.1f",
+            model,
+            chunk_count,
+            char_count,
+            duration_ms,
+        )
                 
     except Exception as e:
-        logger.error(f"LLM stream error: {e}")
+        logger.exception("LLM stream failed model=%s chunks=%d chars=%d", model, chunk_count, char_count)
         yield f"Error: {str(e)}"
 
 

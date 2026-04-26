@@ -32,10 +32,10 @@ def take_screenshot(save_path: str = None) -> dict:
         screenshot = ImageGrab.grab()
         screenshot.save(save_path)
         
-        logger.info(f"Screenshot saved: {save_path}")
+        logger.info("Screenshot saved: %s", save_path)
         return {"success": True, "path": save_path}
     except Exception as e:
-        logger.error(f"Screenshot error: {e}")
+        logger.exception("Screenshot error")
         return {"success": False, "error": str(e)}
 
 
@@ -59,10 +59,10 @@ def open_screenshot(filename: str = None) -> dict:
             filepath = os.path.join(SCREENSHOT_DIR, files[0])
         
         os.startfile(filepath)
-        logger.info(f"Opened screenshot: {filepath}")
+        logger.info("Opened screenshot: %s", filepath)
         return {"success": True, "path": filepath}
     except Exception as e:
-        logger.error(f"Open screenshot error: {e}")
+        logger.exception("Open screenshot error")
         return {"success": False, "error": str(e)}
 
 
@@ -77,10 +77,10 @@ def take_region_screenshot(x: int, y: int, width: int, height: int, save_path: s
         screenshot = ImageGrab.grab(bbox=(x, y, x + width, y + height))
         screenshot.save(save_path)
         
-        logger.info(f"Region screenshot saved: {save_path}")
+        logger.info("Region screenshot saved: %s", save_path)
         return {"success": True, "path": save_path, "region": {"x": x, "y": y, "width": width, "height": height}}
     except Exception as e:
-        logger.error(f"Region screenshot error: {e}")
+        logger.exception("Region screenshot error")
         return {"success": False, "error": str(e)}
 
 
@@ -113,7 +113,7 @@ def list_screenshots() -> dict:
         
         return {"success": True, "files": file_details, "count": len(files), "dir": SCREENSHOT_DIR}
     except Exception as e:
-        logger.error(f"List screenshots error: {e}")
+        logger.exception("List screenshots error")
         return {"success": False, "error": str(e)}
 
 
@@ -137,10 +137,10 @@ def delete_screenshot(filename: str = None) -> dict:
         
         filepath = os.path.join(SCREENSHOT_DIR, filename)
         os.remove(filepath)
-        logger.info(f"Deleted screenshot: {filename}")
+        logger.info("Deleted screenshot: %s", filename)
         return {"success": True, "deleted": filename}
     except Exception as e:
-        logger.error(f"Delete screenshot error: {e}")
+        logger.exception("Delete screenshot error")
         return {"success": False, "error": str(e)}
 
 
@@ -160,12 +160,12 @@ def delete_all_screenshots() -> dict:
                 os.remove(filepath)
                 deleted_count += 1
             except Exception as e:
-                logger.error(f"Failed to delete {f}: {e}")
+                logger.warning("Failed to delete screenshot %s: %s", f, e, exc_info=True)
         
-        logger.info(f"Deleted {deleted_count} screenshots")
+        logger.info("Deleted %d screenshots", deleted_count)
         return {"success": True, "deleted": deleted_count}
     except Exception as e:
-        logger.error(f"Delete all screenshots error: {e}")
+        logger.exception("Delete all screenshots error")
         return {"success": False, "error": str(e)}
 
 
@@ -194,5 +194,22 @@ def take_picture() -> dict:
         else:
             return {"success": False, "error": "Camera only works on Windows"}
     except Exception as e:
-        logger.error(f"Camera error: {e}")
+        logger.exception("Camera error")
         return {"success": False, "error": str(e)}
+
+
+def take_and_open_screenshot() -> dict:
+    """Take a screenshot and immediately open it."""
+    take_res = take_screenshot()
+    if not take_res.get("success"):
+        return take_res
+    
+    # Open the newly taken screenshot
+    path = take_res.get("path")
+    if path and os.path.exists(path):
+        try:
+            os.startfile(path)
+            return {"success": True, "path": path, "message": "Screenshot taken and opened."}
+        except Exception as e:
+            return {"success": True, "path": path, "message": f"Screenshot taken but could not open: {e}"}
+    return take_res

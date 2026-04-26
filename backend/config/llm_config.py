@@ -61,7 +61,7 @@ class LLMConfig:
     # Defaults
     DEFAULT_PROVIDER = "local"
     DEFAULT_LOCAL_ENDPOINT = "http://localhost:1234/v1"
-    DEFAULT_LOCAL_API_KEY = "lm-studio"
+    DEFAULT_LOCAL_API_KEY = "sk-lm-y2l9IcPo:NmW1w9fgZWU06B4tZppU"
     DEFAULT_CLOUD_ENDPOINT = "https://api.openai.com/v1"
     DEFAULT_MODEL_LOCAL = "qwen2.5-1.5b-instruct"
     DEFAULT_MODEL_CLOUD = "gpt-4o"

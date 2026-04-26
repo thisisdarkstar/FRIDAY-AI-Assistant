@@ -24,8 +24,8 @@ class WindowManager:
                 windows = gw.getWindowsWithTitle(title)
                 return windows[0] if windows else None
             return gw.getActiveWindow()
-        except Exception as e:
-            logger.error(f"Window error: {e}")
+        except Exception:
+            logger.exception("Window lookup failed")
             return None
     
     @staticmethod

@@ -8,6 +8,8 @@ import re
 import signal
 import argparse
 import time
+import readline
+from backend.utils.friday_logging import configure_logging, request_context
 
 # Suppress pygame startup message and Win32 warnings FIRST
 import warnings
@@ -23,24 +25,14 @@ warnings.filterwarnings("ignore", category=UserWarning, message=".*IUnknown.*")
 # Global variables for signal handling
 _shutdown_requested = False
 _stt_instance = None
+_voice_runtime = None
 
 
 # ---------------------------------------------------------------------------
 # LOGGING SETUP — must happen BEFORE any other imports
 # ---------------------------------------------------------------------------
 _project_root = os.path.dirname(os.path.abspath(__file__))
-_log_dir  = os.path.join(_project_root, "backend", "logs")
-_log_file = os.path.join(_log_dir, "friday.log")
-os.makedirs(_log_dir, exist_ok=True)
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    filename=_log_file,
-    filemode="a",
-    encoding="utf-8",
-    force=True,
-)
+_log_file = configure_logging(log_file="friday.log", force=True)
 # Suppress noisy library logs
 for _lib in ("litellm", "openai", "httpx", "httpcore", "urllib3",
              "faster_whisper", "sounddevice", "comtypes", "pycaw"):
@@ -113,8 +105,8 @@ def _face_auth_subprocess(timeout: int = 15) -> str | None:
         logger.warning("[Auth] Face auth subprocess timed out.")
         print("⏱  Face auth timed out.", flush=True)
         return None
-    except Exception as e:
-        logger.error("[Auth] Subprocess error: %s", e)
+    except Exception:
+        logger.exception("[Auth] Subprocess error")
         return None
 
 
@@ -207,62 +199,6 @@ def run_gui_mode():
 
 
 # ---------------------------------------------------------------------------
-# Electron Mode
-# ---------------------------------------------------------------------------
-
-def run_electron_mode():
-    """Run FRIDAY with Electron desktop app"""
-    import subprocess
-    import os
-    
-    print("\n" + "="*50)
-    print("FRIDAY AI - ELECTRON MODE")
-    print("="*50)
-    
-    # Start Flask server
-    print("\nStarting server...")
-    flask_thread = threading.Thread(target=_run_flask_background, daemon=True)
-    flask_thread.start()
-    time.sleep(3)
-    
-    # Verify server
-    import requests
-    try:
-        r = requests.get('http://127.0.0.1:5173/api/system', timeout=2)
-        if r.status_code == 200:
-            print("Server ready!")
-    except:
-        print("Server not ready yet, continuing...")
-    
-    # Launch Electron
-    electron_dir = os.path.join(os.path.dirname(__file__), "electron")
-    print("\nStarting Electron...")
-    
-    try:
-        subprocess.Popen(["npm", "start"], cwd=electron_dir, shell=True)
-        print("Electron app starting...")
-        
-        # Keep running
-        while True:
-            time.sleep(1)
-    except Exception as e:
-        print(f"Failed to start Electron: {e}")
-
-
-def _run_flask_background():
-    """Run Flask in background"""
-    try:
-        from frontend import create_app
-        app = create_app()
-        import logging
-        log = logging.getLogger('werkzeug')
-        log.setLevel(logging.WARNING)
-        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
-    except Exception as e:
-        print(f"Flask error: {e}")
-
-
-# ---------------------------------------------------------------------------
 # Text Mode
 # ---------------------------------------------------------------------------
 
@@ -283,10 +219,18 @@ def run_text_mode():
         print("\n" + "-"*50 + "\n")
         
     except Exception as e:
+        logger.exception("Failed to initialize text-mode agent")
         print(f"Failed to initialize agent: {e}")
         return
     
     print("Friday: Hello Boss! I'm ready. Type your command below.\n")
+    
+    # Setup readline history
+    histfile = os.path.join(os.path.expanduser("~"), ".friday_history")
+    try:
+        readline.read_history_file(histfile)
+    except FileNotFoundError:
+        pass
     
     while True:
         try:
@@ -295,18 +239,24 @@ def run_text_mode():
             if not user_input:
                 continue
             
+            # Add to history
+            readline.add_history(user_input)
+            readline.write_history_file(histfile)
+            
             if user_input.lower() in ['exit', 'quit', 'q', 'bye']:
                 print("\nFriday: Goodbye, Boss!")
                 break
             
             # Process the input
-            result = agent.process(user_input, return_intent=False)
+            with request_context(prefix="text"):
+                result = agent.process(user_input, return_intent=False)
             print(f"Friday: {result}\n")
             
         except KeyboardInterrupt:
             print("\n\nFriday: Goodbye, Boss!")
             break
         except Exception as e:
+            logger.exception("Text-mode command failed")
             print(f"Error: {e}")
 
 
@@ -320,18 +270,12 @@ def main():
     parser.add_argument('-t', '--text', action='store_true', help='Run in text mode (no voice)')
     parser.add_argument('-v', '--voice', action='store_true', help='Run in voice mode (default)')
     parser.add_argument('-u', '--gui', action='store_true', help='Launch desktop GUI with voice')
-    parser.add_argument('-e', '--electron', action='store_true', help='Launch with Electron desktop app')
     parser.add_argument('-w', '--web', action='store_true', help='Run web dashboard only')
     args = parser.parse_args()
     
     # Run web dashboard if requested
     if args.web or '-w' in sys.argv:
         run_web_dashboard()
-        return
-    
-    # Run Electron mode if requested
-    if args.electron or '-e' in sys.argv:
-        run_electron_mode()
         return
     
     # Run desktop GUI if requested
@@ -344,10 +288,10 @@ def main():
         run_text_mode()
         return
     
-    global _shutdown_requested, _stt_instance
+    global _shutdown_requested, _stt_instance, _voice_runtime
     
     def _signal_handler(signum, frame):
-        global _shutdown_requested, _stt_instance
+        global _shutdown_requested, _stt_instance, _voice_runtime
         _shutdown_requested = True
         print("\n[*] Shutting down...", flush=True)
         # Flush logging
@@ -362,6 +306,11 @@ def main():
                 _stt_instance.stop()
         except:
             pass
+        try:
+            if _voice_runtime:
+                _voice_runtime.stop()
+        except:
+            pass
         # Force exit
         import os
         os._exit(0)
@@ -373,9 +322,11 @@ def main():
     print("Friday AI - Say 'Friday' to activate\n")
 
     try:
+        from backend.core.voice_runtime import VoiceRuntime
         from backend.utils.voice_trigger.listen import wait_for_trigger
-        stt, triggered = wait_for_trigger()
-        _stt_instance = stt
+        _voice_runtime = VoiceRuntime()
+        _stt_instance = _voice_runtime.command_stt
+        triggered = wait_for_trigger(runtime=_voice_runtime)
     except BaseException as e:
         logger.critical("Voice trigger failed: %s", e)
         sys.exit(1)
@@ -383,8 +334,10 @@ def main():
     if _shutdown_requested or triggered is False:
         sys.exit(0)
 
-    if not triggered or stt is None:
+    if not triggered or _voice_runtime is None:
         sys.exit(0)
+
+    stt = _voice_runtime.command_stt
 
     print("\nActivated!\n")
 
@@ -426,51 +379,63 @@ def main():
     logger.info("Conversation loop started")
 
     def process_response(text: str):
-        logger.info(f"process_response called with: {text}")
+        logger.info("process_response called with: %r", text[:200])
         
         # Skip if we're still speaking (mic feedback loop prevention)
         if _state.is_speaking:
-            logger.info(f"Skipping input while speaking: {text}")
+            logger.info("Skipping input while speaking: %r", text[:200])
             return
         
         if not _bot_lock.acquire(blocking=False):
             return
         try:
-            # Get response with intent category
-            result = agent.process(text, return_intent=True)
-            if isinstance(result, tuple):
-                response, intent_cat = result
-            else:
-                response = result
-                intent_cat = "general"
-            
-            if not response:
-                return
-            if response.lower().startswith("i encountered an error"):
-                print(f"Friday: {response}")
-                logger.error("Agent error string: %s", response)
-            else:
-                # Check for FRIDAY sleep command
-                if response == "FRIDAY_SLEEP":
-                    print("Friday: Going to sleep. Say 'Friday' to wake me up.")
-                    _state.is_speaking = True
-                    try:
-                        speak("Going to sleep. Say Friday to wake me up.", gender="female", block=True)
-                    finally:
-                        _state.is_speaking = False
-                    sleep_requested.set()
-                    stt.stop()
-                    return
-                print(f"Friday: {response}")
+            with request_context(prefix="voice"):
+                # Use streaming mode for low-latency voice UX
+                result = agent.process(text, return_intent=True, stream=True)
+                generator, intent_cat = result
+
+                logger.info("Voice command routed to intent=%s", intent_cat)
                 _state.is_speaking = True
-                try:
-                    speak(response, gender="female", block=True)
-                finally:
-                    _state.is_speaking = False
+                last_request_id = None
+
+                # Consume chunks as they arrive (sentence-by-sentence)
+                for chunk in generator:
+                    if not chunk:
+                        continue
+
+                    # Check for FRIDAY sleep command (sent as a special chunk)
+                    if chunk == "FRIDAY_SLEEP":
+                        print("Friday: Going to sleep. Say 'Friday' to wake me up.")
+                        try:
+                            speak("Going to sleep. Say Friday to wake me up.", block=True)
+                        finally:
+                            _state.is_speaking = False
+                        sleep_requested.set()
+                        stt.stop()
+                        return
+
+                    if chunk.lower().startswith("i encountered an error"):
+                        print(f"Friday Error: {chunk}")
+                        speak("I'm sorry, I encountered an error processing that.", block=True)
+                        break
+                    
+                    # Print and speak the chunk immediately
+                    print(f"Friday: {chunk}")
+                    last_request_id = speak(chunk, block=False)
+                
+                # Wait for the final chunk to finish playing before clearing is_speaking
+                if last_request_id:
+                    # We need a way to wait for a specific request ID
+                    # For now, we'll just wait for the mixer to go idle
+                    import time
+                    from backend.core.tts import is_playing
+                    while is_playing():
+                        time.sleep(0.1)
+
         except Exception as e:
-            logger.error("process_response: %s", e)
-            _state.is_speaking = False
+            logger.exception("process_response failed: %s", e)
         finally:
+            _state.is_speaking = False
             _bot_lock.release()
 
     def on_user_speech(text: str, confidence: float = 1.0):
@@ -490,6 +455,21 @@ def main():
         threading.Thread(target=process_response, args=(text,), daemon=True).start()
 
 
+    def on_vad_speech_detected():
+        """
+        Fired at VAD utterance *onset* — before Whisper transcription is ready.
+
+        If TTS is currently playing we stop it immediately so the user can
+        speak without waiting for the agent to finish talking.  The full
+        transcription will still arrive via on_user_speech() a moment later.
+        """
+        if _state.is_speaking:
+            logger.info("[BargIn] VAD onset while speaking — stopping TTS immediately")
+            stop_tts()
+            _state.is_speaking = False
+
+
+
 
 
     farewell = "Goodbye, Boss."
@@ -497,13 +477,16 @@ def main():
     while not _shutdown_requested:
         print(f"Listening...\n")
         try:
-            stt.start_listening(callback=on_user_speech, mode="command")
+            _voice_runtime.start_command_loop(
+                callback=on_user_speech,
+                on_speech_onset=on_vad_speech_detected,
+            )
         except KeyboardInterrupt:
             print(f"\n{farewell}")
             stt.stop()
             break
-        except Exception as e:
-            logger.error("Runtime error: %s", e)
+        except Exception:
+            logger.exception("Runtime error")
             stt.stop()
             break
 
@@ -517,14 +500,16 @@ def main():
         print("\nFriday AI - Say 'Friday' to activate\n")
         try:
             from backend.utils.voice_trigger.listen import wait_for_trigger
-            stt, triggered = wait_for_trigger()
-            _stt_instance = stt
-        except Exception as e:
-            logger.error("Failed to re-enter trigger mode: %s", e)
+            triggered = wait_for_trigger(runtime=_voice_runtime)
+            _stt_instance = _voice_runtime.command_stt
+        except Exception:
+            logger.exception("Failed to re-enter trigger mode")
             break
 
-        if not triggered or stt is None:
+        if not triggered or _voice_runtime is None:
             break
+
+        stt = _voice_runtime.command_stt
 
         print("\nActivated!\n")
         _state.is_speaking = True
