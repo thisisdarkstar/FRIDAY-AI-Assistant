@@ -9,6 +9,7 @@ import signal
 import argparse
 import time
 import readline
+from backend.utils.friday_logging import configure_logging, request_context
 
 # Suppress pygame startup message and Win32 warnings FIRST
 import warnings
@@ -31,18 +32,7 @@ _voice_runtime = None
 # LOGGING SETUP — must happen BEFORE any other imports
 # ---------------------------------------------------------------------------
 _project_root = os.path.dirname(os.path.abspath(__file__))
-_log_dir  = os.path.join(_project_root, "backend", "logs")
-_log_file = os.path.join(_log_dir, "friday.log")
-os.makedirs(_log_dir, exist_ok=True)
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    filename=_log_file,
-    filemode="a",
-    encoding="utf-8",
-    force=True,
-)
+_log_file = configure_logging(log_file="friday.log", force=True)
 # Suppress noisy library logs
 for _lib in ("litellm", "openai", "httpx", "httpcore", "urllib3",
              "faster_whisper", "sounddevice", "comtypes", "pycaw"):
@@ -115,8 +105,8 @@ def _face_auth_subprocess(timeout: int = 15) -> str | None:
         logger.warning("[Auth] Face auth subprocess timed out.")
         print("⏱  Face auth timed out.", flush=True)
         return None
-    except Exception as e:
-        logger.error("[Auth] Subprocess error: %s", e)
+    except Exception:
+        logger.exception("[Auth] Subprocess error")
         return None
 
 
@@ -209,67 +199,6 @@ def run_gui_mode():
 
 
 # ---------------------------------------------------------------------------
-# Electron Mode
-# ---------------------------------------------------------------------------
-
-def run_electron_mode():
-    """Run FRIDAY with Electron desktop app"""
-    import subprocess
-    import sys as _sys
-    import requests as _requests
-
-    print("\n" + "="*50)
-    print("FRIDAY AI - ELECTRON MODE")
-    print("="*50)
-
-    # Start Flask server in background
-    print("\nStarting server...")
-    flask_thread = threading.Thread(target=_run_flask_background, daemon=True)
-    flask_thread.start()
-
-    # Wait for Flask to be ready (up to 15 s)
-    print("Waiting for server...")
-    for i in range(15):
-        try:
-            r = _requests.get('http://127.0.0.1:5173/api/system', timeout=1)
-            if r.status_code == 200:
-                print("Server ready!")
-                break
-        except Exception:
-            time.sleep(1)
-    else:
-        print("Server check timed out, continuing anyway...")
-
-    # Launch Electron — on Windows, npm is npm.cmd (a batch file)
-    electron_dir = os.path.join(os.path.dirname(__file__), "electron")
-    npm_cmd = "npm.cmd" if _sys.platform == "win32" else "npm"
-    print("\nStarting Electron...")
-
-    try:
-        proc = subprocess.Popen([npm_cmd, "start"], cwd=electron_dir)
-        print("Electron app starting... (close the window to exit)\n")
-        proc.wait()  # Block until Electron exits; Flask thread is a daemon so it dies too.
-        print("Electron closed.")
-    except FileNotFoundError:
-        print("ERROR: npm not found. Make sure Node.js is installed and in PATH.")
-    except Exception as e:
-        print(f"Failed to start Electron: {e}")
-
-
-def _run_flask_background():
-    """Run Flask in background"""
-    try:
-        from frontend import create_app
-        app = create_app()
-        import logging
-        log = logging.getLogger('werkzeug')
-        log.setLevel(logging.WARNING)
-        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
-    except Exception as e:
-        print(f"Flask error: {e}")
-
-
-# ---------------------------------------------------------------------------
 # Text Mode
 # ---------------------------------------------------------------------------
 
@@ -290,6 +219,7 @@ def run_text_mode():
         print("\n" + "-"*50 + "\n")
         
     except Exception as e:
+        logger.exception("Failed to initialize text-mode agent")
         print(f"Failed to initialize agent: {e}")
         return
     
@@ -318,13 +248,15 @@ def run_text_mode():
                 break
             
             # Process the input
-            result = agent.process(user_input, return_intent=False)
+            with request_context(prefix="text"):
+                result = agent.process(user_input, return_intent=False)
             print(f"Friday: {result}\n")
             
         except KeyboardInterrupt:
             print("\n\nFriday: Goodbye, Boss!")
             break
         except Exception as e:
+            logger.exception("Text-mode command failed")
             print(f"Error: {e}")
 
 
@@ -338,18 +270,12 @@ def main():
     parser.add_argument('-t', '--text', action='store_true', help='Run in text mode (no voice)')
     parser.add_argument('-v', '--voice', action='store_true', help='Run in voice mode (default)')
     parser.add_argument('-u', '--gui', action='store_true', help='Launch desktop GUI with voice')
-    parser.add_argument('-e', '--electron', action='store_true', help='Launch with Electron desktop app')
     parser.add_argument('-w', '--web', action='store_true', help='Run web dashboard only')
     args = parser.parse_args()
     
     # Run web dashboard if requested
     if args.web or '-w' in sys.argv:
         run_web_dashboard()
-        return
-    
-    # Run Electron mode if requested
-    if args.electron or '-e' in sys.argv:
-        run_electron_mode()
         return
     
     # Run desktop GUI if requested
@@ -453,59 +379,61 @@ def main():
     logger.info("Conversation loop started")
 
     def process_response(text: str):
-        logger.info(f"process_response called with: {text}")
+        logger.info("process_response called with: %r", text[:200])
         
         # Skip if we're still speaking (mic feedback loop prevention)
         if _state.is_speaking:
-            logger.info(f"Skipping input while speaking: {text}")
+            logger.info("Skipping input while speaking: %r", text[:200])
             return
         
         if not _bot_lock.acquire(blocking=False):
             return
         try:
-            # Use streaming mode for low-latency voice UX
-            result = agent.process(text, return_intent=True, stream=True)
-            generator, intent_cat = result
-            
-            _state.is_speaking = True
-            last_request_id = None
-            
-            # Consume chunks as they arrive (sentence-by-sentence)
-            for chunk in generator:
-                if not chunk:
-                    continue
-                    
-                # Check for FRIDAY sleep command (sent as a special chunk)
-                if chunk == "FRIDAY_SLEEP":
-                    print("Friday: Going to sleep. Say 'Friday' to wake me up.")
-                    try:
-                        speak("Going to sleep. Say Friday to wake me up.", block=True)
-                    finally:
-                        _state.is_speaking = False
-                    sleep_requested.set()
-                    stt.stop()
-                    return
+            with request_context(prefix="voice"):
+                # Use streaming mode for low-latency voice UX
+                result = agent.process(text, return_intent=True, stream=True)
+                generator, intent_cat = result
 
-                if chunk.lower().startswith("i encountered an error"):
-                    print(f"Friday Error: {chunk}")
-                    speak("I'm sorry, I encountered an error processing that.", block=True)
-                    break
+                logger.info("Voice command routed to intent=%s", intent_cat)
+                _state.is_speaking = True
+                last_request_id = None
+
+                # Consume chunks as they arrive (sentence-by-sentence)
+                for chunk in generator:
+                    if not chunk:
+                        continue
+
+                    # Check for FRIDAY sleep command (sent as a special chunk)
+                    if chunk == "FRIDAY_SLEEP":
+                        print("Friday: Going to sleep. Say 'Friday' to wake me up.")
+                        try:
+                            speak("Going to sleep. Say Friday to wake me up.", block=True)
+                        finally:
+                            _state.is_speaking = False
+                        sleep_requested.set()
+                        stt.stop()
+                        return
+
+                    if chunk.lower().startswith("i encountered an error"):
+                        print(f"Friday Error: {chunk}")
+                        speak("I'm sorry, I encountered an error processing that.", block=True)
+                        break
+                    
+                    # Print and speak the chunk immediately
+                    print(f"Friday: {chunk}")
+                    last_request_id = speak(chunk, block=False)
                 
-                # Print and speak the chunk immediately
-                print(f"Friday: {chunk}")
-                last_request_id = speak(chunk, block=False)
-            
-            # Wait for the final chunk to finish playing before clearing is_speaking
-            if last_request_id:
-                # We need a way to wait for a specific request ID
-                # For now, we'll just wait for the mixer to go idle
-                import time
-                from backend.core.tts import is_playing
-                while is_playing():
-                    time.sleep(0.1)
+                # Wait for the final chunk to finish playing before clearing is_speaking
+                if last_request_id:
+                    # We need a way to wait for a specific request ID
+                    # For now, we'll just wait for the mixer to go idle
+                    import time
+                    from backend.core.tts import is_playing
+                    while is_playing():
+                        time.sleep(0.1)
 
         except Exception as e:
-            logger.error("process_response: %s", e)
+            logger.exception("process_response failed: %s", e)
         finally:
             _state.is_speaking = False
             _bot_lock.release()
@@ -557,8 +485,8 @@ def main():
             print(f"\n{farewell}")
             stt.stop()
             break
-        except Exception as e:
-            logger.error("Runtime error: %s", e)
+        except Exception:
+            logger.exception("Runtime error")
             stt.stop()
             break
 
@@ -574,8 +502,8 @@ def main():
             from backend.utils.voice_trigger.listen import wait_for_trigger
             triggered = wait_for_trigger(runtime=_voice_runtime)
             _stt_instance = _voice_runtime.command_stt
-        except Exception as e:
-            logger.error("Failed to re-enter trigger mode: %s", e)
+        except Exception:
+            logger.exception("Failed to re-enter trigger mode")
             break
 
         if not triggered or _voice_runtime is None:

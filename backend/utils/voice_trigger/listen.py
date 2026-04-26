@@ -8,7 +8,6 @@ main.py - it should NOT be run directly to launch main.py.
 
 import sys
 import os
-import logging
 
 from backend.core.voice_runtime import VoiceRuntime
 
@@ -23,23 +22,9 @@ if project_root not in sys.path:
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
-log_dir = os.path.join(project_root, "backend", "logs")
-os.makedirs(log_dir, exist_ok=True)
-log_file = os.path.join(log_dir, "voice_trigger.log")
+from backend.utils.friday_logging import configure_named_logger
 
-logger = logging.getLogger("VoiceTrigger")
-logger.setLevel(logging.INFO)
-
-if not logger.hasHandlers():
-    # File handler only — no console handler.
-    # The console is owned by main.py's print() calls.
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
-    )
-    logger.addHandler(file_handler)
-
-logger.propagate = False
+logger = configure_named_logger("VoiceTrigger", log_file="voice_trigger.log", propagate=True)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -63,7 +48,7 @@ def wait_for_trigger(trigger_word: str = TRIGGER_WORD, runtime: VoiceRuntime | N
     """
     voice_runtime = runtime or VoiceRuntime()
 
-    logger.info(f"[VoiceTrigger] Listening for trigger word: '{trigger_word}'")
+    logger.info("[VoiceTrigger] Listening for trigger word: %r", trigger_word)
     print(f"[*] Waiting for trigger word: '{trigger_word}' ... (speak now, or Ctrl+C to quit)")
     logger.info("[VoiceTrigger] Press Ctrl+C to exit.")
 
@@ -76,8 +61,8 @@ def wait_for_trigger(trigger_word: str = TRIGGER_WORD, runtime: VoiceRuntime | N
         logger.info("\n[VoiceTrigger] Interrupted by user.")
         voice_runtime.stop()
         return False
-    except Exception as e:
-        logger.info(f"[VoiceTrigger] Stopped: {e}")
+    except Exception:
+        logger.exception("[VoiceTrigger] Stopped unexpectedly")
         voice_runtime.stop()
         return False
 

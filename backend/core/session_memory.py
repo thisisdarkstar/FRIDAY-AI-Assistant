@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -112,6 +113,7 @@ class SessionMemory:
 
         # --- Search index for finding past conversations ---
         self._search_index: Dict[str, List[int]] = {}
+        self._rebuild_search_index()
 
         self._initialised = True
         logger.info("[SessionMemory] Initialised (window=%d)", memory_window)
@@ -163,21 +165,32 @@ class SessionMemory:
                     + self.context_messages[-(max_len - 1):]
                 )
 
-            # Update search index
-            self._index_for_search(user_input)
+            # Update search index for both sides of the exchange.
+            idx = len(self.history) - 1
+            self._index_text(user_input, idx)
+            self._index_text(assistant_output, idx)
 
         self._save_history()
 
-    def _index_for_search(self, user_input: str) -> None:
-        """Index user input for keyword search."""
-        words = set(user_input.lower().split())
-        idx = len(self.history) - 1
+    def _index_text(self, text: str, idx: int) -> None:
+        words = set(re.findall(r"[a-z0-9]{3,}", (text or "").lower()))
         for word in words:
-            if len(word) < 3:
-                continue
             if word not in self._search_index:
                 self._search_index[word] = []
-            self._search_index[word].append(idx)
+            if idx not in self._search_index[word]:
+                self._search_index[word].append(idx)
+
+    def _rebuild_search_index(self) -> None:
+        """Build keyword search index from persisted history."""
+        with self._lock:
+            self._search_index = {}
+            for idx, entry in enumerate(self.history):
+                self._index_text(entry.get("user", ""), idx)
+                self._index_text(entry.get("assistant", ""), idx)
+
+    def _index_for_search(self, user_input: str) -> None:
+        """Compatibility wrapper for older callers."""
+        self._index_text(user_input, len(self.history) - 1)
 
     def find_past_conversation(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         """Find past conversations matching query keywords."""
@@ -193,6 +206,12 @@ class SessionMemory:
         ranked = sorted(indices.items(), key=lambda x: x[1], reverse=True)[:limit]
         with self._lock:
             return [dict(self.history[idx]) for idx, _ in ranked]
+
+    def recent_interactions(self, limit: int = 5) -> List[Dict[str, Any]]:
+        """Return the most recent interactions for memory-oriented questions."""
+        limit = max(1, int(limit or 5))
+        with self._lock:
+            return [dict(entry) for entry in self.history[-limit:]]
 
     # ------------------------------------------------------------------
     # Agent ephemeral-state helpers

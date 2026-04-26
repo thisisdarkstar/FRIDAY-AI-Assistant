@@ -30,6 +30,7 @@ from typing import List, TypedDict
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from backend.utils.friday_logging import configure_named_logger
 from backend.utils.intent_router import normalize_intent_text, route_simple_intents
 from backend.utils.prompts import FEWSHOTS, preamble
 
@@ -37,19 +38,8 @@ from backend.utils.prompts import FEWSHOTS, preamble
 # LOGGING CONFIGURATION
 # =============================================================================
 
-logs_dir = Path("backend") / "logs"
-logs_dir.mkdir(exist_ok=True, parents=True)
-log_file = logs_dir / "model.log"
-
-formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-logger = logging.getLogger(__name__)
-if not logger.handlers:
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
-logger.setLevel(logging.INFO)
-logger.propagate = False
-logger.info("Logging to %s", log_file.absolute())
+logger = configure_named_logger(__name__, log_file="model.log", propagate=True)
+logger.info("Model classifier logging initialized")
 
 # =============================================================================
 # ENVIRONMENT AND TYPE DEFINITIONS
@@ -316,10 +306,10 @@ def load_chat_log() -> List[ChatLogEntry]:
 
         return json.loads(content)
     except json.JSONDecodeError as exc:
-        logger.error("Error decoding chat log: %s", exc)
+        logger.warning("Error decoding chat log: %s", exc, exc_info=True)
         return []
-    except Exception as exc:
-        logger.error("Unexpected error loading chat log: %s", exc)
+    except Exception:
+        logger.exception("Unexpected error loading chat log")
         return []
 
 
@@ -334,8 +324,8 @@ def save_chat_log(log: List[ChatLogEntry]) -> None:
         CONFIG["chat_log_path"].parent.mkdir(parents=True, exist_ok=True)
         with CONFIG["chat_log_path"].open("w", encoding="utf-8") as handle:
             json.dump(log, handle, indent=4, ensure_ascii=False)
-    except Exception as exc:
-        logger.error("Error saving chat log: %s", exc)
+    except Exception:
+        logger.exception("Error saving chat log")
 
 
 # =============================================================================
@@ -460,7 +450,11 @@ def _canonicalize_action(action: str) -> str:
         query = normalized[len("realtime "):].strip()
         if any(w in query for w in ("weather", "temperature", "forecast", "how is it outside")):
             return f"system get_weather {query}"
-        if re.search(r"\b(?:time|date|clock|day)\b", query):
+        if re.search(r"\b(?:date|month|year)\b", query):
+            return "system get_date"
+        if re.search(r"\b(?:day|today)\b", query):
+            return "system get_day"
+        if re.search(r"\b(?:time|clock|hour)\b", query):
             return "system get_time"
         return f"search search {query}" if query else "general"
 
@@ -508,11 +502,11 @@ def _canonicalize_action(action: str) -> str:
             "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
             "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
             "ctrl+shift+t", "ctrl+shift+esc",
-            "alt+tab", "alt+f4", "win+l", "win+d", "win+shift+s",
+            "alt+tab", "win+l", "win+d", "win+shift+s",
         })
         combo = tail[len("hotkey "):].strip() if tail.startswith("hotkey ") else tail
         if combo in _ALLOWED_COMBOS:
-            return f"automation hotkey {combo}"
+            return f"automation press_hotkey {combo}"
         return f"automation {tail}" if tail else "automation"
 
     if normalized.startswith("files "):
@@ -550,6 +544,127 @@ def normalize_response(responses: List[str]) -> List[str]:
         seen.add(canonical)
 
     return cleaned
+
+
+_LEVEL_WORD_RE = re.compile(
+    r"\b(?:\d{1,3}|zero|nothing|minimum|min|lowest|maximum|max|full|hundred|one hundred)\b"
+)
+_VOLUME_WORD_RE = re.compile(r"\b(?:volume|audio|sound)\b")
+_BRIGHTNESS_WORD_RE = re.compile(r"\bbrightness\b")
+
+
+def _canonicalize_for_safety_check(action: str) -> str:
+    canonical = _canonicalize_action(action)
+    raw = _collapse_whitespace((canonical or action or "").strip().lower())
+
+    # The older LLM tool prompt sometimes emits bare tool names; normalize those
+    # into the same shape used by deterministic routes before applying guards.
+    bare_system_aliases = {
+        "increase_volume": "system increase_volume",
+        "decrease_volume": "system decrease_volume",
+        "increase_brightness": "system increase_brightness",
+        "decrease_brightness": "system decrease_brightness",
+        "mute_audio": "system mute_audio",
+        "unmute_audio": "system unmute_audio",
+    }
+    if raw in bare_system_aliases:
+        return bare_system_aliases[raw]
+    if raw.startswith("adjust_volume "):
+        return f"system {raw}"
+    if raw.startswith("adjust_brightness "):
+        return f"system {raw}"
+    return raw
+
+
+def _has_absolute_volume_request(prompt_text: str) -> bool:
+    return bool(_VOLUME_WORD_RE.search(prompt_text) and _LEVEL_WORD_RE.search(prompt_text))
+
+
+def _has_relative_volume_request(prompt_text: str, direction: str) -> bool:
+    if direction == "up":
+        return bool(
+            re.search(r"\blouder\b", prompt_text)
+            or (
+                _VOLUME_WORD_RE.search(prompt_text)
+                and re.search(r"\b(?:increase|raise|boost|turn up|up|higher)\b", prompt_text)
+            )
+        )
+    return bool(
+        re.search(r"\bquieter\b", prompt_text)
+        or (
+            _VOLUME_WORD_RE.search(prompt_text)
+            and re.search(r"\b(?:decrease|lower|reduce|turn down|down)\b", prompt_text)
+        )
+    )
+
+
+def _has_absolute_brightness_request(prompt_text: str) -> bool:
+    return bool(_BRIGHTNESS_WORD_RE.search(prompt_text) and _LEVEL_WORD_RE.search(prompt_text))
+
+
+def _has_relative_brightness_request(prompt_text: str, direction: str) -> bool:
+    if direction == "up":
+        return bool(
+            re.search(r"\bbrighter\b", prompt_text)
+            or (
+                _BRIGHTNESS_WORD_RE.search(prompt_text)
+                and re.search(r"\b(?:increase|raise|brighten|turn up|up|higher)\b", prompt_text)
+            )
+        )
+    return bool(
+        re.search(r"\b(?:darker|dimmer|dim screen|dim the screen)\b", prompt_text)
+        or (
+            _BRIGHTNESS_WORD_RE.search(prompt_text)
+            and re.search(r"\b(?:decrease|lower|dim|turn down|down)\b", prompt_text)
+        )
+    )
+
+
+def action_matches_prompt(action: str, prompt_text: str) -> bool:
+    """
+    Return False when a model-proposed system action is not explicitly supported
+    by the user's actual text.
+
+    This is intentionally conservative for hardware-changing actions because
+    local LLMs can occasionally hallucinate volume/brightness levels from vague
+    conversational fragments such as "yes stop it".
+    """
+    normalized_prompt = _normalize_prompt_text(prompt_text)
+    normalized_action = _canonicalize_for_safety_check(action)
+
+    if normalized_action.startswith("system adjust_volume "):
+        return _has_absolute_volume_request(normalized_prompt)
+    if normalized_action == "system increase_volume":
+        return _has_relative_volume_request(normalized_prompt, "up")
+    if normalized_action == "system decrease_volume":
+        return _has_relative_volume_request(normalized_prompt, "down")
+    if normalized_action == "system mute_audio":
+        return bool(re.search(r"\b(?:mute|silence)\b", normalized_prompt))
+    if normalized_action == "system unmute_audio":
+        return bool(re.search(r"\b(?:unmute|unsilence)\b", normalized_prompt))
+
+    if normalized_action.startswith("system adjust_brightness "):
+        return _has_absolute_brightness_request(normalized_prompt)
+    if normalized_action == "system increase_brightness":
+        return _has_relative_brightness_request(normalized_prompt, "up")
+    if normalized_action == "system decrease_brightness":
+        return _has_relative_brightness_request(normalized_prompt, "down")
+
+    return True
+
+
+def _filter_llm_actions_by_prompt(actions: List[str], prompt_text: str) -> List[str]:
+    safe_actions: List[str] = []
+    for action in actions:
+        if action_matches_prompt(action, prompt_text):
+            safe_actions.append(action)
+        else:
+            logger.warning(
+                "Filtered unsupported LLM action %r for prompt %r",
+                action,
+                prompt_text,
+            )
+    return safe_actions
 
 
 # =============================================================================
@@ -1061,8 +1176,9 @@ def classify_query_detailed(prompt: str, history: List[dict] | None = None) -> C
     try:
         llm_output = _invoke_llm_classifier(normalized_prompt, history=history)
         llm_actions = _parse_llm_actions(llm_output)
-    except Exception as exc:
-        logger.error("Error in classify_query LLM stage: %s", exc)
+        llm_actions = _filter_llm_actions_by_prompt(llm_actions, normalized_prompt)
+    except Exception:
+        logger.exception("Error in classify_query LLM stage")
         llm_actions = []
 
     if not llm_actions:

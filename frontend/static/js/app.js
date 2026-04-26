@@ -43,27 +43,21 @@ let state = {
     ignoreResultsUntil: 0,
 };
 
-// True when running inside Electron (preload.js exposes window.electronAPI).
-// In Electron, webkitSpeechRecognition fails with a 'network' error because
-// Chromium lacks Google's embedded API key — use the backend Whisper path instead.
-const _IS_ELECTRON = typeof window !== 'undefined' && !!(window.electronAPI);
-
 let recognition = null;
 let _ttsPollTimer = null;
 let isFridayWakeWord = false;
 let _lastBargeInAt = 0;
 let _voiceRecoveryTimer = null;
 let _interruptMonitorTimer = null;
+let _sttWatchdogTimer = null;
+let _sttRestartTimer = null;
+let _sttRestartAttempts = 0;
+let _sttLastActivityAt = Date.now();
 
-// ---- Electron STT state ----
-let _electronMediaRecorder = null;
-let _electronAudioChunks = [];
-let _electronSpeaking = false;
-let _electronSilenceTimer = null;
-let _electronSttLoopTimer = null;
-let _electronTranscribing = false;
-const _ELECTRON_SILENCE_MS = 700;
-const _ELECTRON_MIN_FRAMES = 4;
+const STT_RESTART_BASE_MS = 500;
+const STT_RESTART_MAX_MS = 8000;
+const STT_WATCHDOG_INTERVAL_MS = 5000;
+const STT_STALE_MS = 45000;
 
 const TTS_INTERRUPT_PHRASES = new Set([
     'stop',
@@ -116,6 +110,114 @@ const PROBABLE_INTERRUPT_STEMS = [
 
 const WAKE_ACK_REFERENCE_TEXT = "I'm back, Boss.";
 
+function isVoiceModeActive() {
+    return state.fridayListening || state.listeningForCommand;
+}
+
+function noteSttActivity() {
+    _sttLastActivityAt = Date.now();
+}
+
+async function logClientEvent(level, event, details = {}) {
+    try {
+        await fetch(`${CONFIG.apiBase}/client-log`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ level, event, details })
+        });
+    } catch (_) {
+        // Browser diagnostics must never interfere with the voice loop.
+    }
+}
+
+function scheduleRecognitionRestart(reason, options = {}) {
+    if (!isVoiceModeActive()) return;
+
+    const recreate = options.recreate !== false;
+    const immediate = !!options.immediate;
+    if (_sttRestartTimer) {
+        clearTimeout(_sttRestartTimer);
+    }
+
+    _sttRestartAttempts += 1;
+    const delay = immediate
+        ? 0
+        : Math.min(STT_RESTART_MAX_MS, STT_RESTART_BASE_MS * (2 ** Math.min(_sttRestartAttempts - 1, 4)));
+
+    logClientEvent('warning', 'stt_restart_scheduled', {
+        reason,
+        delay_ms: delay,
+        attempts: _sttRestartAttempts,
+        fridayListening: state.fridayListening,
+        listeningForCommand: state.listeningForCommand
+    });
+
+    _sttRestartTimer = setTimeout(() => {
+        _sttRestartTimer = null;
+        if (!isVoiceModeActive()) return;
+
+        if (recognition) {
+            const oldRecognition = recognition;
+            if (recreate) {
+                recognition = null;
+                oldRecognition.onend = null;
+                oldRecognition.onerror = null;
+                oldRecognition.onresult = null;
+            }
+            try {
+                oldRecognition.abort();
+            } catch (_) {
+                try { oldRecognition.stop(); } catch (_ignored) {}
+            }
+        }
+
+        if (!recognition) {
+            recognition = initSpeechRecognition();
+        }
+        if (!recognition) {
+            flashVoiceStatus('Speech recognition not supported');
+            logClientEvent('error', 'stt_restart_unavailable', { reason });
+            return;
+        }
+
+        try {
+            noteSttActivity();
+            recognition.start();
+            _sttRestartAttempts = 0;
+            logClientEvent('info', 'stt_restart_started', { reason });
+        } catch (e) {
+            const message = e?.message || String(e);
+            if (!message.toLowerCase().includes('already started')) {
+                logClientEvent('warning', 'stt_restart_failed', { reason, error: message });
+                scheduleRecognitionRestart(`restart_failed:${reason}`, { recreate: true });
+            }
+        }
+    }, delay);
+}
+
+function startSttWatchdog() {
+    if (_sttWatchdogTimer) return;
+    _sttWatchdogTimer = setInterval(() => {
+        if (!isVoiceModeActive() || !recognition || state.recognitionResetPending) {
+            return;
+        }
+
+        const ageMs = Date.now() - _sttLastActivityAt;
+        if (ageMs < STT_STALE_MS || isTtsPlaybackActive()) {
+            return;
+        }
+
+        flashVoiceStatus('Restarting voice listener...');
+        logClientEvent('warning', 'stt_watchdog_stale', {
+            age_ms: ageMs,
+            fridayListening: state.fridayListening,
+            listeningForCommand: state.listeningForCommand
+        });
+        noteSttActivity();
+        scheduleRecognitionRestart('watchdog_stale', { recreate: true, immediate: true });
+    }, STT_WATCHDOG_INTERVAL_MS);
+}
+
 // ==================== Initialization ====================
 document.addEventListener('DOMContentLoaded', () => {
     console.log('[JS] DOM loaded, initializing...');
@@ -133,6 +235,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadVoiceCatalog();
     loadSettings();  // Load LLM settings
     startTtsStatusPolling();  // Always poll so Stop button shows for text commands too
+    startSttWatchdog();
     console.log('[JS] Initialization complete');
 });
 
@@ -377,8 +480,11 @@ function initSpeechRecognition() {
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = 'en-US';
+    noteSttActivity();
     
     rec.onresult = async (event) => {
+        noteSttActivity();
+        _sttRestartAttempts = 0;
         const result = event.results[event.results.length - 1];
         const transcript = result[0].transcript.trim();
         const isStopPhrase = isTtsInterruptPhrase(transcript);
@@ -508,7 +614,11 @@ function initSpeechRecognition() {
             return;
         }
 
-        if (state.listeningForCommand && !normalized.should_ignore && normalized.normalized_text.length > 2) {
+        if (
+            state.listeningForCommand &&
+            !normalized.should_ignore &&
+            (normalized.normalized_text.length > 2 || normalized.confirmation_response)
+        ) {
             console.log('>>> SENDING COMMAND:', normalized.normalized_text);
             flashVoiceStatus('Processing...');
             processVoiceCommand(normalized.normalized_text);
@@ -522,8 +632,15 @@ function initSpeechRecognition() {
     };
     
     rec.onerror = (event) => {
+        noteSttActivity();
         console.warn('[STT] Recognition error:', event.error);
         state.recognitionResetPending = false;
+        logClientEvent('warning', 'stt_error', {
+            error: event.error,
+            message: event.message || '',
+            fridayListening: state.fridayListening,
+            listeningForCommand: state.listeningForCommand
+        });
         if (event.error === 'not-allowed') {
             flashVoiceStatus('Microphone permission denied');
             state.fridayListening = false;
@@ -537,34 +654,33 @@ function initSpeechRecognition() {
             return;
         }
         if (event.error === 'network') {
-            console.warn('[STT] Network error — Web Speech API unavailable. In Electron this means the Google Speech API key is missing from Chromium.');
-            if (_IS_ELECTRON && (state.fridayListening || state.listeningForCommand)) {
-                console.log('[STT] Switching to Electron STT (backend Whisper).');
-                recognition = null;
-                startElectronSttLoop();
-            } else {
-                flashVoiceStatus('Voice unavailable (network error)');
-            }
+            console.warn('[STT] Network error — Web Speech API unavailable.');
+            flashVoiceStatus('Voice network error. Reconnecting...');
+            scheduleRecognitionRestart('error:network', { recreate: true });
             return;
         }
-        // 'no-speech', 'aborted', 'service-not-allowed' etc — onend handles restart.
+        if (event.error !== 'aborted' || !state.recognitionResetPending) {
+            scheduleRecognitionRestart(`error:${event.error || 'unknown'}`, { recreate: true });
+        }
     };
 
     rec.onend = () => {
+        noteSttActivity();
         console.log('Recognition ended, fridayListening:', state.fridayListening, 'listeningForCommand:', state.listeningForCommand);
+        logClientEvent('debug', 'stt_end', {
+            fridayListening: state.fridayListening,
+            listeningForCommand: state.listeningForCommand,
+            resetPending: state.recognitionResetPending
+        });
 
         // Auto-restart if still in listening mode OR command mode
         if (state.fridayListening || state.listeningForCommand) {
             console.log('Auto-restarting...');
-            setTimeout(() => {
-                try {
-                    recognition?.start();
-                } catch(e) {
-                    console.log('Restart error:', e.message);
-                } finally {
-                    state.recognitionResetPending = false;
-                }
-            }, state.recognitionResetPending ? 60 : 150);
+            scheduleRecognitionRestart('onend', {
+                recreate: true,
+                immediate: state.recognitionResetPending
+            });
+            state.recognitionResetPending = false;
         } else {
             state.recognitionResetPending = false;
         }
@@ -595,7 +711,6 @@ function toggleFridayVoice() {
             } catch(e) {}
             recognition = null;
         }
-        stopElectronSttLoop();
         stopInterruptSpeechMonitor();
 
         statusDot?.classList.remove('listening');
@@ -611,16 +726,6 @@ function toggleFridayVoice() {
         state.fridayListening = true;
         state.justWokeUp = false;
         isFridayWakeWord = false;
-
-        if (_IS_ELECTRON) {
-            // Web Speech API unavailable in Electron — use backend Whisper STT.
-            statusDot?.classList.add('listening');
-            statusText.textContent = 'Say "Friday" to activate...';
-            drawIdleVoiceWave();
-            startInterruptSpeechMonitor();
-            startElectronSttLoop();
-            return;
-        }
 
         recognition = initSpeechRecognition();
 
@@ -1038,205 +1143,6 @@ async function startInterruptSpeechMonitor() {
     }, 60);
 }
 
-// ==================== Electron STT (Whisper backend fallback) ====================
-// Used when Web Speech API is unavailable (Electron / Chromium without Google key).
-// VAD loop reuses the existing AnalyserNode; MediaRecorder captures utterances;
-// OfflineAudioContext resamples to 16 kHz; raw float32 is POSTed to /api/voice/transcribe.
-
-function stopElectronSttLoop() {
-    if (_electronSttLoopTimer) { clearInterval(_electronSttLoopTimer); _electronSttLoopTimer = null; }
-    clearTimeout(_electronSilenceTimer);
-    _electronSilenceTimer = null;
-    if (_electronMediaRecorder && _electronMediaRecorder.state !== 'inactive') {
-        try { _electronMediaRecorder.stop(); } catch (_) {}
-    }
-    _electronSpeaking = false;
-    _electronTranscribing = false;
-    _electronAudioChunks = [];
-}
-
-async function startElectronSttLoop() {
-    stopElectronSttLoop();
-    const ready = await ensureInterruptMicMonitor();
-    if (!ready || !state.analyser || !state.mediaStream) {
-        flashVoiceStatus('Microphone unavailable');
-        state.fridayListening = false;
-        return;
-    }
-    if (state.audioContext?.state === 'suspended') {
-        try { await state.audioContext.resume(); } catch (_) {}
-    }
-
-    const timeData = new Uint8Array(state.analyser.fftSize);
-    let speechFrames = 0;
-
-    _electronSttLoopTimer = setInterval(() => {
-        if (!(state.fridayListening || state.listeningForCommand)) return;
-        if (_electronTranscribing) return;
-        if (isTtsPlaybackActive()) return;        // TTS playing — interrupt monitor handles this
-        if (isRecentTtsStopActive()) return;      // echo suppression window
-
-        state.analyser.getByteTimeDomainData(timeData);
-        let sum = 0;
-        for (let i = 0; i < timeData.length; i++) {
-            const n = (timeData[i] - 128) / 128;
-            sum += n * n;
-        }
-        const rms = Math.sqrt(sum / timeData.length);
-        const threshold = getInterruptMonitorThreshold();
-
-        if (rms >= threshold) {
-            speechFrames++;
-            if (speechFrames >= _ELECTRON_MIN_FRAMES && !_electronSpeaking) {
-                _electronStartRecording();
-            }
-            if (_electronSpeaking) {
-                clearTimeout(_electronSilenceTimer);
-                _electronSilenceTimer = null;
-            }
-        } else {
-            speechFrames = Math.max(0, speechFrames - 1);
-            if (_electronSpeaking && !_electronSilenceTimer) {
-                _electronSilenceTimer = setTimeout(_electronStopAndTranscribe, _ELECTRON_SILENCE_MS);
-            }
-        }
-    }, 50);
-
-    console.log('[Electron STT] Loop started');
-    flashVoiceStatus('Say "Friday" to activate...');
-}
-
-function _electronStartRecording() {
-    if (_electronSpeaking || !state.mediaStream) return;
-    _electronSpeaking = true;
-    _electronAudioChunks = [];
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus' : 'audio/webm';
-    try {
-        _electronMediaRecorder = new MediaRecorder(state.mediaStream, { mimeType });
-        _electronMediaRecorder.ondataavailable = (e) => {
-            if (e.data.size > 0) _electronAudioChunks.push(e.data);
-        };
-        _electronMediaRecorder.start(100);
-        if (state.listeningForCommand) flashVoiceStatus('Listening...');
-        console.log('[Electron STT] Recording started');
-    } catch (e) {
-        console.error('[Electron STT] Recorder start failed:', e);
-        _electronSpeaking = false;
-    }
-}
-
-async function _electronStopAndTranscribe() {
-    if (!_electronSpeaking || !_electronMediaRecorder) return;
-    _electronSpeaking = false;
-    _electronTranscribing = true;
-
-    await new Promise((resolve) => {
-        _electronMediaRecorder.onstop = resolve;
-        if (_electronMediaRecorder.state !== 'inactive') {
-            _electronMediaRecorder.stop();
-        } else { resolve(); }
-    });
-
-    const blob = new Blob(_electronAudioChunks, { type: _electronMediaRecorder.mimeType || 'audio/webm' });
-    _electronAudioChunks = [];
-
-    if (blob.size < 4000) { _electronTranscribing = false; return; }
-
-    try {
-        // Decode webm → PCM via AudioContext, resample to 16 kHz, send as float32.
-        const arrayBuffer = await blob.arrayBuffer();
-        const audioBuffer = await state.audioContext.decodeAudioData(arrayBuffer);
-        let samples;
-        if (Math.abs(audioBuffer.sampleRate - 16000) < 50) {
-            samples = audioBuffer.getChannelData(0);
-        } else {
-            const offCtx = new OfflineAudioContext(
-                1, Math.ceil(audioBuffer.duration * 16000), 16000);
-            const src = offCtx.createBufferSource();
-            src.buffer = audioBuffer;
-            src.connect(offCtx.destination);
-            src.start();
-            const resampled = await offCtx.startRendering();
-            samples = resampled.getChannelData(0);
-        }
-
-        flashVoiceStatus('Processing...');
-        const res = await fetch(`${CONFIG.apiBase}/voice/transcribe`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: samples.buffer,
-        });
-        const data = await res.json();
-
-        if (data.success && data.transcript?.trim()) {
-            console.log('[Electron STT] Transcript:', data.transcript);
-            await _electronHandleTranscript(data.transcript.trim());
-        } else {
-            flashVoiceStatus(state.listeningForCommand
-                ? 'Listening for command...' : 'Say "Friday" to activate...');
-        }
-    } catch (e) {
-        console.error('[Electron STT] Error:', e);
-        flashVoiceStatus('Transcription error');
-    } finally {
-        _electronTranscribing = false;
-    }
-}
-
-async function _electronHandleTranscript(transcript) {
-    const isStopPhrase = isTtsInterruptPhrase(transcript);
-
-    if (isStopPhrase) {
-        if (isRecentTtsStopActive() && !isTtsPlaybackActive()) {
-            recoverVoiceStateAfterTtsStop();
-            return;
-        }
-        console.log('>>> TTS INTERRUPT (Electron STT) <<<');
-        flashVoiceStatus('Stopping speech...');
-        stopTtsPlayback();
-        return;
-    }
-
-    if (isTtsPlaybackActive() || state.ttsState.bargeInActive) {
-        if (isProbableInterruptStem(transcript)) { stopTtsPlayback(); return; }
-        state.pendingCommandTranscript = transcript;
-        flashVoiceStatus('Queued — will run after speaking...');
-        return;
-    }
-
-    const mode = state.listeningForCommand ? 'command' : 'wake';
-    const normalized = await normalizeVoiceText(transcript, mode, currentInterruptEchoReference());
-    if (!normalized.success) return;
-
-    if (normalized.interrupt_detected && shouldHandleTtsInterruptNow()) {
-        stopTtsPlayback();
-        return;
-    }
-
-    if (!state.listeningForCommand && normalized.wake_word_detected) {
-        console.log('>>> WAKE WORD DETECTED (Electron STT) <<<');
-        state.listeningForCommand = true;
-        state.wakeAckSuppressUntil = Date.now() + 2200;
-        flashVoiceStatus('Wake word detected!');
-        speakText("I'm back, Boss.", { wakeAck: true, suppressMs: 2200 });
-        setTimeout(() => flashVoiceStatus('Listening for command...'), 2200);
-        return;
-    }
-
-    if (state.listeningForCommand && !normalized.should_ignore && normalized.normalized_text.length > 2) {
-        console.log('>>> ELECTRON STT COMMAND:', normalized.normalized_text);
-        flashVoiceStatus('Processing...');
-        processVoiceCommand(normalized.normalized_text);
-        flashVoiceStatus('Say next command or say Friday to leave...');
-        return;
-    }
-
-    if (state.listeningForCommand) {
-        flashVoiceStatus('Heard: ' + transcript + '...');
-    }
-}
-
 function resetRecognitionAfterTtsStop() {
     if (!(state.fridayListening || state.listeningForCommand) || !recognition || state.recognitionResetPending) {
         return;
@@ -1259,9 +1165,6 @@ function resetRecognitionAfterTtsStop() {
 function ensureRecognitionActive() {
     if (!(state.fridayListening || state.listeningForCommand)) {
         return;
-    }
-    if (_IS_ELECTRON) {
-        return;  // Electron uses its own STT loop, not Web Speech API
     }
 
     if (!recognition) {

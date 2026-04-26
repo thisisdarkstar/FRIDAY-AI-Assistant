@@ -66,7 +66,7 @@ class _SystemController:
                     del volume, endpoint, device
                     return level
             except Exception as e:
-                logger.warning(f"pycaw get_volume failed: {e}")
+                logger.warning("pycaw get_volume failed: %s", e, exc_info=True)
                 pass
         
         if IS_MAC:
@@ -100,7 +100,7 @@ class _SystemController:
 
                     return {"success": True, "volume": level, "message": f"Volume set to {level}%"}
             except Exception as e:
-                logger.error(f"pycaw set_volume failed: {e}")
+                logger.exception("pycaw set_volume failed")
                 return {"success": False, "error": str(e)}
         
         if IS_MAC:
@@ -108,6 +108,7 @@ class _SystemController:
                 subprocess.run(["osascript", "-e", f"set volume output volume {level}"], timeout=2)
                 return {"success": True, "volume": level, "message": f"Volume set to {level}%"}
             except Exception as e:
+                logger.exception("Mac volume set failed")
                 return {"success": False, "error": str(e)}
         
         return {"success": False, "error": "Platform not supported"}
@@ -127,6 +128,7 @@ class _SystemController:
                     del volume, endpoint, device
                     return {"success": True, "muted": mute, "message": "Audio muted" if mute else "Audio unmuted"}
             except Exception as e:
+                logger.exception("Mute operation failed")
                 return {"success": False, "error": str(e)}
         return {"success": False, "error": "Platform not supported"}
     
@@ -138,7 +140,11 @@ class _SystemController:
                     import screen_brightness_control as sbc
                     return sbc.get_brightness()[0]
             except Exception as exc:
-                logger.warning(f"screen_brightness_control get_brightness failed: {exc}")
+                logger.warning(
+                    "screen_brightness_control get_brightness failed: %s",
+                    exc,
+                    exc_info=True,
+                )
         return 50
     
     def set_brightness(self, level: int) -> Dict[str, Any]:
@@ -153,7 +159,11 @@ class _SystemController:
                     sbc.set_brightness(level)
                     return {"success": True, "brightness": level, "message": f"Brightness set to {level}%"}
             except Exception as e:
-                logger.warning(f"screen_brightness_control set_brightness failed: {e}")
+                logger.warning(
+                    "screen_brightness_control set_brightness failed: %s",
+                    e,
+                    exc_info=True,
+                )
                 return {"success": False, "error": str(e)}
         
         return {"success": False, "error": "Platform not supported"}
@@ -179,6 +189,7 @@ class _SystemController:
                 subprocess.run(["sudo", "shutdown", "-h", f"+{delay}"], check=False)
             return {"success": True, "action": "shutdown"}
         except Exception as e:
+            logger.exception("Shutdown command failed")
             return {"success": False, "error": str(e)}
     
     def restart(self, delay: int = 0) -> Dict[str, Any]:
@@ -192,6 +203,7 @@ class _SystemController:
                 subprocess.run(["sudo", "reboot"], check=False)
             return {"success": True, "action": "restart"}
         except Exception as e:
+            logger.exception("Restart command failed")
             return {"success": False, "error": str(e)}
     
     def sleep(self) -> Dict[str, Any]:
@@ -214,6 +226,7 @@ class _SystemController:
                 subprocess.Popen(["systemctl", "hibernate"])
             return {"success": True, "action": "hibernate"}
         except Exception as e:
+            logger.exception("Hibernate command failed")
             return {"success": False, "error": str(e)}
     
     def lock(self) -> Dict[str, Any]:
@@ -227,6 +240,7 @@ class _SystemController:
                 subprocess.Popen(["loginctl", "lock-session"])
             return {"success": True, "action": "lock"}
         except Exception as e:
+            logger.exception("Lock command failed")
             return {"success": False, "error": str(e)}
     
     def info(self) -> Dict[str, Any]:
@@ -243,6 +257,7 @@ class _SystemController:
                 "disk_percent": psutil.disk_usage('/').percent,
             }
         except Exception as e:
+            logger.exception("System info failed")
             return {"success": False, "error": str(e)}
 
     def get_time(self) -> str:
@@ -270,6 +285,7 @@ class _SystemController:
                 return f"Weather in {location_name}: {weather}. Temperature: {temp_c}°C."
             return "Could not fetch weather data."
         except Exception as e:
+            logger.exception("Weather service request failed")
             return f"Weather service error: {str(e)}"
 
 

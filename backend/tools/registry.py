@@ -87,7 +87,7 @@ class Tool:
             return tr
             
         except Exception as e:
-            logger.error(f"Tool '{self.name}' execution failed: {e}")
+            logger.exception("Tool %r execution failed", self.name)
             return ToolResult(success=False, error=str(e))
 
     def _generate_default_success_message(self, **kwargs) -> str:
@@ -169,13 +169,20 @@ class ToolRegistry:
             parameters=parameters or {},
             requires_confirmation=requires_confirmation
         )
+        old_tool = self._tools.get(name)
+        if old_tool and old_tool.category in self._categories:
+            self._categories[old_tool.category] = [
+                tool_name for tool_name in self._categories[old_tool.category]
+                if tool_name != name
+            ]
         self._tools[name] = tool
         
         if category not in self._categories:
             self._categories[category] = []
-        self._categories[category].append(name)
+        if name not in self._categories[category]:
+            self._categories[category].append(name)
         
-        logger.info(f"Registered tool: {name} ({category})")
+        logger.info("Registered tool: %s (%s)", name, category)
     
     def get(self, name: str) -> Optional[Tool]:
         return self._tools.get(name)
@@ -224,7 +231,7 @@ def register_all_tools():
     # App tools
     from backend.tools import apps
     registry.register("open_app", apps.open_app, "Open an application", "apps")
-    registry.register("close_app", apps.close_app, "Close an application", "apps", requires_confirmation=True)
+    registry.register("close_app", apps.close_app, "Close an application", "apps")
     registry.register("open_url", apps.open_url, "Open URL in browser", "apps")
     registry.register("list_installed_apps", apps.list_installed_apps, "List all installed apps", "apps")
     
@@ -232,7 +239,7 @@ def register_all_tools():
     from backend.tools import window
     registry.register("minimize_window", window.minimize_window, "Minimize window", "window")
     registry.register("maximize_window", window.maximize_window, "Maximize window", "window")
-    registry.register("close_window", window.close_window, "Close window", "window", requires_confirmation=True)
+    registry.register("close_window", window.close_window, "Close window", "window")
     registry.register("move_window", window.move_window, "Move window", "window")
     registry.register("resize_window", window.resize_window, "Resize window", "window")
     registry.register("list_windows", window.list_windows, "List all windows", "window")
@@ -318,5 +325,5 @@ def register_all_tools():
     registry.register("news_search", news_search, "Search news", "search")
     registry.register("open_search_result", open_search_result, "Open a search result from last search (index or 'first')", "search")
     
-    logger.info(f"Registered {len(registry.list_tool_names())} tools")
+    logger.info("Registered %d tools", len(registry.list_tool_names()))
     return registry

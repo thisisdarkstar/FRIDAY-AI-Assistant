@@ -55,7 +55,8 @@ def with_retry(max_attempts: int = MAX_RETRY_ATTEMPTS, delay: float = RETRY_DELA
                     else:
                         logger.error(
                             "[ToolDispatcher] All %d attempts failed for %s: %s",
-                            max_attempts, func.__name__, last_error
+                            max_attempts, func.__name__, last_error,
+                            exc_info=True,
                         )
             raise last_error
         return wrapper
@@ -69,9 +70,8 @@ class ToolDispatcher:
     def __init__(self, agent: FridayAgent):
         self.agent = agent
         self.registry = get_registry()
-        # Ensure registry is populated
-        if not self.registry.list_tool_names():
-            register_all_tools()
+        # Refresh registrations so tests and runtime patches do not leave stale callables.
+        register_all_tools()
         
         # Mapping of legacy "action prefixes" to tool categories or specific tools.
         # This helps bridge the gap while we migrate the intent router.
@@ -143,8 +143,15 @@ class ToolDispatcher:
         Parse arguments and run the tool through the standard pipeline.
         Includes retry logic for transient failures.
         """
+        started_at = time.perf_counter()
+
         # Enforcement: confirmation
         if tool.requires_confirmation and not kwargs.get("confirmed"):
+            logger.info(
+                "[ToolDispatcher] Confirmation required name=%s category=%s",
+                tool.name,
+                tool.category,
+            )
             return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
 
         # Argument parsing
@@ -157,9 +164,28 @@ class ToolDispatcher:
         final_args.pop("confirmed", None)
 
         result = tool.execute(**final_args)
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        output_preview = (result.output or "")[:200].replace("\n", "\\n")
+        error_preview = (result.error or "")[:200].replace("\n", "\\n") if result.error else None
+        log_level = logging.INFO if result.success else logging.WARNING
+        logger.log(
+            log_level,
+            "[ToolDispatcher] Tool completed name=%s category=%s success=%s duration_ms=%.1f output=%r error=%r",
+            tool.name,
+            tool.category,
+            result.success,
+            duration_ms,
+            output_preview,
+            error_preview,
+        )
         
         # If the tool explicitly requested confirmation (legacy or new)
         if result.needs_confirmation:
+            logger.info(
+                "[ToolDispatcher] Tool requested confirmation name=%s category=%s",
+                tool.name,
+                tool.category,
+            )
             return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
 
         self._remember_artifacts(tool, final_args, result)

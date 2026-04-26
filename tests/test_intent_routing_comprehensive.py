@@ -152,7 +152,7 @@ class TestPostFixRegressions:
         assert_routes_to("what's the time", "system get_time")
 
     def test_fix6_whats_today(self):
-        assert_routes_to("what's today", "system get_time")
+        assert_routes_to("what's today", "system get_day")
 
     def test_fix6_what_hour_is_it(self):
         assert_routes_to("what hour is it", "system get_time")
@@ -535,15 +535,24 @@ class TestSystemInfo:
 
     # ── date ──
     @pytest.mark.parametrize("text", [
-        "what is the date", "what day is it", "current date",
-        "what's today",           # apostrophe + extended
+        "what is the date", "current date",
         "tell me the date", "what date is it today",
         "what month are we in",   # extended regex
-        "what day of the week is it",
         "todays date",
+        "what is todays date",
     ])
     def test_date_happy_path(self, text):
-        assert_routes_to(text, "system get_time")
+        assert_routes_to(text, "system get_date")
+
+    # ── day ──
+    @pytest.mark.parametrize("text", [
+        "what day is it", "what day is today",
+        "what's today",           # apostrophe + extended
+        "what day of the week is it",
+        "which day is today",
+    ])
+    def test_day_happy_path(self, text):
+        assert_routes_to(text, "system get_day")
 
     # ── system info summary ──
     @pytest.mark.parametrize("text", [
@@ -640,7 +649,7 @@ class TestWindowTab:
 
     @pytest.mark.parametrize("text", [
         "next tab", "go to the next tab", "switch to next tab",
-        "go to next tab",
+        "go to next tab", "go to next time",
     ])
     def test_next_tab(self, text):
         assert_routes_to(text, "window switch_browser_tab next")
@@ -648,9 +657,13 @@ class TestWindowTab:
     @pytest.mark.parametrize("text", [
         "previous tab", "prev tab", "go to previous tab",
         "switch to previous tab", "go to the prev tab",
+        "go to previous time", "switch to the previous time",
     ])
     def test_previous_tab(self, text):
         assert_routes_to(text, "window switch_browser_tab previous")
+
+    def test_next_time_without_tab_context_does_not_route_to_tab(self):
+        assert_no_route("next time")
 
     @pytest.mark.parametrize("text,n", [
         ("go to tab 1", "1"),
@@ -935,6 +948,10 @@ class TestAutomation:
         ("press ctrl c", "ctrl+c"),
         ("copy", "ctrl+c"),
         ("paste", "ctrl+v"),
+        ("paste all the files here", "ctrl+v"),
+        ("paste the files in here", "ctrl+v"),
+        ("paste all the file share", "ctrl+v"),
+        ("paste the file share", "ctrl+v"),
         ("undo", "ctrl+z"),
         ("redo", "ctrl+y"),
         ("save", "ctrl+s"),
@@ -1124,6 +1141,8 @@ class TestVoiceSTTNoise:
         ("friday take a screenshot",     "screenshot take_screenshot"),
         ("friday, mute the audio",       "system mute_audio"),
         ("hey friday, what time is it",  "system get_time"),
+        ("hey friday, what day is today",  "system get_day"),
+        ("hey friday, what is todays date",  "system get_date"),
     ])
     def test_wake_word_stripped(self, text, action_fragment):
         assert_routes_to(text, action_fragment)
@@ -1151,7 +1170,7 @@ class TestVoiceSTTNoise:
     # ── apostrophe contraction normalization ──
     @pytest.mark.parametrize("text,action_fragment", [
         ("what's the time",  "system get_time"),
-        ("what's today",     "system get_time"),
+        ("what's today",     "system get_day"),
         ("what's on my clipboard", "clipboard read_clipboard"),
     ])
     def test_apostrophe_normalization(self, text, action_fragment):
@@ -1346,6 +1365,33 @@ class TestMultiIntent:
         actions = _routes("take a screenshot and open it")
         assert _any_contains(actions, "screenshot take_and_open_screenshot")
 
+    @pytest.mark.parametrize("text", [
+        "select and copy",
+        "select all the files and copy",
+        "select the files and copy them",
+        "select the files in here and copy them",
+        "selec the files in here and copy them",
+        "select the current selection then copy it",
+    ])
+    def test_select_and_copy_variants(self, text):
+        actions = _routes(text)
+        assert _any_contains(actions, "automation press_hotkey ctrl+a")
+        assert _any_contains(actions, "automation press_hotkey ctrl+c")
+        assert_not_routes_to(text, "automation press_hotkey copy")
+
+    @pytest.mark.parametrize("text", [
+        "select and cut",
+        "select files and cut them",
+        "select the files and cut them",
+        "select the files in here then cut them",
+        "select the current selection then cut it",
+    ])
+    def test_select_and_cut_variants(self, text):
+        actions = _routes(text)
+        assert _any_contains(actions, "automation press_hotkey ctrl+a")
+        assert _any_contains(actions, "automation press_hotkey ctrl+x")
+        assert_not_routes_to(text, "automation press_hotkey cut")
+
     def test_open_and_minimize(self):
         actions = _routes("open chrome and minimize this window")
         assert _any_contains(actions, "open_app chrome")
@@ -1360,6 +1406,11 @@ class TestMultiIntent:
         actions = _routes("search for cats, open the first result")
         assert _any_contains(actions, "search search cats")
         assert _any_contains(actions, "search open_search_result 1")
+
+    def test_previous_time_stt_typo_and_close_tab_chain(self):
+        actions = _routes("go to previous time and close the tab")
+        assert _any_contains(actions, "window switch_browser_tab previous")
+        assert _any_contains(actions, "window close_browser_tab")
 
     def test_negated_segment_in_chain_is_skipped(self):
         # "open chrome and don't close notepad" — second segment is negated
@@ -1530,14 +1581,20 @@ class TestSafetyGates:
     def test_restart_requires_confirmation(self, dispatcher):
         self._must_require_confirmation(dispatcher, "system restart_pc")
 
-    def test_close_app_chrome_requires_confirmation(self, dispatcher):
-        self._must_require_confirmation(dispatcher, "apps close_app chrome")
+    def test_close_app_chrome_does_not_require_confirmation(self, dispatcher):
+        result = dispatcher.dispatch("apps close_app chrome")
+        assert result is not None
+        assert not result.startswith("CONFIRMATION_REQUIRED:")
 
-    def test_close_app_notepad_requires_confirmation(self, dispatcher):
-        self._must_require_confirmation(dispatcher, "apps close_app notepad")
+    def test_close_app_notepad_does_not_require_confirmation(self, dispatcher):
+        result = dispatcher.dispatch("apps close_app notepad")
+        assert result is not None
+        assert not result.startswith("CONFIRMATION_REQUIRED:")
 
-    def test_close_window_requires_confirmation(self, dispatcher):
-        self._must_require_confirmation(dispatcher, "window close_window")
+    def test_close_window_does_not_require_confirmation(self, dispatcher):
+        result = dispatcher.dispatch("window close_window")
+        assert result is not None
+        assert not result.startswith("CONFIRMATION_REQUIRED:")
 
     def test_delete_file_requires_confirmation(self, dispatcher):
         self._must_require_confirmation(dispatcher, "files delete_file test.txt")

@@ -52,7 +52,7 @@ def paste_files() -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def write_clipboard(text: str) -> bool:
+def write_clipboard(text: str) -> Dict[str, Any]:
     """Write text to clipboard."""
     global _last_clipboard
     try:
@@ -61,7 +61,7 @@ def write_clipboard(text: str) -> bool:
         _last_clipboard = text
         if len(_clipboard_history) == 0 or _clipboard_history[-1] != text:
             _clipboard_history.append(text)
-        return True
+        return {"success": True, "message": "Copied to clipboard", "text": text}
     except ImportError:
         try:
             import tkinter as tk
@@ -71,9 +71,15 @@ def write_clipboard(text: str) -> bool:
             root.clipboard_append(text)
             root.destroy()
             _last_clipboard = text
-            return True
-        except:
-            return False
+            if len(_clipboard_history) == 0 or _clipboard_history[-1] != text:
+                _clipboard_history.append(text)
+            return {"success": True, "message": "Copied to clipboard", "text": text}
+        except Exception as e:
+            logger.exception("Failed to write clipboard via tkinter fallback")
+            return {"success": False, "error": str(e)}
+    except Exception as e:
+        logger.exception("Failed to write clipboard")
+        return {"success": False, "error": str(e)}
 
 
 def get_clipboard_history() -> List[str]:

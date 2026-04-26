@@ -83,6 +83,59 @@ _ORDINAL_INDEX = {
     "5th": 5,
 }
 
+_CONFIRMATION_AFFIRMATIVE = frozenset({
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "confirm",
+    "confirmed",
+    "affirmative",
+    "do it",
+    "go ahead",
+    "go for it",
+    "proceed",
+    "execute",
+    "run it",
+    "sure",
+    "absolutely",
+    "definitely",
+})
+
+_CONFIRMATION_NEGATIVE = frozenset({
+    "no",
+    "nope",
+    "nah",
+    "dont",
+    "dont do it",
+    "do not",
+    "do not do it",
+    "dont proceed",
+    "do not proceed",
+    "dont execute",
+    "do not execute",
+    "negative",
+    "cancel",
+    "cancel it",
+    "cancel that",
+    "cancelled",
+    "abort",
+    "leave it",
+    "leave it be",
+    "never mind",
+    "nevermind",
+    "forget it",
+    "skip",
+})
+
+_CONFIRMATION_TOOL_LABELS = {
+    "shutdown_pc": "shut down this computer",
+    "restart_pc": "restart this computer",
+    "delete_file": "delete {target}",
+    "delete_screenshot": "delete the latest screenshot",
+    "delete_all_screenshots": "delete all screenshots",
+}
+
 
 def _tool_error_suffix(result: Optional[Dict[str, Any]]) -> str:
     if not result:
@@ -107,8 +160,11 @@ class FridayAgent:
     def __init__(self, config: Optional[Dict] = None):
         # Merge provided config with LLM config
         from backend.config import get_llm_config
+        from backend.agent.tool_dispatcher import ToolDispatcher
+        from backend.core.session_memory import get_session_memory
         
         self.llm_config = get_llm_config()
+        self._mem = get_session_memory()
         
         # Use provided config as override, but prefer LLM config values
         self.config = {
@@ -121,19 +177,20 @@ class FridayAgent:
         }
         
         # Store last screenshot path for "open screenshot" command
-        self.last_screenshot_path = None
-        self._last_search_results: List[Dict[str, Any]] = []
-        self._last_search_query: Optional[str] = None
-        self._last_search_cursor = 0
-        self._last_download_candidates: List[Dict[str, Any]] = []
-        self._last_download_query: Optional[str] = None
-        self._last_downloaded_path: Optional[str] = None  # Store path for "open that"
-        self._last_source: str = "text"  # Track source (text/voice) for speech optimization
+        self.last_screenshot_path = self._mem.last_screenshot_path
+        self._last_search_results: List[Dict[str, Any]] = list(self._mem.last_search_results or [])
+        self._last_search_query: Optional[str] = self._mem.last_search_query
+        self._last_search_cursor = self._mem.last_search_cursor
+        self._last_download_candidates: List[Dict[str, Any]] = list(self._mem.last_download_candidates or [])
+        self._last_download_query: Optional[str] = self._mem.last_download_query
+        self._last_downloaded_path: Optional[str] = self._mem.last_downloaded_path  # Store path for "open that"
+        self._last_source: str = self._mem.last_source  # Track source (text/voice) for speech optimization
         
         if config:
             self.config.update(config)
         
         self._init_components()
+        self.dispatcher = ToolDispatcher(self)
         
         # Pending confirmation for voice confirmation
         self._pending_confirmation = None
@@ -146,6 +203,80 @@ class FridayAgent:
         self._agent = None
         self._tools = {}
         
+    @staticmethod
+    def _normalize_confirmation_text(text: str) -> str:
+        normalized = (text or "").lower().strip()
+        normalized = normalized.replace("don't", "dont")
+        normalized = normalized.replace("do n't", "dont")
+        normalized = normalized.replace("’", "'")
+        normalized = re.sub(r"^(?:hey\s+)?friday[\s,]+\s*", "", normalized)
+        normalized = re.sub(r"^(?:okay|ok|please)\s+", "", normalized)
+        normalized = re.sub(r"\s+(?:please|friday|boss)$", "", normalized)
+        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+        return re.sub(r"\s+", " ", normalized).strip()
+
+    @classmethod
+    def parse_confirmation_response(cls, text: str) -> Optional[bool]:
+        """Return True/False for strict confirmation replies, None otherwise."""
+        normalized = cls._normalize_confirmation_text(text)
+        if not normalized:
+            return None
+
+        # Negative must win.  This prevents "don't do it" from matching "do it".
+        if normalized in _CONFIRMATION_NEGATIVE:
+            return False
+        if normalized in _CONFIRMATION_AFFIRMATIVE:
+            return True
+        return None
+
+    def has_pending_confirmation(self) -> bool:
+        return bool(self._pending_confirmation)
+
+    def _describe_confirmation_action(self, tool_name: str, args: str = "") -> str:
+        target = (args or "").strip()
+        label_template = _CONFIRMATION_TOOL_LABELS.get(tool_name, tool_name.replace("_", " "))
+        if "{target}" in label_template:
+            target = target or "that"
+            return label_template.format(target=target)
+        return label_template
+
+    def _confirmation_prompt(self, tool_name: str, args: str = "") -> str:
+        action_label = self._describe_confirmation_action(tool_name, args)
+        return (
+            f"I can {action_label}, but I need your confirmation first. "
+            "Say yes to continue, or no to cancel."
+        )
+
+    def _confirmation_cancelled_response(self) -> str:
+        return "Cancelled. I won't do that."
+
+    def _handle_confirmation_required(self, raw_result: str, pending_action: str) -> str:
+        payload = raw_result[len("CONFIRMATION_REQUIRED:"):].strip()
+        tool_name, _, args = payload.partition(":")
+        tool_name = tool_name.strip()
+        self._pending_confirmation = pending_action
+        return self._confirmation_prompt(tool_name, args)
+
+    def _is_chat_intent(self, intent_name: str) -> bool:
+        if not intent_name:
+            return False
+        return intent_name in _CONVERSATIONAL_MODES or intent_name in {
+            "chat",
+            "chat_low_confidence",
+            "llm_brain",
+            "negated_command",
+        }
+
+    def _remember_interaction(self, user_input: str, response: str, intent_name: str) -> None:
+        if not user_input or not response or self._is_chat_intent(intent_name):
+            return
+        if response in {"FRIDAY_SLEEP", "Reading the full response.", "There is no previous response to read."}:
+            return
+        try:
+            self._mem.commit_interaction(user_input, response)
+        except Exception as exc:
+            logger.debug("[FridayAgent] Could not commit interaction to memory: %s", exc)
+
     
     @property
     def llm_client(self):
@@ -156,7 +287,7 @@ class FridayAgent:
                 client_config = self.llm_config.get_openai_client_config()
                 self._llm_client = OpenAI(**client_config)
             except Exception as e:
-                logger.warning(f"Could not initialize LLM client: {e}")
+                logger.warning("Could not initialize LLM client: %s", e, exc_info=True)
         return self._llm_client
     
     @property
@@ -190,7 +321,7 @@ class FridayAgent:
             )
         return self._agent
     
-    def process(self, user_input: str, source: str = "text", return_intent: bool = False):
+    def process(self, user_input: str, source: str = "text", return_intent: bool = False, stream: bool = False):
         """
         Process user input and return a response.
 
@@ -205,45 +336,51 @@ class FridayAgent:
             user_input: Raw user input string.
             source: Input source, "text" or "voice" — affects normalization.
             return_intent: If True, returns (response, intent_name) tuple.
+            stream: If True, returns a generator of speakable chunks.
         """
+        if stream:
+            response, intent_name = self.process(
+                user_input,
+                source=source,
+                return_intent=True,
+                stream=False,
+            )
+            generator = self._stream_response_chunks(response)
+            if return_intent:
+                return generator, intent_name
+            return generator
+
         # Store source for speech optimization
         self._last_source = source
+        self._mem.last_source = source
         
         # Check for pending confirmation (voice confirmation)
         if hasattr(self, '_pending_confirmation') and self._pending_confirmation:
-            normalized = user_input.lower().strip()
-            # Check for any key phrase in the input (more flexible matching for STT variations)
-            affirmative_phrases = [
-                "yes", "yeah", "yep", "yup", 
-                "do it", "do it", "go ahead", "go for it",
-                "confirm", "confirmed", "proceed", "execute", "run it",
-                "sure", "okay", "ok", "definitely", "absolutely", "please"
-            ]
-            is_affirmative = any(phrase in normalized for phrase in affirmative_phrases)
-            
-            if is_affirmative:
-                # Execute the pending action with confirmed=True by directly calling _handle_system
-                pending_action = self._pending_confirmation.replace("system ", "").replace("_pc", "")
+            confirmation = self.parse_confirmation_response(user_input)
+
+            if confirmation is True:
+                pending_action = self._pending_confirmation
                 self._pending_confirmation = None
-                response = self._handle_system(pending_action, confirmed=True)
+                response = self._dispatch_or_legacy(pending_action, confirmed=True)
+                if response is None:
+                    response = self._execute_action(pending_action)
+                self._remember_interaction(user_input, response, "confirmed")
                 if return_intent:
                     return response, "confirmed"
                 return response
             
-            # Check for negative/cancellation responses
-            negative_phrases = [
-                "no", "nope", "nah", "don't", "do not", "cancel", "cancelled", 
-                "negative", "abort", "never mind", "forget it", "skip"
-            ]
-            is_negative = any(phrase in normalized for phrase in negative_phrases)
-            
-            if is_negative:
+            if confirmation is False:
                 self._pending_confirmation = None
+                response = self._confirmation_cancelled_response()
+                self._remember_interaction(user_input, response, "cancelled")
                 if return_intent:
-                    return "Cancelled", "cancelled"
-                return "Cancelled"
-            # Not confirmation - clear pending and continue
-            self._pending_confirmation = None
+                    return response, "cancelled"
+                return response
+
+            response = "I still need a clear yes or no before I do that."
+            if return_intent:
+                return response, "confirmation_pending"
+            return response
         
         try:
             # Guard: "don't open Chrome", "never close that" — send to chat, don't execute
@@ -280,11 +417,13 @@ class FridayAgent:
                 _last_meaningful_response = response
                 logger.debug("[process] Stored last_meaningful_response (%d chars)", len(response))
 
+            self._remember_interaction(user_input, response, intent_name)
+
             if return_intent:
                 return response, intent_name
             return response
         except Exception as e:
-            logger.error(f"Error processing intent: {e}", exc_info=True)
+            logger.exception("Error processing intent")
             err_msg = f"I encountered an error: {str(e)}"
             if return_intent:
                 return err_msg, "error"
@@ -297,31 +436,52 @@ class FridayAgent:
             if result:
                 # Check for confirmation required
                 if result.startswith("CONFIRMATION_REQUIRED:"):
-                    action = result.replace("CONFIRMATION_REQUIRED:", "").split(":")[0].strip()
-                    self._pending_confirmation = action
+                    result = self._handle_confirmation_required(result, route.canonical_action)
                 responses.append(result)
         return " | ".join(responses) if responses else "Action executed."
 
-    def _classify_with_brain(self, user_input: str):
-        """Classify using the brain (model.py). Returns ClassificationDetail or None on failure."""
-        try:
-            from backend.core.model import classify_query_detailed
-            return classify_query_detailed(user_input)
-        except Exception as exc:
-            logger.warning(f"Brain classification failed: {exc}")
+    def _stream_response_chunks(self, response: str):
+        """Yield response chunks suitable for low-latency TTS."""
+        if response == "FRIDAY_SLEEP":
+            yield response
+            return
+
+        text = str(response or "").strip()
+        if not text:
+            return
+
+        chunks = re.split(r"(?<=[.!?])\s+", text)
+        for chunk in chunks:
+            chunk = chunk.strip()
+            if chunk:
+                yield chunk
+
+    def _sync_agent_state_from_memory(self) -> None:
+        self.last_screenshot_path = self._mem.last_screenshot_path
+        self._last_search_query = self._mem.last_search_query
+        self._last_search_results = list(self._mem.last_search_results or [])
+        self._last_search_cursor = self._mem.last_search_cursor
+        self._last_download_query = self._mem.last_download_query
+        self._last_download_candidates = list(self._mem.last_download_candidates or [])
+        self._last_downloaded_path = self._mem.last_downloaded_path
+
+    def _dispatch_or_legacy(self, action: str, confirmed: bool = False) -> Optional[str]:
+        """Prefer ToolDispatcher, with small legacy fallbacks for agent-only actions."""
+        action = (action or "").strip()
+        if not action:
             return None
 
-    def _handle_brain_actions(self, action_lines: List[str]) -> str:
-        responses: List[str] = []
-        for action in action_lines:
-            result = self._execute_canonical_brain_action(action)
-            if result:
-                responses.append(result)
-        return " | ".join(responses) if responses else "Action executed."
-
-    def _execute_canonical_brain_action(self, action: str) -> Optional[str]:
         if action == "FRIDAY_SLEEP":
             return "FRIDAY_SLEEP"
+
+        if action == "READ_FULL_RESPONSE":
+            global _last_meaningful_response
+            if _last_meaningful_response:
+                logger.info("[READ_FULL] Speaking full response (%d chars)", len(_last_meaningful_response))
+                from backend.core.tts import speak
+                speak(_last_meaningful_response, summarize=False)
+                return "Reading the full response."
+            return "There is no previous response to read."
 
         if action.startswith("system_info "):
             metric = action.replace("system_info", "", 1).strip() or "summary"
@@ -330,31 +490,47 @@ class FridayAgent:
         if action.startswith("realtime "):
             return self._handle_realtime(action.replace("realtime", "", 1).strip())
 
-        if action.startswith("google search "):
-            return self._handle_search_request(
-                action[len("google search "):].strip(),
-                provider="auto",
-                kind="web",
-            )
+        if action in {"system get_date", "system get_day"}:
+            return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
 
-        if action.startswith("bing search "):
-            return self._handle_search_request(
-                action[len("bing search "):].strip(),
-                provider="bing",
-                kind="web",
-            )
+        if action.startswith("files "):
+            return self._handle_files(action[len("files "):].strip())
 
-        if action.startswith("youtube search "):
-            return self._handle_youtube(action[len("youtube search "):].strip())
+        if action == "search more_results":
+            return self._show_more_results()
+
+        try:
+            if confirmed:
+                result = self.dispatcher.dispatch(action, confirmed=True)
+            else:
+                result = self.dispatcher.dispatch(action)
+        except Exception as exc:
+            logger.warning("[FridayAgent] Dispatcher failed for %s: %s", action, exc)
+            result = None
+
+        if result:
+            self._sync_agent_state_from_memory()
+            if result.startswith("CONFIRMATION_REQUIRED:"):
+                return self._handle_confirmation_required(result, action)
+            if result == "Success.":
+                if action.startswith("search ") and self._last_search_results:
+                    for_speech = getattr(self, '_last_source', 'text') == 'voice'
+                    return self._summarize_search_results(for_speech=for_speech)
+                if action.startswith("download download_from_query ") and self._last_download_candidates:
+                    for_speech = getattr(self, '_last_source', 'text') == 'voice'
+                    return self._summarize_download_candidates(self._last_download_candidates, for_speech=for_speech)
+                if action.startswith("download download_from_cache ") and self._last_downloaded_path:
+                    return f"Downloaded to: {self._last_downloaded_path}"
+            return result
 
         if action.startswith("download "):
             return self._handle_download(action[len("download "):].strip())
 
         if action.startswith("system "):
-            return self._handle_system(action.replace("system", "", 1).strip())
-
-        if action.startswith("code "):
-            return self._handle_code(action[len("code "):].strip())
+            legacy_result = self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
+            if isinstance(legacy_result, str) and legacy_result.startswith("CONFIRMATION_REQUIRED:"):
+                return self._handle_confirmation_required(legacy_result, action)
+            return legacy_result
 
         if action.startswith("clipboard "):
             return self._handle_clipboard(action[len("clipboard "):].strip())
@@ -362,10 +538,52 @@ class FridayAgent:
         if action.startswith("automation "):
             return self._handle_automation(action[len("automation "):].strip())
 
-        if action.startswith("files "):
-            return self._handle_files(action[len("files "):].strip())
+        if action.startswith("screenshot "):
+            return self._handle_screenshot(action)
 
         return self._execute_action(action)
+
+    def _classify_with_brain(self, user_input: str):
+        """Classify using the brain (model.py). Returns ClassificationDetail or None on failure."""
+        try:
+            from backend.core.model import classify_query_detailed
+            return classify_query_detailed(user_input)
+        except Exception as exc:
+            logger.warning("Brain classification failed: %s", exc, exc_info=True)
+            return None
+
+    def _handle_brain_actions(self, action_lines: List[str]) -> str:
+        responses: List[str] = []
+        for action in action_lines:
+            result = self._execute_canonical_brain_action(action)
+            if result:
+                if result.startswith("CONFIRMATION_REQUIRED:"):
+                    result = self._handle_confirmation_required(result, action)
+                responses.append(result)
+        return " | ".join(responses) if responses else "Action executed."
+
+    def _execute_canonical_brain_action(self, action: str) -> Optional[str]:
+        if action.startswith("google search "):
+            action = f"search search {action[len('google search '):].strip()}"
+
+        if action.startswith("bing search "):
+            action = f"search bing_search {action[len('bing search '):].strip()}"
+
+        if action.startswith("youtube search "):
+            action = f"search youtube_search {action[len('youtube search '):].strip()}"
+
+        if action.startswith("code "):
+            return self._handle_code(action[len("code "):].strip())
+
+        return self._dispatch_or_legacy(action)
+
+    def _action_matches_query(self, action: str, query: str) -> bool:
+        try:
+            from backend.core.model import action_matches_prompt
+            return action_matches_prompt(action, query)
+        except Exception as exc:
+            logger.debug("[FridayAgent] Action safety check failed for %s: %s", action, exc)
+            return True
 
     def _dispatch_brain_detail(self, user_input: str, detail, source: str = "text") -> tuple:
         """Route a ClassificationDetail to the correct handler."""
@@ -390,6 +608,10 @@ class FridayAgent:
             if not any(a.startswith(pfx) for pfx in NON_EXECUTABLE_PREFIXES)
             and a != "general"
         ]
+        actionable = [
+            a for a in actionable
+            if self._action_matches_query(a, user_input)
+        ]
 
         if actionable and all(
             a == "FRIDAY_SLEEP" or a.startswith(SAFE_BRAIN_ACTION_PREFIXES)
@@ -412,6 +634,8 @@ class FridayAgent:
         validated = []
         for action in action_lines:
             action_lower = action.lower()
+            if not self._action_matches_query(action, query):
+                continue
             # Screenshot: query must contain the word "screenshot"
             if "screenshot" in action_lower or "take_screenshot" in action_lower:
                 if "screenshot" not in query_lower:
@@ -430,45 +654,10 @@ class FridayAgent:
     def _execute_deterministic_route(self, route: SimpleIntentRoute, confirmed: bool = False) -> Optional[str]:
         action = route.canonical_action
 
-        if action == "FRIDAY_SLEEP":
-            return "FRIDAY_SLEEP"
-
-        if action == "READ_FULL_RESPONSE":
-            global _last_meaningful_response
-            if _last_meaningful_response:
-                logger.info("[READ_FULL] Speaking full response (%d chars)", len(_last_meaningful_response))
-                from backend.core.tts import speak
-                speak(_last_meaningful_response, summarize=False)
-                return "Reading the full response."
-            return "There is no previous response to read."
-
         # Capability queries detected by the deterministic router
         if route.matched_rule == "capabilities":
             return self._get_capabilities_response()
-
-        if action.startswith("system_info "):
-            metric = route.target or "summary"
-            return self._format_system_info(metric)
-
-        if action.startswith("realtime "):
-            return self._handle_realtime(action.replace("realtime", "", 1).strip())
-
-        if action.startswith("screenshot "):
-            return self._handle_screenshot(action)
-
-        if action.startswith("system "):
-            return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
-
-        if action.startswith("clipboard "):
-            return self._handle_clipboard(action[len("clipboard "):].strip())
-
-        if action.startswith("automation "):
-            return self._handle_automation(action[len("automation "):].strip())
-
-        if action.startswith("files "):
-            return self._handle_files(action[len("files "):].strip())
-
-        return self._execute_action(action)
+        return self._dispatch_or_legacy(action, confirmed=confirmed)
 
     def _format_system_info(self, metric: str = "summary") -> str:
         from backend.tools.system import system_info
@@ -537,12 +726,16 @@ class FridayAgent:
         """Handle time queries - completely free!"""
         from datetime import datetime
         
+        query_lower = query.lower()
         now = datetime.now()
         time_str = now.strftime("%I:%M %p")
-        date_str = now.strftime("%A, %B %d, %Y")
+        date_str = now.strftime("%B %d, %Y")
+        day_str = now.strftime("%A")
         
-        if "date" in query.lower():
-            return f"Today is {date_str}."
+        if "date" in query_lower or "month" in query_lower or "year" in query_lower:
+            return f"Today's date is {date_str}."
+        if "day" in query_lower or "today" in query_lower:
+            return f"Today is {day_str}."
         return f"The current time is {time_str}."
     
     def _handle_weather(self, query: str) -> str:
@@ -583,8 +776,8 @@ class FridayAgent:
                 return f"Weather in {location_name}: {weather}. Temperature: {temp_c}°C ({temp_f}°F). Humidity: {humidity}%."
             else:
                 return "Could not fetch weather data."
-        except Exception as e:
-            logger.error(f"Weather error: {e}")
+        except Exception:
+            logger.exception("Weather error")
             return "Weather service is currently unavailable."
     
     def _handle_system(self, action: str, confirmed: bool = False) -> str:
@@ -699,12 +892,17 @@ class FridayAgent:
         if action_lower == "get_time" or action_lower in ["time", "what time", "tell me the time"]:
             from datetime import datetime
             now = datetime.now()
-            return now.strftime("%I:%M %p")
+            return f"The current time is {now.strftime('%I:%M %p')}."
         
-        if action_lower == "get_date" or "date" in action_lower or "day" in action_lower:
+        if action_lower == "get_date" or "date" in action_lower:
             from datetime import datetime
             now = datetime.now()
-            return now.strftime("%A, %B %d, %Y")
+            return f"Today's date is {now.strftime('%B %d, %Y')}."
+
+        if action_lower == "get_day" or "day" in action_lower:
+            from datetime import datetime
+            now = datetime.now()
+            return f"Today is {now.strftime('%A')}."
         
         return "System command not recognized."
     
@@ -758,10 +956,8 @@ class FridayAgent:
         self._last_search_query = query
         self._last_search_results = list(results or [])
         self._last_search_cursor = 0
-        
-        # Also set download cache for download tool
-        from backend.tools.downloader import set_download_cache
-        set_download_cache(results or [])
+        self._mem.remember_search_results(query, results or [])
+        self._mem.remember_download_candidates(query, results or [])
     
     def _open_search_result(self, result_num: str) -> str:
         """Open cached search result in browser."""
@@ -813,6 +1009,8 @@ class FridayAgent:
         
         if result.get("success"):
             path = result.get("path", "file")
+            self._last_downloaded_path = result.get("path")
+            self._mem.last_downloaded_path = self._last_downloaded_path
             return f"Downloaded to: {path}"
         
         # Need clarification
@@ -826,6 +1024,7 @@ class FridayAgent:
     def _remember_download_candidates(self, query: str, candidates: List[Dict[str, Any]]) -> None:
         self._last_download_query = query
         self._last_download_candidates = list(candidates or [])
+        self._mem.remember_download_candidates(query, candidates or [])
 
     def _format_result_snippet(self, item: Dict[str, Any]) -> str:
         title = item.get("title") or item.get("url") or "Untitled"
@@ -918,6 +1117,9 @@ class FridayAgent:
         )
 
     def _resolve_download_candidate_reference(self, action: str) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if not self._last_download_candidates and self._mem.last_download_candidates:
+            self._sync_agent_state_from_memory()
+
         if not self._last_download_candidates:
             return None, "I don't have any saved download candidates yet."
 
@@ -1056,7 +1258,7 @@ class FridayAgent:
             result = self.smolagent.run(query)
             return str(result)
         except Exception as e:
-            logger.error(f"Agent error: {e}")
+            logger.exception("Agent error")
             return f"Agent error: {str(e)}. Falling back to chatbot."
     
     def _handle_content(self, query: str) -> str:
@@ -1283,14 +1485,18 @@ class FridayAgent:
                 return f"Recent clipboard items:\n{lines}"
             return "No clipboard history available."
 
-        if action_lower.startswith("write ") or action_lower.startswith("copy "):
-            payload = re.sub(r"^(?:write|copy)\s+", "", action, flags=re.IGNORECASE).strip()
+        if action_lower.startswith(("write ", "copy ", "write_clipboard ")):
+            payload = re.sub(r"^(?:write_clipboard|write|copy)\s+", "", action, flags=re.IGNORECASE).strip()
             if not payload:
                 return "No text provided to copy."
             result = write_clipboard(payload)
-            if result.get("success"):
+            if isinstance(result, dict):
+                if result.get("success"):
+                    return f"Copied to clipboard: {payload[:80]}"
+                return f"Could not write to clipboard: {result.get('error')}"
+            if result:
                 return f"Copied to clipboard: {payload[:80]}"
-            return f"Could not write to clipboard: {result.get('error')}"
+            return "Could not write to clipboard."
 
         # Default: read clipboard
         content = read_clipboard()
@@ -1363,6 +1569,24 @@ class FridayAgent:
         if not action:
             return "Download query is missing."
 
+        if action_lower.startswith("download_from_query "):
+            action = action[len("download_from_query "):].strip()
+            action_lower = action.lower()
+
+        if action_lower.startswith("download_from_cache "):
+            raw_index = action[len("download_from_cache "):].strip()
+            from backend.tools.downloader import download_from_cache
+            result = download_from_cache(raw_index)
+            if result.get("success"):
+                self._last_downloaded_path = result.get("path")
+                self._mem.last_downloaded_path = self._last_downloaded_path
+                if result.get("message"):
+                    return result["message"]
+                filename = result.get("filename") or result.get("title") or "file"
+                path = result.get("path") or "Downloads"
+                return f"Downloaded {filename} to {path}."
+            return f"Download failed: {result.get('error', 'Unknown error')}"
+
         if action_lower.startswith("query "):
             action = action[6:].strip()
             action_lower = action.lower()
@@ -1374,6 +1598,9 @@ class FridayAgent:
             result = download_candidate(candidate)
             if result.get("success"):
                 self._last_downloaded_path = result.get("path")
+                self._mem.last_downloaded_path = self._last_downloaded_path
+                if result.get("message"):
+                    return result["message"]
                 return f"Downloaded {result.get('filename')} to {result.get('path')}."
             return f"Download failed: {result.get('error')}"
         
@@ -1386,11 +1613,13 @@ class FridayAgent:
                     result = download_youtube(url)
                     if result.get("success"):
                         self._last_downloaded_path = result.get("path")
+                        self._mem.last_downloaded_path = self._last_downloaded_path
                         return f"Downloaded {result.get('title')}."
                     return f"Download failed: {result.get('error')}"
                 result = download_file(url)
                 if result.get("success"):
                     self._last_downloaded_path = result.get("path")
+                    self._mem.last_downloaded_path = self._last_downloaded_path
                     return f"Downloaded {result.get('filename')} to {result.get('path')}."
                 return f"Download failed: {result.get('error')}"
         
@@ -1429,7 +1658,6 @@ class FridayAgent:
             "ctrl+shift+t": ("ctrl", "shift", "t"),
             "ctrl+shift+esc": ("ctrl", "shift", "esc"),
             "alt+tab": ("alt", "tab"),
-            "alt+f4": ("alt", "f4"),
             "win+l": ("win", "l"),
             "win+d": ("win", "d"),
             "win+shift+s": ("win", "shift", "s"),
@@ -1448,6 +1676,8 @@ class FridayAgent:
         combo = action_lower
         if combo.startswith("hotkey "):
             combo = combo[len("hotkey "):].strip()
+        if combo.startswith("press_hotkey "):
+            combo = combo[len("press_hotkey "):].strip()
 
         keys = _SAFE_HOTKEYS.get(combo)
         if keys:
@@ -1496,8 +1726,8 @@ class FridayAgent:
                 f"Build failed after {result.attempts} attempt(s). "
                 f"Error: {result.error}"
             )
-        except Exception as exc:
-            logger.error("_handle_code error: %s", exc)
+        except Exception:
+            logger.exception("_handle_code error")
             return self._handle_chat(query)
     
     def _handle_with_llm(self, query: str, source: str = "text") -> str:
@@ -1605,16 +1835,18 @@ If uncertain what to do, ask for clarification or respond conversationally.
             # Execute each action
             responses = []
             for action_line in action_lines:
-                action_result = self._execute_action(action_line)
+                action_result = self._dispatch_or_legacy(action_line)
                 if action_result:
+                    if action_result.startswith("CONFIRMATION_REQUIRED:"):
+                        action_result = self._handle_confirmation_required(action_result, action_line)
                     responses.append(action_result)
             
             if responses:
                 return " | ".join(responses)
             return "Action executed."
             
-        except Exception as e:
-            logger.error(f"LLM handle error: {e}")
+        except Exception:
+            logger.exception("LLM handle error")
         
         # Fallback to chatbot
         return self._handle_chat(query)
@@ -1996,7 +2228,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
             response = self.chatbot.chat(query, stream=False)
             return response if response else "No response."
         except Exception as e:
-            logger.error(f"Chatbot error: {e}")
+            logger.exception("Chatbot error")
             return f"I encountered an error: {str(e)}"
 
 

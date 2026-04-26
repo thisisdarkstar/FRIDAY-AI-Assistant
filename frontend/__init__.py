@@ -7,9 +7,19 @@ import os
 import threading
 import json
 import logging
-from flask import Flask, render_template, jsonify, request
+import time
+from flask import Flask, render_template, jsonify, request, g
 from flask_cors import CORS
 
+from backend.utils.friday_logging import (
+    configure_logging,
+    get_request_id,
+    new_request_id,
+    reset_request_id,
+    set_request_id,
+)
+
+configure_logging(log_file="friday.log")
 logger = logging.getLogger(__name__)
 
 # Create Flask app
@@ -22,6 +32,62 @@ app.config['SECRET_KEY'] = 'friday-dashboard-secret'
 # Enable CORS
 CORS(app)
 
+_LOW_NOISE_ENDPOINTS = {
+    "/api/system",
+    "/api/tts/status",
+    "/api/voice/status",
+    "/api/client-log",
+}
+
+
+@app.before_request
+def _start_request_log():
+    request_id = request.headers.get("X-Request-ID") or new_request_id("http")
+    g._request_id_token = set_request_id(request_id)
+    g._request_started_at = time.perf_counter()
+    g._request_log_level = logging.DEBUG if request.path in _LOW_NOISE_ENDPOINTS else logging.INFO
+    logger.log(
+        g._request_log_level,
+        "HTTP start method=%s path=%s remote=%s",
+        request.method,
+        request.path,
+        request.remote_addr,
+    )
+
+
+@app.after_request
+def _finish_request_log(response):
+    started_at = getattr(g, "_request_started_at", None)
+    duration_ms = (time.perf_counter() - started_at) * 1000 if started_at else 0.0
+    level = getattr(g, "_request_log_level", logging.INFO)
+    if response.status_code >= 500:
+        level = logging.ERROR
+    elif response.status_code >= 400:
+        level = logging.WARNING
+
+    response.headers["X-Request-ID"] = get_request_id()
+    logger.log(
+        level,
+        "HTTP end method=%s path=%s status=%s duration_ms=%.1f",
+        request.method,
+        request.path,
+        response.status_code,
+        duration_ms,
+    )
+    return response
+
+
+@app.teardown_request
+def _clear_request_log_context(exc):
+    if exc is not None:
+        logger.error(
+            "HTTP unhandled exception method=%s path=%s",
+            request.method,
+            request.path,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+    reset_request_id(getattr(g, "_request_id_token", None))
+
 # ---------------------------------------------------------------------------
 # HTML Template Route
 # ---------------------------------------------------------------------------
@@ -30,6 +96,35 @@ CORS(app)
 def index():
     """Main dashboard page"""
     return render_template('index.html')
+
+
+@app.route('/api/client-log', methods=['POST'])
+def client_log():
+    """Receive browser-side diagnostic events that are otherwise stuck in DevTools."""
+    try:
+        data = request.get_json(silent=True) or {}
+        level_name = str(data.get("level") or "info").lower()
+        event = str(data.get("event") or "client_event")[:80]
+        details = data.get("details") or {}
+        if not isinstance(details, dict):
+            details = {"value": str(details)}
+
+        safe_details = {
+            str(key)[:60]: str(value)[:300]
+            for key, value in details.items()
+        }
+        level = {
+            "debug": logging.DEBUG,
+            "info": logging.INFO,
+            "warning": logging.WARNING,
+            "error": logging.ERROR,
+        }.get(level_name, logging.INFO)
+
+        logger.log(level, "Client event=%s details=%s", event, safe_details)
+        return jsonify({"success": True})
+    except Exception as e:
+        logger.exception("Client log error")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 # ---------------------------------------------------------------------------
 # System Status API Endpoints
@@ -60,7 +155,7 @@ def get_system_stats():
             'battery_plugging': battery_plugged
         })
     except Exception as e:
-        logger.error(f"System stats error: {e}")
+        logger.exception("System stats error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/volume', methods=['GET', 'POST'])
@@ -77,7 +172,7 @@ def handle_volume():
         else:
             return jsonify({'volume': get_volume_level()})
     except Exception as e:
-        logger.error(f"Volume error: {e}")
+        logger.exception("Volume error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/brightness', methods=['GET', 'POST'])
@@ -94,7 +189,7 @@ def handle_brightness():
         else:
             return jsonify({'brightness': get_brightness_level()})
     except Exception as e:
-        logger.error(f"Brightness error: {e}")
+        logger.exception("Brightness error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -110,7 +205,7 @@ def get_screenshots():
         result = list_screenshots()
         return jsonify(result)
     except Exception as e:
-        logger.error(f"List screenshots error: {e}")
+        logger.exception("List screenshots error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -136,7 +231,7 @@ def get_screenshot_thumbnail(screenshot_index):
             return jsonify({'success': True, 'data': f'data:{mime};base64,{img_data}'})
         return jsonify({'error': 'Screenshot not found'}), 404
     except Exception as e:
-        logger.error(f"Thumbnail error: {e}")
+        logger.exception("Thumbnail error")
         return jsonify({'error': str(e)}), 500
 
 
@@ -154,7 +249,7 @@ def open_screenshot_index(screenshot_index):
                 return jsonify(open_result)
         return jsonify({'success': False, 'error': 'Screenshot not found'}), 404
     except Exception as e:
-        logger.error(f"Open screenshot error: {e}")
+        logger.exception("Open screenshot error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -172,7 +267,7 @@ def delete_screenshot_index(screenshot_index):
                 return jsonify(delete_result)
         return jsonify({'success': False, 'error': 'Screenshot not found'}), 404
     except Exception as e:
-        logger.error(f"Delete screenshot error: {e}")
+        logger.exception("Delete screenshot error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -184,7 +279,7 @@ def delete_all_screenshots_api():
         result = delete_all_screenshots()
         return jsonify(result)
     except Exception as e:
-        logger.error(f"Delete all screenshots error: {e}")
+        logger.exception("Delete all screenshots error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -198,7 +293,7 @@ def get_latest_screenshot():
             return jsonify({'success': True, 'latest': result["files"][0]})
         return jsonify({'success': False, 'error': 'No screenshots found'})
     except Exception as e:
-        logger.error(f"Latest screenshot error: {e}")
+        logger.exception("Latest screenshot error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -215,6 +310,8 @@ def execute_command():
         
         if not query:
             return jsonify({'success': False, 'error': 'Empty query'}), 400
+
+        logger.info("Command request confirmed=%s query=%r", confirmed, query[:200])
 
         from backend.utils.voice_normalization import is_tts_interrupt
 
@@ -270,7 +367,7 @@ def execute_command():
             'response': response
         })
     except Exception as e:
-        logger.error(f"Command error: {e}")
+        logger.exception("Command error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 # ---------------------------------------------------------------------------
@@ -329,7 +426,7 @@ def execute_action(action):
         return jsonify({'success': False, 'error': 'Unknown action'}), 400
 
     except Exception as e:
-        logger.error(f"Action error: {e}")
+        logger.exception("Action error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -350,6 +447,13 @@ def api_search():
         
         if not query:
             return jsonify({'success': False, 'error': 'Empty query'}), 400
+
+        logger.info(
+            "Search request kind=%s max_results=%s query=%r",
+            kind,
+            max_results,
+            query[:200],
+        )
         
         # Perform search based on kind
         if kind == 'image':
@@ -374,7 +478,7 @@ def api_search():
             'count': len(result.get('results', []))
         })
     except Exception as e:
-        logger.error(f"Search API error: {e}")
+        logger.exception("Search API error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -402,7 +506,7 @@ def api_get_results():
             'count': len(results)
         })
     except Exception as e:
-        logger.error(f"Results API error: {e}")
+        logger.exception("Results API error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -437,7 +541,7 @@ def api_open_result(result_index):
             })
         return jsonify({'success': False, 'error': 'No URL'}), 404
     except Exception as e:
-        logger.error(f"Open result API error: {e}")
+        logger.exception("Open result API error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -472,7 +576,7 @@ def api_download_result(result_index):
             })
         return jsonify({'success': False, 'error': result.get('error', 'Download failed')}), 500
     except Exception as e:
-        logger.error(f"Download result API error: {e}")
+        logger.exception("Download result API error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 # ---------------------------------------------------------------------------
@@ -496,8 +600,8 @@ def _init_voice_agent():
             from backend.agent.friday_agent import FridayAgent
             _voice_agent = FridayAgent()
             logger.info("Friday Agent loaded for voice mode")
-        except Exception as e:
-            logger.error(f"Failed to load agent: {e}")
+        except Exception:
+            logger.exception("Failed to load agent")
 
 @app.route('/api/voice/process', methods=['POST'])
 def process_voice_command():
@@ -538,7 +642,21 @@ def process_voice_command():
                 'interrupted_tts': True,
             })
 
-        if analysis.should_ignore:
+        # Initialize agent before noise filtering so short confirmation replies
+        # ("yes", "no", "don't do it") can reach a pending confirmation.
+        _init_voice_agent()
+
+        has_pending_confirmation = bool(
+            _voice_agent is not None
+            and getattr(_voice_agent, "has_pending_confirmation", lambda: False)()
+        )
+        confirmation_reply = None
+        if has_pending_confirmation and _voice_agent is not None:
+            confirmation_reply = _voice_agent.parse_confirmation_response(
+                analysis.normalized_text or query
+            )
+
+        if analysis.should_ignore and confirmation_reply is None:
             return jsonify({
                 'success': True,
                 'ignored': True,
@@ -546,14 +664,11 @@ def process_voice_command():
                 'normalized': analysis.normalized_text,
             })
         
-        # Initialize agent if needed
-        _init_voice_agent()
-        
         if _voice_agent is None:
             return jsonify({'success': False, 'error': 'Agent not available'}), 500
         
         # Process the command
-        logger.info(f"Processing voice command: {analysis.normalized_text}")
+        logger.info("Processing voice command: %r", (analysis.normalized_text or "")[:200])
         
         response = _voice_agent.process(analysis.normalized_text)
         
@@ -570,7 +685,7 @@ def process_voice_command():
                 from backend.core.tts import speak
                 speak(response)
             except Exception as e:
-                logger.warning(f"TTS failed: {e}")
+                logger.warning("TTS failed: %s", e, exc_info=True)
         
         return jsonify({
             'success': True,
@@ -579,7 +694,7 @@ def process_voice_command():
         })
         
     except Exception as e:
-        logger.error(f"Voice process error: {e}")
+        logger.exception("Voice process error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/tts', methods=['POST'])
@@ -593,13 +708,15 @@ def tts_endpoint():
         
         if not text:
             return jsonify({'success': False, 'error': 'No text provided'}), 400
+
+        logger.info("TTS request chars=%d provider=%s voice=%s", len(text), provider, voice)
         
         from backend.core.tts import speak
         request_id = speak(text, voice=voice, provider=provider)
         
         return jsonify({'success': True, 'request_id': request_id})
     except Exception as e:
-        logger.error(f"TTS error: {e}")
+        logger.exception("TTS error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -611,32 +728,8 @@ def tts_stop():
         stop_current()
         return jsonify({'success': True})
     except Exception as e:
-        logger.error(f"TTS stop error: {e}")
+        logger.exception("TTS stop error")
         return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@app.route('/api/voice/transcribe', methods=['POST'])
-def voice_transcribe():
-    """
-    Accepts raw float32 PCM audio (16 kHz mono) from the Electron frontend
-    and returns a Whisper transcription.  Used when Web Speech API is
-    unavailable (Electron ships Chromium without Google's embedded API key).
-    """
-    try:
-        audio_bytes = request.data
-        if not audio_bytes or len(audio_bytes) < 3200:   # < ~100 ms at 16 kHz float32
-            return jsonify({'success': True, 'transcript': ''})
-
-        import numpy as np
-        audio_np = np.frombuffer(audio_bytes, dtype=np.float32).copy()
-
-        from backend.core.stt import transcribe_once
-        transcript = transcribe_once(audio_np)
-        logger.debug("Electron STT transcript: %r", transcript)
-        return jsonify({'success': True, 'transcript': transcript})
-    except Exception as e:
-        logger.error('Voice transcribe error: %s', e)
-        return jsonify({'success': False, 'error': str(e), 'transcript': ''})
 
 
 @app.route('/api/tts/barge-in', methods=['POST'])
@@ -651,7 +744,7 @@ def tts_barge_in():
         status = request_barge_in(hold_ms=hold_ms)
         return jsonify({'success': True, **status})
     except Exception as e:
-        logger.error(f"TTS barge-in error: {e}")
+        logger.exception("TTS barge-in error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -662,7 +755,7 @@ def tts_status():
         from backend.core.tts import get_status
         return jsonify({'success': True, **get_status()})
     except Exception as e:
-        logger.error(f"TTS status error: {e}")
+        logger.exception("TTS status error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -673,7 +766,7 @@ def list_tts_voices():
         from backend.core.tts import get_voices
         return jsonify({'success': True, **get_voices()})
     except Exception as e:
-        logger.error(f"Voices error: {e}")
+        logger.exception("Voices error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -694,18 +787,43 @@ def normalize_voice_text():
         )
 
         analysis = analyze_transcript(text, mode=mode, sensitivity=sensitivity)
+        confirmation_response = None
+        confirmation_pending = False
+        if mode == "command":
+            _init_voice_agent()
+            confirmation_pending = bool(
+                _voice_agent is not None
+                and getattr(_voice_agent, "has_pending_confirmation", lambda: False)()
+            )
+            if confirmation_pending and _voice_agent is not None:
+                parsed_confirmation = _voice_agent.parse_confirmation_response(
+                    analysis.normalized_text or text
+                )
+                if parsed_confirmation is True:
+                    confirmation_response = "affirmative"
+                elif parsed_confirmation is False:
+                    confirmation_response = "negative"
+
+        should_ignore = analysis.should_ignore
+        ignore_reason = analysis.ignore_reason
+        if confirmation_response is not None:
+            should_ignore = False
+            ignore_reason = None
+
         return jsonify({
             'success': True,
             'raw_text': analysis.raw_text,
             'normalized_text': analysis.normalized_text,
-            'should_ignore': analysis.should_ignore,
-            'ignore_reason': analysis.ignore_reason,
+            'should_ignore': should_ignore,
+            'ignore_reason': ignore_reason,
             'wake_word_detected': analysis.wake_word_detected,
             'interrupt_detected': is_tts_interrupt(analysis.normalized_text or text, source='voice'),
             'probable_tts_echo': is_probable_tts_echo(text, tts_reference_text, source='voice'),
+            'confirmation_pending': confirmation_pending,
+            'confirmation_response': confirmation_response,
         })
     except Exception as e:
-        logger.error(f"Voice normalize error: {e}")
+        logger.exception("Voice normalize error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -733,7 +851,7 @@ def get_settings():
             'model_name': os.getenv('LLM_MODEL', os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct')),
         })
     except Exception as e:
-        logger.error(f"Get settings error: {e}")
+        logger.exception("Get settings error")
         return jsonify({'error': str(e)}), 500
 
 
@@ -781,7 +899,7 @@ def update_settings():
         
         return jsonify({'success': True})
     except Exception as e:
-        logger.error(f"Update settings error: {e}")
+        logger.exception("Update settings error")
         return jsonify({'error': str(e)}), 500
 
 

@@ -409,6 +409,12 @@ def download_from_query(
         provider=provider,
         max_results=max_results,
     )
+    if candidate_result.get("success"):
+        count = len(candidate_result.get("candidates", []))
+        candidate_result.setdefault(
+            "message",
+            f"Found {count} download candidate{'s' if count != 1 else ''}. Say download result 1, 2, or 3 to choose one.",
+        )
     if not candidate_result.get("success") or not auto_download:
         return candidate_result
 
@@ -463,6 +469,28 @@ def download_youtube(url: str, format: str = "mp4", quality: str = "best") -> di
         return {"success": False, "error": str(exc)}
 
 
+def set_download_cache(candidates: List[Dict[str, Any]]) -> None:
+    """Compatibility wrapper backed by SessionMemory."""
+    from backend.core.session_memory import get_session_memory
+
+    normalized = []
+    for index, item in enumerate(candidates or [], start=1):
+        candidate = dict(item)
+        candidate.setdefault("index", index)
+        if not candidate.get("url") and candidate.get("href"):
+            candidate["url"] = candidate.get("href")
+        normalized.append(candidate)
+
+    get_session_memory().remember_download_candidates("", normalized)
+
+
+def get_download_cache() -> List[Dict[str, Any]]:
+    """Return the current download candidate cache."""
+    from backend.core.session_memory import get_session_memory
+
+    return list(get_session_memory().last_download_candidates or [])
+
+
 def download_from_cache(index: Any) -> dict:
     """Download specific result from cache (1-based index)."""
     try:
@@ -478,7 +506,9 @@ def download_from_cache(index: Any) -> dict:
         return {"success": False, "error": "No recent search results. Search first."}
 
     idx = max(0, min(index - 1, len(cache) - 1))
-    candidate = cache[idx]
+    candidate = dict(cache[idx])
+    if not candidate.get("url") and candidate.get("href"):
+        candidate["url"] = candidate.get("href")
 
     if not candidate.get("url") and not candidate.get("href"):
         return {"success": False, "error": f"Result {index} has no URL"}

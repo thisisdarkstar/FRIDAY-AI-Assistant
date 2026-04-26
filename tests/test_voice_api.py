@@ -1,6 +1,8 @@
 import unittest
 from unittest import mock
 
+import frontend
+from backend.agent.friday_agent import FridayAgent
 from frontend import create_app
 
 
@@ -45,6 +47,46 @@ class VoiceApiTests(unittest.TestCase):
         data = response.get_json()
         self.assertTrue(data["success"])
         self.assertTrue(data["probable_tts_echo"])
+
+    def test_voice_normalize_allows_short_affirmation_when_confirmation_pending(self):
+        old_agent = frontend._voice_agent
+        try:
+            frontend._voice_agent = FridayAgent()
+            frontend._voice_agent._pending_confirmation = "screenshot delete_screenshot"
+
+            response = self.client.post("/api/voice/normalize", json={
+                "text": "yeah",
+                "mode": "command",
+                "sensitivity": 6,
+            })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertFalse(data["should_ignore"])
+            self.assertEqual(data["confirmation_response"], "affirmative")
+        finally:
+            frontend._voice_agent = old_agent
+
+    def test_voice_normalize_allows_short_negative_when_confirmation_pending(self):
+        old_agent = frontend._voice_agent
+        try:
+            frontend._voice_agent = FridayAgent()
+            frontend._voice_agent._pending_confirmation = "screenshot delete_screenshot"
+
+            response = self.client.post("/api/voice/normalize", json={
+                "text": "no",
+                "mode": "command",
+                "sensitivity": 6,
+            })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertFalse(data["should_ignore"])
+            self.assertEqual(data["confirmation_response"], "negative")
+        finally:
+            frontend._voice_agent = old_agent
 
     @mock.patch("backend.core.tts.get_status", return_value={"playing": True, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
@@ -103,6 +145,16 @@ class VoiceApiTests(unittest.TestCase):
         self.assertIn("current_text", data)
         self.assertIn("echo_reference_text", data)
         self.assertIn("barge_in_active", data)
+
+    def test_client_log_accepts_browser_event(self):
+        response = self.client.post("/api/client-log", json={
+            "level": "warning",
+            "event": "stt_error",
+            "details": {"error": "network"},
+        })
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertTrue(data["success"])
 
     @mock.patch("backend.core.tts.request_barge_in")
     def test_tts_barge_in_route_returns_playing_snapshot(self, mock_barge_in):

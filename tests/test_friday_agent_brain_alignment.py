@@ -3,6 +3,7 @@
 from __future__ import annotations
 from unittest.mock import MagicMock
 from backend.agent.friday_agent import FridayAgent
+from backend.core.model import ClassificationDetail, action_matches_prompt
 
 
 def test_friday_agent_executes_polite_system_command(monkeypatch) -> None:
@@ -87,3 +88,107 @@ def test_friday_agent_download_result_requires_saved_candidates(monkeypatch) -> 
     response = agent.process("download the second one")
 
     assert "no recent search results" in response.lower()
+
+
+def test_pending_confirmation_negative_does_not_match_do_it(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._pending_confirmation = "screenshot delete_screenshot"
+    executed = []
+
+    monkeypatch.setattr(
+        agent,
+        "_dispatch_or_legacy",
+        lambda action, confirmed=False: executed.append((action, confirmed)) or "executed",
+    )
+
+    response, intent = agent.process("don't do it", return_intent=True)
+
+    assert intent == "cancelled"
+    assert "cancelled" in response.lower()
+    assert executed == []
+
+
+def test_pending_confirmation_affirmative_executes_confirmed(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._pending_confirmation = "screenshot delete_screenshot"
+    executed = []
+
+    def fake_dispatch(action, confirmed=False):
+        executed.append((action, confirmed))
+        return "Screenshot deleted."
+
+    monkeypatch.setattr(agent, "_dispatch_or_legacy", fake_dispatch)
+
+    response, intent = agent.process("do it", return_intent=True)
+
+    assert intent == "confirmed"
+    assert response == "Screenshot deleted."
+    assert executed == [("screenshot delete_screenshot", True)]
+
+
+def test_confirmation_required_response_is_conversational() -> None:
+    agent = FridayAgent()
+
+    response = agent.process("delete screenshot")
+
+    assert not response.startswith("CONFIRMATION_REQUIRED:")
+    assert "confirmation" in response.lower()
+    assert "yes" in response.lower()
+    assert agent.has_pending_confirmation()
+
+
+def test_action_safety_rejects_hallucinated_volume_and_brightness() -> None:
+    assert not action_matches_prompt("system adjust_volume 0", "friday yes stop it")
+    assert not action_matches_prompt("system adjust_brightness 0", "friday yes stop it")
+    assert not action_matches_prompt("system adjust_brightness 0", "set the brightness stop it")
+    assert action_matches_prompt("system adjust_volume 100", "set the volume to maximum as well")
+    assert not action_matches_prompt("system adjust_brightness 100", "set the volume to maximum as well")
+
+
+def test_friday_agent_filters_hallucinated_hardware_actions(monkeypatch) -> None:
+    agent = FridayAgent()
+    dispatched = []
+
+    detail = ClassificationDetail(
+        prompt="friday yes stop it",
+        normalized_prompt="yes stop it",
+        mode="semantic",
+        actions=("system adjust_volume 0", "system adjust_brightness 0"),
+        source="llm_classifier",
+        confidence="medium",
+        reason="test_hallucinated_hardware_actions",
+    )
+
+    monkeypatch.setattr(agent, "_classify_with_brain", lambda _query: detail)
+    monkeypatch.setattr(agent, "_handle_chat", lambda query: f"chat:{query}")
+    monkeypatch.setattr(agent.dispatcher, "dispatch", lambda action: dispatched.append(action) or f"dispatch:{action}")
+
+    response, intent = agent.process("friday yes stop it", return_intent=True)
+
+    assert response == "chat:friday yes stop it"
+    assert intent == "chat"
+    assert dispatched == []
+
+
+def test_friday_agent_keeps_only_matching_hardware_action(monkeypatch) -> None:
+    agent = FridayAgent()
+    dispatched = []
+
+    detail = ClassificationDetail(
+        prompt="set the volume to maximum as well",
+        normalized_prompt="set the volume to maximum as well",
+        mode="semantic",
+        actions=("system adjust_volume 100", "system adjust_brightness 100"),
+        source="llm_classifier",
+        confidence="medium",
+        reason="test_partial_hallucinated_hardware_actions",
+    )
+
+    monkeypatch.setattr(agent, "_classify_with_brain", lambda _query: detail)
+    monkeypatch.setattr(agent.dispatcher, "dispatch", lambda action: dispatched.append(action) or f"dispatch:{action}")
+
+    response, intent = agent.process("set the volume to maximum as well", return_intent=True)
+
+    assert response == "dispatch:system adjust_volume 100"
+    assert intent == "system adjust_volume 100"
+    assert dispatched == ["system adjust_volume 100"]

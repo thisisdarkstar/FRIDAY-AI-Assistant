@@ -30,7 +30,7 @@ import itertools
 import time
 import sys
 import re
-from typing import List, Dict, Optional, Generator, Union
+from typing import List, Dict, Optional, Generator, Union, Any
 from pathlib import Path
 from datetime import datetime
 try:
@@ -222,8 +222,7 @@ class FridayBot:
             return ""
 
         # Prepare request context
-        current_messages = self.context_messages.copy()
-        current_messages.append({"role": "user", "content": user_input})
+        current_messages = self._build_messages_with_memory(user_input)
 
         try:
             if stream:
@@ -235,6 +234,46 @@ class FridayBot:
             error_msg = f"I encountered an error: {str(e)}"
             logger.error(error_msg)
             return error_msg
+
+    def _is_memory_query(self, user_input: str) -> bool:
+        text = user_input.lower()
+        return bool(re.search(
+            r"\b(?:remember|previous|earlier|before|last time|last thing|what did i|what was|what were|recall|history)\b",
+            text,
+        ))
+
+    def _format_memory_context(self, entries: List[Dict[str, Any]]) -> str:
+        lines = []
+        for entry in entries:
+            user = str(entry.get("user", "")).strip()
+            assistant = str(entry.get("assistant", "")).strip()
+            if not user and not assistant:
+                continue
+            lines.append(f"User: {user}\nFriday: {assistant}")
+        return "\n\n".join(lines)
+
+    def _build_messages_with_memory(self, user_input: str) -> List[Dict[str, str]]:
+        messages = self._memory.get_context_for_llm(user_input)
+        if not self._is_memory_query(user_input):
+            return messages
+
+        memory_entries = self._memory.find_past_conversation(user_input, limit=4)
+        if not memory_entries:
+            memory_entries = self._memory.recent_interactions(limit=6)
+
+        memory_context = self._format_memory_context(memory_entries)
+        if not memory_context:
+            return messages
+
+        memory_message = {
+            "role": "system",
+            "content": (
+                "Relevant prior FRIDAY memory follows. Use it to answer questions "
+                "about previous information, but do not invent details that are not present.\n\n"
+                f"{memory_context}"
+            ),
+        }
+        return messages[:-1] + [memory_message, messages[-1]]
 
     def _blocking_response(self, messages: List[Dict], user_input: str) -> str:
         """Handle synchronous non-streaming response."""
