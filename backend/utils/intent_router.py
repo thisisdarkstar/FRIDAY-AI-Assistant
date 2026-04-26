@@ -21,7 +21,7 @@ POLITE_COMMAND_PREFIX_RE = re.compile(
 POLITE_COMMAND_VERB_RE = re.compile(
     r"^(?:open|close|launch|start|switch|focus|activate|minimi[sz]e|maximi[sz]e|expand|restore|"
     r"take|capture|set|increase|decrease|raise|lower|mute|unmute|turn|shutdown|restart|lock|sleep|"
-    r"search|find|look\s+up|play|pause|resume|quit|exit|create|write|download|copy|paste|"
+    r"search|find|look\s+up|play|pause|resume|quit|exit|create|write|download|copy|paste|delete|remove|"
     r"reload|refresh|show|give)\b"
 )
 # Matches gerund forms of common command verbs at the start of a segment so that
@@ -1172,7 +1172,7 @@ _HOTKEY_COMBO_VALUES = frozenset(_SAFE_HOTKEY_MAP.values()) | _ALLOWED_SPOKEN_HO
 # Conversational patterns: each entry matches a loose spoken form and maps to a hotkey.
 # Ordered from most-specific to least-specific so earlier entries win.
 def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
-    # Vocabulary fragments reused across copy/paste/cut patterns
+    # Vocabulary fragments reused across copy/paste/cut/delete patterns
     demo  = r"(?:this|that|it|them|these|those)"
     art   = r"(?:the|my|all|of)"
     desc  = r"(?:selected?|highlighted?|current|visible|active|entire|whole)"
@@ -1216,6 +1216,15 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
         re.IGNORECASE,
     )
 
+    delete_re = re.compile(
+        rf"^(?:delete|remove)(?:\s+(?:"
+        rf"(?:{art}\s+)?(?:selected?|highlighted?|current)\s+{noun}(?:\s+{loc})?|"
+        rf"{demo}(?:\s+{noun})?|"
+        rf"selection|selected\s+items?|selected\s+files?|highlighted\s+items?|highlighted\s+files?"
+        rf"))$",
+        re.IGNORECASE,
+    )
+
     select_re = re.compile(
         rf"^select\s+(?:"
         rf"all\s+of\s+(?:this|that)|"
@@ -1247,6 +1256,8 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
         (paste_re, "ctrl+v"),
         # cut
         (cut_re, "ctrl+x"),
+        # delete selected/current UI items, usually Explorer files
+        (delete_re, "delete"),
         # undo — broad: "undo that", "undo the last action", "undo what you just did"
         (re.compile(r"^undo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+z"),
         # redo
@@ -1279,6 +1290,13 @@ def _normalise_combo(raw: str) -> str:
 
 def _route_automation_command(text: str) -> SimpleIntentRoute | None:
     def _make_hotkey_route(hotkey: str) -> SimpleIntentRoute:
+        if hotkey == "delete":
+            return _make_route(
+                category="automation",
+                canonical_action="automation press_key delete",
+                normalized_text=text,
+                matched_rule="safe_key",
+            )
         return _make_route(
             category="automation",
             canonical_action=f"automation press_hotkey {hotkey}",
@@ -1503,7 +1521,7 @@ def _route_multi_segment(segments: list[str], source: str) -> list[SimpleIntentR
 
         if cleaned == "select":
             next_segment = _collapse_whitespace(segments[index + 1]) if index + 1 < len(segments) else ""
-            if re.match(r"^(?:copy|cut|paste|ctrl\s*[cvx])\b", next_segment, flags=re.IGNORECASE):
+            if re.match(r"^(?:copy|cut|paste|delete|remove|ctrl\s*[cvx])\b", next_segment, flags=re.IGNORECASE):
                 routes.append(
                     _make_route(
                         category="automation",
@@ -1528,6 +1546,23 @@ def _route_multi_segment(segments: list[str], source: str) -> list[SimpleIntentR
                 canonical_action="screenshot take_and_open_screenshot",
                 normalized_text=f"{previous.normalized_text} and {cleaned}",
                 matched_rule="take_and_open_screenshot_merged",
+            )
+            continuation_action = None
+            continuation_category = None
+            continue
+
+        if (
+            cleaned in {"delete", "remove"}
+            and routes
+            and routes[-1].canonical_action == "automation press_hotkey ctrl+a"
+        ):
+            routes.append(
+                _make_route(
+                    category="automation",
+                    canonical_action="automation press_key delete",
+                    normalized_text=cleaned,
+                    matched_rule="delete_after_select",
+                )
             )
             continuation_action = None
             continuation_category = None

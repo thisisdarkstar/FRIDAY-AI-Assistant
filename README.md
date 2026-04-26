@@ -82,7 +82,7 @@ The codebase uses separate environment controls for wake-word STT and command ST
 - Take, list, open, delete, and bulk-delete screenshots
 - Screenshot thumbnails and latest-screenshot lookup through the API
 - Clipboard read/write/history and file copy/paste helpers
-- Mouse click/move and keyboard typing/hotkey tools
+- Mouse click/move and keyboard typing/hotkey tools, including select-and-delete UI file flows
 
 ### Coding agent
 
@@ -339,6 +339,7 @@ Useful focused checks after routing or logging changes:
 ### Clipboard commands fail
 
 - Commands like `paste all the files here` should route to Ctrl+V automation, including common STT variants such as `file share`
+- Commands like `select the files in here and delete them` route through the active UI as Ctrl+A followed by Delete
 - Clipboard write/read/history tool results use a shared success/error shape so legacy handlers and the dispatcher can report failures without crashing
 
 ### Tracing a broken request

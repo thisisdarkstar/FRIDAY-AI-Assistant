@@ -1392,6 +1392,21 @@ class TestMultiIntent:
         assert _any_contains(actions, "automation press_hotkey ctrl+x")
         assert_not_routes_to(text, "automation press_hotkey cut")
 
+    @pytest.mark.parametrize("text", [
+        "select and delete",
+        "select and remove",
+        "select files and delete them",
+        "select all the files and delete them",
+        "select the files and delete them",
+        "select the files in here and delete them",
+        "select the current selection then delete it",
+    ])
+    def test_select_and_delete_variants(self, text):
+        actions = _routes(text)
+        assert _any_contains(actions, "automation press_hotkey ctrl+a")
+        assert _any_contains(actions, "automation press_key delete")
+        assert_not_routes_to(text, "automation press_hotkey delete")
+
     def test_open_and_minimize(self):
         actions = _routes("open chrome and minimize this window")
         assert _any_contains(actions, "open_app chrome")
