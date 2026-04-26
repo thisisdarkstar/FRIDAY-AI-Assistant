@@ -835,6 +835,33 @@ def get_voice_status():
 
 
 # ---------------------------------------------------------------------------
+# Models proxy — fetches /models from whatever base URL is provided/saved
+# ---------------------------------------------------------------------------
+
+@app.route('/api/models', methods=['GET'])
+def get_models():
+    """Proxy /models from the configured (or supplied) LLM endpoint."""
+    try:
+        import os, requests as _req
+        from dotenv import load_dotenv
+        load_dotenv(override=True)
+
+        base_url = request.args.get('url', '').rstrip('/')
+        if not base_url:
+            base_url = os.getenv('LLM_ENDPOINT', os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1')).rstrip('/')
+
+        api_key = os.getenv('LLM_API_KEY', os.getenv('OPENAI_API_KEY', ''))
+        headers = {'Authorization': f'Bearer {api_key}'} if api_key else {}
+
+        resp = _req.get(f'{base_url}/models', headers=headers, timeout=10)
+        resp.raise_for_status()
+        return jsonify(resp.json())
+    except Exception as e:
+        logger.warning("Models fetch failed: %s", e)
+        return jsonify({'data': [], 'error': str(e)}), 200
+
+
+# ---------------------------------------------------------------------------
 # Settings API
 # ---------------------------------------------------------------------------
 
@@ -845,10 +872,12 @@ def get_settings():
         import os
         from dotenv import load_dotenv
         load_dotenv(override=True)
-        
+
         return jsonify({
             'api_endpoint': os.getenv('LLM_ENDPOINT', os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1')),
+            'api_key': os.getenv('LLM_API_KEY', os.getenv('OPENAI_API_KEY', '')),
             'model_name': os.getenv('LLM_MODEL', os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct')),
+            'coding_model': os.getenv('CODING_MODEL', ''),
         })
     except Exception as e:
         logger.exception("Get settings error")
@@ -861,16 +890,18 @@ def update_settings():
     try:
         from dotenv import load_dotenv
         import os
-        
+
         load_dotenv(override=True)
-        
+
         data = request.get_json() or {}
         api_endpoint = data.get('api_endpoint', '')
+        api_key = data.get('api_key', '')
         model_name = data.get('model_name', '')
-        
+        coding_model = data.get('coding_model', '')
+
         # Update .env file
         env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
-        
+
         # Read existing env
         env_vars = {}
         if os.path.exists(env_path):
@@ -880,23 +911,30 @@ def update_settings():
                     if line and not line.startswith('#') and '=' in line:
                         key, val = line.split('=', 1)
                         env_vars[key] = val
-        
+
         # Update with new values
         if api_endpoint:
             env_vars['LLM_ENDPOINT'] = api_endpoint
             env_vars['OPENAI_API_BASE'] = api_endpoint
+            env_vars['CODING_ENDPOINT'] = api_endpoint
+        if api_key is not None:
+            env_vars['LLM_API_KEY'] = api_key
+            env_vars['OPENAI_API_KEY'] = api_key
+            env_vars['CODING_API_KEY'] = api_key
         if model_name:
             env_vars['LLM_MODEL'] = model_name
             env_vars['MODEL_NAME'] = model_name
-            
+        if coding_model:
+            env_vars['CODING_MODEL'] = coding_model
+
         # Write back
         with open(env_path, 'w') as f:
             for key, val in env_vars.items():
                 f.write(f"{key}={val}\n")
-        
+
         # Reload for current session
         load_dotenv(env_path, override=True)
-        
+
         return jsonify({'success': True})
     except Exception as e:
         logger.exception("Update settings error")

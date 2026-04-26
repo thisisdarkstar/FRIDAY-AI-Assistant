@@ -236,20 +236,31 @@
                 <!-- LLM Settings -->
                 <h3>LLM Settings</h3>
                 <div class="setting-item">
-                    <label>API Endpoint</label>
+                    <label>Base URL</label>
                     <div class="input-with-btn">
                         <input type="text" id="apiEndpoint" class="setting-input" placeholder="http://localhost:1234/v1">
-                        <button class="icon-btn" id="refreshModels" title="Refresh models">
+                        <button class="icon-btn" id="refreshModels" title="Fetch models from URL">
                             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
                         </button>
                     </div>
                 </div>
                 <div class="setting-item">
-                    <label>Model</label>
+                    <label>API Key</label>
+                    <input type="password" id="apiKey" class="setting-input" placeholder="sk-... (leave blank for local)">
+                </div>
+                <div class="setting-item">
+                    <label>Brain Model</label>
                     <select id="modelSelect" class="setting-select">
-                        <option value="">Select a model...</option>
+                        <option value="">Enter URL and click refresh...</option>
                     </select>
                     <div class="current-model" id="currentModel"></div>
+                </div>
+                <div class="setting-item">
+                    <label>Coding Model</label>
+                    <select id="codingModelSelect" class="setting-select">
+                        <option value="">Enter URL and click refresh...</option>
+                    </select>
+                    <div class="current-model" id="currentCodingModel"></div>
                 </div>
                 <div class="setting-item">
                     <button class="save-btn" id="saveLlmSettings">Save Settings</button>
