@@ -249,74 +249,104 @@ async function loadSettings() {
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`);
         const data = await res.json();
-        
+
         const endpointInput = document.getElementById('apiEndpoint');
+        const apiKeyInput = document.getElementById('apiKey');
         const modelSelect = document.getElementById('modelSelect');
+        const codingModelSelect = document.getElementById('codingModelSelect');
         const currentModelDiv = document.getElementById('currentModel');
-        
+        const currentCodingModelDiv = document.getElementById('currentCodingModel');
+
         if (endpointInput && data.api_endpoint) endpointInput.value = data.api_endpoint;
+        if (apiKeyInput && data.api_key) apiKeyInput.value = data.api_key;
         if (currentModelDiv && data.model_name) currentModelDiv.textContent = `Current: ${data.model_name}`;
-        
-        // Load models from LM Studio
+        if (currentCodingModelDiv && data.coding_model) currentCodingModelDiv.textContent = `Current: ${data.coding_model}`;
+
+        // Fetch models list then set saved selections
         await loadModels();
-        
-        // Set selected model
+
         if (modelSelect && data.model_name) modelSelect.value = data.model_name;
-        
+        if (codingModelSelect && data.coding_model) codingModelSelect.value = data.coding_model;
+
         console.log('[JS] Settings loaded:', data);
     } catch(e) {
         console.error('[JS] Load settings error:', e);
     }
 }
 
-// Load models from endpoint
+// Fetch models from endpoint and populate both dropdowns
 async function loadModels() {
     const endpointInput = document.getElementById('apiEndpoint');
     const modelSelect = document.getElementById('modelSelect');
-    
-    if (!endpointInput || !modelSelect) return;
-    
-    modelSelect.innerHTML = '<option value="">Loading models...</option>';
-    
+    const codingModelSelect = document.getElementById('codingModelSelect');
+
+    if (!endpointInput || !modelSelect || !codingModelSelect) return;
+
+    const loadingOption = '<option value="">Fetching models...</option>';
+    modelSelect.innerHTML = loadingOption;
+    codingModelSelect.innerHTML = loadingOption;
+
     try {
-        const modelsRes = await fetch(`${endpointInput.value}/models`);
+        const baseUrl = endpointInput.value.replace(/\/$/, '');
+        const modelsRes = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`);
         const modelsData = await modelsRes.json();
-        
-        modelSelect.innerHTML = '';
-        
-        if (modelsData.data && modelsData.data.length > 0) {
-            modelsData.data.forEach(m => {
-                const option = document.createElement('option');
-                option.value = m.id;
-                option.textContent = m.id;
-                modelSelect.appendChild(option);
-            });
-        } else {
+
+        const models = (modelsData.data && modelsData.data.length > 0)
+            ? modelsData.data
+            : [];
+
+        if (models.length === 0) {
             modelSelect.innerHTML = '<option value="">No models found</option>';
+            codingModelSelect.innerHTML = '<option value="">No models found</option>';
+            return;
         }
+
+        modelSelect.innerHTML = '';
+        codingModelSelect.innerHTML = '';
+
+        models.forEach(m => {
+            const makOpt = () => {
+                const opt = document.createElement('option');
+                opt.value = m.id;
+                opt.textContent = m.id;
+                return opt;
+            };
+            modelSelect.appendChild(makOpt());
+            codingModelSelect.appendChild(makOpt());
+        });
     } catch(e) {
         console.log('[JS] Could not fetch models:', e);
-        modelSelect.innerHTML = '<option value="">Enter endpoint and refresh</option>';
+        const errOption = '<option value="">Enter URL and click refresh</option>';
+        modelSelect.innerHTML = errOption;
+        codingModelSelect.innerHTML = errOption;
     }
 }
 
 // Save settings
 async function saveSettings() {
     const endpointInput = document.getElementById('apiEndpoint');
+    const apiKeyInput = document.getElementById('apiKey');
     const modelSelect = document.getElementById('modelSelect');
-    
+    const codingModelSelect = document.getElementById('codingModelSelect');
+    const currentModelDiv = document.getElementById('currentModel');
+    const currentCodingModelDiv = document.getElementById('currentCodingModel');
+
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 api_endpoint: endpointInput?.value || '',
-                model_name: modelSelect?.value || ''
+                api_key: apiKeyInput?.value || '',
+                model_name: modelSelect?.value || '',
+                coding_model: codingModelSelect?.value || ''
             })
         });
-        
+
         const data = await res.json();
         if (data.success) {
+            if (currentModelDiv && modelSelect?.value) currentModelDiv.textContent = `Current: ${modelSelect.value}`;
+            if (currentCodingModelDiv && codingModelSelect?.value) currentCodingModelDiv.textContent = `Current: ${codingModelSelect.value}`;
             console.log('[JS] Settings saved');
             alert('Settings saved! Restart required for changes to take effect.');
         }
