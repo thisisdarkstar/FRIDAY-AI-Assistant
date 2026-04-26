@@ -14,7 +14,3 @@ node_modules
 node_modules/*
 test
 .claude
-test*.txt
-scratch
-pyenv
-generate_project_md.py
