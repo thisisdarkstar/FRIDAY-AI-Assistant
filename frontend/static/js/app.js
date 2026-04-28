@@ -494,7 +494,7 @@ function initSpeechRecognition() {
             return;
         }
 
-        if (isStopPhrase) {
+        if (isStopPhrase && shouldHandleTtsInterruptNow()) {
             // Only skip if TTS is confirmed not playing — prevents echo suppression
             // from swallowing legitimate stop commands during multi-chunk playback.
             if (isRecentTtsStopActive() && !isTtsPlaybackActive()) {

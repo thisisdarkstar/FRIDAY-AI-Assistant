@@ -1661,6 +1661,7 @@ class FridayAgent:
             "win+l": ("win", "l"),
             "win+d": ("win", "d"),
             "win+shift+s": ("win", "shift", "s"),
+            "space": ("space",),
         }
 
         action_lower = action.lower().strip()

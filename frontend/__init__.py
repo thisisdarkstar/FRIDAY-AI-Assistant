@@ -591,6 +591,18 @@ _voice_state = {
 }
 _voice_lock = threading.Lock()
 _voice_agent = None
+_MEDIA_TOGGLE_COMMANDS = {
+    "play",
+    "pause",
+    "resume",
+    "unpause",
+    "play pause",
+    "play or pause",
+    "toggle play pause",
+    "toggle playback",
+    "pause playback",
+    "resume playback",
+}
 
 def _init_voice_agent():
     """Initialize FRIDAY agent once"""
@@ -619,28 +631,32 @@ def process_voice_command():
         from backend.utils.voice_normalization import analyze_transcript, is_tts_interrupt
 
         analysis = analyze_transcript(query, mode='command', sensitivity=sensitivity)
-        if is_tts_interrupt(analysis.normalized_text or query, source='voice'):
+        normalized_query = analysis.normalized_text or query
+        if is_tts_interrupt(normalized_query, source='voice'):
             from backend.core.tts import get_status, stop_current
 
             tts_status = get_status()
             if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
+                if normalized_query in _MEDIA_TOGGLE_COMMANDS:
+                    pass
+                else:
+                    return jsonify({
+                        'success': True,
+                        'ignored': True,
+                        'reason': 'tts_not_active',
+                        'normalized': normalized_query,
+                    })
+            else:
+                stop_current()
+                with _voice_lock:
+                    _voice_state['transcription'] = normalized_query
+                    _voice_state['response'] = 'Stopping speech.'
                 return jsonify({
                     'success': True,
-                    'ignored': True,
-                    'reason': 'tts_not_active',
-                    'normalized': analysis.normalized_text or query,
+                    'query': normalized_query,
+                    'response': 'Stopping speech.',
+                    'interrupted_tts': True,
                 })
-
-            stop_current()
-            with _voice_lock:
-                _voice_state['transcription'] = analysis.normalized_text or query
-                _voice_state['response'] = 'Stopping speech.'
-            return jsonify({
-                'success': True,
-                'query': analysis.normalized_text or query,
-                'response': 'Stopping speech.',
-                'interrupted_tts': True,
-            })
 
         # Initialize agent before noise filtering so short confirmation replies
         # ("yes", "no", "don't do it") can reach a pending confirmation.

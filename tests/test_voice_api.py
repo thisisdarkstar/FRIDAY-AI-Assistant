@@ -127,6 +127,30 @@ class VoiceApiTests(unittest.TestCase):
         self.assertEqual(data["reason"], "tts_not_active")
         mock_stop.assert_not_called()
 
+    @mock.patch("backend.core.tts.speak")
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
+    @mock.patch("backend.core.tts.stop_current")
+    def test_voice_process_pause_routes_to_agent_when_tts_is_inactive(self, mock_stop, _mock_status, _mock_speak):
+        old_agent = frontend._voice_agent
+        fake_agent = mock.Mock()
+        fake_agent.has_pending_confirmation.return_value = False
+        fake_agent.process.return_value = "Pressed SPACE."
+        try:
+            frontend._voice_agent = fake_agent
+            response = self.client.post("/api/voice/process", json={
+                "transcription": "pause",
+                "sensitivity": 6,
+            })
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["query"], "pause")
+            self.assertEqual(data["response"], "Pressed SPACE.")
+            fake_agent.process.assert_called_once_with("pause")
+            mock_stop.assert_not_called()
+        finally:
+            frontend._voice_agent = old_agent
+
     def test_voices_route_returns_catalog(self):
         response = self.client.get("/api/voices")
         self.assertEqual(response.status_code, 200)

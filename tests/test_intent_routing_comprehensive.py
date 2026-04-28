@@ -117,8 +117,9 @@ class TestPostFixRegressions:
     def test_fix3_stop_listening_is_friday_sleep(self):
         assert_routes_to("stop listening", "FRIDAY_SLEEP")
 
-    def test_fix3_pause_friday_is_friday_sleep(self):
-        assert_routes_to("pause friday", "FRIDAY_SLEEP")
+    def test_pause_friday_is_media_toggle_not_friday_sleep(self):
+        assert_routes_to("pause friday", "automation press_hotkey space")
+        assert_not_routes_to("pause friday", "FRIDAY_SLEEP")
 
     def test_fix3_im_done_for_now_is_friday_sleep(self):
         assert_routes_to("i'm done for now", "FRIDAY_SLEEP")
@@ -274,7 +275,6 @@ FRIDAY_SLEEP_EXTENDED = [
     "stand by friday",
     "stop listening",
     "stop listening friday",
-    "pause friday",
     "be quiet",
     "be quiet friday",
     "snooze",
@@ -311,6 +311,12 @@ def test_friday_sleep_extended_phrase(text):
 @pytest.mark.parametrize("text", FRIDAY_SLEEP_EXACT + FRIDAY_SLEEP_EXTENDED)
 def test_friday_sleep_never_routes_to_system_sleep_pc(text):
     assert_not_routes_to(text, "system sleep_pc")
+
+
+@pytest.mark.parametrize("text", ["pause", "pause friday", "friday pause"])
+def test_pause_phrases_are_media_toggle_not_friday_sleep(text):
+    assert_routes_to(text, "automation press_hotkey space")
+    assert_not_routes_to(text, "FRIDAY_SLEEP")
 
 
 @pytest.mark.parametrize("text", PC_SLEEP_CASES)
@@ -962,6 +968,17 @@ class TestAutomation:
         ("open task manager", "ctrl+shift+esc"),
         ("alt tab", "alt+tab"),
         ("switch app", "alt+tab"),
+        ("play", "space"),
+        ("pause", "space"),
+        ("resume", "space"),
+        ("unpause", "space"),
+        ("spacebar", "space"),
+        ("space key", "space"),
+        ("play pause", "space"),
+        ("play or pause", "space"),
+        ("toggle playback", "space"),
+        ("pause the video", "space"),
+        ("resume music", "space"),
     ])
     def test_named_hotkeys(self, text, hotkey_fragment):
         assert_routes_to(text, hotkey_fragment)
@@ -971,6 +988,8 @@ class TestAutomation:
         ("press ctrl z", "ctrl+z"),
         ("press ctrl shift esc", "ctrl+shift+esc"),
         ("press win d", "win+d"),
+        ("press space", "space"),
+        ("press spacebar", "space"),
     ])
     def test_spoken_hotkeys(self, text, hotkey_fragment):
         assert_routes_to(text, hotkey_fragment)

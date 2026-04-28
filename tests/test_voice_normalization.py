@@ -25,6 +25,12 @@ class VoiceNormalizationTests(unittest.TestCase):
         self.assertFalse(analysis.should_ignore)
         self.assertEqual(analysis.normalized_text, "screenshot")
 
+    def test_accepts_media_toggle_single_words(self):
+        for text in ("play", "pause", "resume", "space", "spacebar"):
+            analysis = analyze_transcript(text, mode="command")
+            self.assertFalse(analysis.should_ignore)
+            self.assertEqual(analysis.normalized_text, text)
+
     def test_detects_wake_word(self):
         self.assertTrue(contains_wake_word("hey friday"))
         self.assertTrue(contains_wake_word("hey frieday", sensitivity=8))

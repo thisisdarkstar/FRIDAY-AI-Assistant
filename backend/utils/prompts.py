@@ -16,7 +16,7 @@ Categories:
 - clipboard history: "clipboard history", "show clipboard history"
 - files list [dir]: "list my downloads", "show files in documents", "list desktop" (user folders only)
 - files create folder NAME: "create folder my project" (inside Downloads)
-- automation hotkey COMBO: ONLY safe keyboard shortcuts (ctrl+c/v/z/a, alt+tab, win+l). Never mouse actions.
+- automation hotkey COMBO: ONLY safe keyboard shortcuts (ctrl+c/v/z/a, alt+tab, win+l, space). Never mouse actions.
 - download / content / reminder / play: use the exact canonical form
 - code: any request to write, create, build, generate, make, or plan a script/program/code/function
 - chat: greetings and social queries ("hello", "how are you", "what's up")
@@ -72,6 +72,8 @@ User: "what can you do" -> capability_query what can you do
 User: "search youtube funny cats" -> youtube search funny cats
 User: "open result 3" -> search result 3
 User: "show me more results" -> search more results
+User: "pause" -> automation hotkey space
+User: "resume" -> automation hotkey space
 """
 
 FEWSHOTS = [
@@ -210,6 +212,10 @@ FEWSHOTS = [
     {"role": "assistant", "content": "automation hotkey win+d"},
     {"role": "user", "content": "open task manager"},
     {"role": "assistant", "content": "automation hotkey ctrl+shift+esc"},
+    {"role": "user", "content": "pause"},
+    {"role": "assistant", "content": "automation hotkey space"},
+    {"role": "user", "content": "resume"},
+    {"role": "assistant", "content": "automation hotkey space"},
 ]
 
 FRIDAY_PERSONA = """

@@ -502,7 +502,7 @@ def _canonicalize_action(action: str) -> str:
             "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
             "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
             "ctrl+shift+t", "ctrl+shift+esc",
-            "alt+tab", "win+l", "win+d", "win+shift+s",
+            "alt+tab", "win+l", "win+d", "win+shift+s", "space",
         })
         combo = tail[len("hotkey "):].strip() if tail.startswith("hotkey ") else tail
         if combo in _ALLOWED_COMBOS:

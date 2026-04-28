@@ -159,7 +159,6 @@ FRIDAY_SLEEP_PHRASES: frozenset = frozenset({
     "friday go to sleep now", "go back to sleep friday",
     # Extended exact phrases
     "stand by", "friday stand by", "stand by friday",
-    "pause friday", "friday pause", "pause listening",
     "stop listening", "stop listening friday",
     "be quiet", "be quiet friday", "friday be quiet",
     "go dormant", "enter sleep mode friday", "sleep mode friday",
@@ -181,10 +180,10 @@ FRIDAY_SLEEP_PHRASES: frozenset = frozenset({
 # specifically a FRIDAY-directed deactivation request, not a command negation.
 _FRIDAY_SLEEP_RE = re.compile(
     r"^(?:"
-    r"(?:hey\s+)?friday[\s,]+(?:stand\s+by|pause|rest|sleep|be\s+quiet|take\s+a\s+break|go\s+(?:to\s+)?sleep|stop\s+listening|go\s+dormant|go\s+quiet|snooze)"
+    r"(?:hey\s+)?friday[\s,]+(?:stand\s+by|rest|sleep|be\s+quiet|take\s+a\s+break|go\s+(?:to\s+)?sleep|stop\s+listening|go\s+dormant|go\s+quiet|snooze)"
     r"|stop\s+(?:listening|responding)(?:\s+(?:for\s+now|please))?"
     r"|(?:stand|be)\s+by(?:\s+friday)?"
-    r"|(?:pause|snooze)(?:\s+friday)?"
+    r"|snooze(?:\s+friday)?"
     r"|(?:i(?:'m|\s+am)\s+done(?:\s+for\s+now)?)"
     r"|(?:that(?:'s|\s+is)\s+all\s+for\s+now)"
     r")$",
@@ -1135,6 +1134,22 @@ _SAFE_HOTKEY_MAP: dict[str, str] = {
     # find / save
     "find": "ctrl+f",
     "save": "ctrl+s",
+    # media playback toggle; most players use Space for play/pause
+    "play": "space",
+    "pause": "space",
+    "resume": "space",
+    "unpause": "space",
+    "space": "space",
+    "spacebar": "space",
+    "space key": "space",
+    "press spacebar": "space",
+    "press space key": "space",
+    "play pause": "space",
+    "play or pause": "space",
+    "toggle play pause": "space",
+    "toggle playback": "space",
+    "pause playback": "space",
+    "resume playback": "space",
     # app switching (no semantic handler — alt+tab has no dedicated router)
     "switch application": "alt+tab",
     "switch window": "alt+tab",
@@ -1157,6 +1172,7 @@ _HOTKEY_SPOKEN_RE = re.compile(
     r"|alt\s*\+?\s*(?:f\d{1,2}|tab|[a-z])"
     r"|win(?:dows)?\s*\+?\s*[a-z\d]"
     r"|ctrl\s*\+?\s*shift\s*\+?\s*esc"
+    r"|space"
     r")$",
     re.IGNORECASE,
 )
@@ -1165,7 +1181,7 @@ _ALLOWED_SPOKEN_HOTKEY_COMBOS = frozenset({
     "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
     "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
     "ctrl+shift+t", "ctrl+shift+esc",
-    "alt+tab", "win+l", "win+d", "win+shift+s",
+    "alt+tab", "win+l", "win+d", "win+shift+s", "space",
 })
 _HOTKEY_COMBO_VALUES = frozenset(_SAFE_HOTKEY_MAP.values()) | _ALLOWED_SPOKEN_HOTKEY_COMBOS
 
@@ -1245,6 +1261,14 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
         re.IGNORECASE,
     )
 
+    media_toggle_re = re.compile(
+        r"^(?:"
+        r"(?:toggle\s+)?(?:play\s*/?\s*pause|play\s+pause|play\s+or\s+pause|playback)|"
+        r"(?:play|pause|resume|unpause)(?:\s+(?:the\s+)?(?:video|audio|music|media|playback|friday))?"
+        r")$",
+        re.IGNORECASE,
+    )
+
     return [
         # select all — must come before bare "select"
         (re.compile(r"\bselect\s+all\b", re.IGNORECASE), "ctrl+a"),
@@ -1264,6 +1288,8 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
         (re.compile(r"^redo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+y"),
         # save
         (save_re, "ctrl+s"),
+        # media play/pause toggle
+        (media_toggle_re, "space"),
         # find — narrow to avoid stealing "find python docs" search queries
         (re.compile(
             r"^(?:open\s+)?find(?:\s+(?:in\s+(?:here|this|page|doc(?:ument)?)|bar|box|dialog|something|text))?$",
