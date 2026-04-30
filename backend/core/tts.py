@@ -154,12 +154,130 @@ _DOWNLOAD_TO_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _RESULT_LIST_LINE_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
+_READ_FULL_RESPONSE_PROMPT = "To hear the full response, say 'read the full response'."
+_GENERIC_CODE_INTROS = {
+    "here is the generated code",
+    "here's the generated code",
+    "here is the code",
+    "here's the code",
+    "the code is ready",
+    "code",
+}
 
 
-def _first_sentences(text: str, n: int = 2) -> str:
-    """Return up to n sentences from text."""
-    parts = _SENTENCE_SPLIT_RE.split(text.strip())
-    return " ".join(parts[:n])
+def _append_full_response_prompt(summary: str) -> str:
+    summary = re.sub(r"\s+", " ", (summary or "").strip())
+    if not summary:
+        return _READ_FULL_RESPONSE_PROMPT
+    return f"{summary} {_READ_FULL_RESPONSE_PROMPT}"
+
+
+def _trim_at_word_boundary(text: str, max_chars: int) -> str:
+    text = re.sub(r"\s+", " ", text.strip())
+    if len(text) <= max_chars:
+        return text
+    shortened = text[:max_chars].rstrip()
+    if " " in shortened:
+        shortened = shortened.rsplit(" ", 1)[0]
+    return shortened.rstrip(".,;:") + "."
+
+
+def _speech_summary(text: str, *, max_sentences: int = 3, max_chars: int = 420) -> str:
+    """Build a short spoken summary from prose, bullet lists, or markdown-ish text."""
+    candidates: list[str] = []
+    for line in text.splitlines():
+        line = _RESULT_LIST_LINE_RE.sub("", line).strip()
+        if not line:
+            continue
+        for part in _SENTENCE_SPLIT_RE.split(line):
+            part = re.sub(r"\s+", " ", part).strip()
+            if part:
+                candidates.append(part)
+
+    if not candidates and text.strip():
+        candidates.append(re.sub(r"\s+", " ", text.strip()))
+
+    selected: list[str] = []
+    total_chars = 0
+    for candidate in candidates:
+        if len(selected) >= max_sentences:
+            break
+        remaining = max_chars - total_chars - (1 if selected else 0)
+        if remaining <= 40:
+            break
+        piece = _trim_at_word_boundary(candidate, remaining)
+        if piece:
+            selected.append(piece)
+            total_chars += len(piece) + (1 if selected else 0)
+
+    return " ".join(selected).strip()
+
+
+def _join_phrases(phrases: list[str]) -> str:
+    if not phrases:
+        return ""
+    if len(phrases) == 1:
+        return phrases[0]
+    if len(phrases) == 2:
+        return f"{phrases[0]} and {phrases[1]}"
+    return ", ".join(phrases[:-1]) + f", and {phrases[-1]}"
+
+
+def _looks_like_generic_code_intro(text: str) -> bool:
+    normalized = re.sub(r"[^a-z\s]", " ", text.lower())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized in _GENERIC_CODE_INTROS
+
+
+def _summarize_code_response_for_tts(raw: str, cleaned: str) -> str:
+    prose_raw = re.sub(r"```[\s\S]*?```", " ", raw)
+    prose_lines = [
+        line
+        for line in prose_raw.splitlines()
+        if line.strip()
+        and len(re.findall(r"[A-Za-z]{2,}", line)) >= 4
+        and not _CODEISH_LINE_RE.search(line.strip())
+        and not re.search(r"[{};=<>]", line)
+    ]
+    prose_only = clean_for_tts("\n".join(prose_lines))
+    prose_summary = _speech_summary(prose_only, max_sentences=2, max_chars=260)
+    if prose_summary and not _looks_like_generic_code_intro(prose_summary):
+        return _append_full_response_prompt(prose_summary)
+
+    functions = re.findall(r"^\s*(?:async\s+def|def|function)\s+([A-Za-z_]\w*)", raw, re.MULTILINE)
+    classes = re.findall(r"^\s*class\s+([A-Za-z_]\w*)", raw, re.MULTILINE)
+    constants = re.findall(r"^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)", raw, re.MULTILINE)
+    imports = re.findall(r"^\s*(?:import|from)\s+([A-Za-z_][\w.]*)", raw, re.MULTILINE)
+
+    details: list[str] = []
+    if classes:
+        noun = "class" if len(classes) == 1 else "classes"
+        details.append(f"the {noun} " + ", ".join(classes[:2]))
+    if functions:
+        noun = "function" if len(functions) == 1 else "functions"
+        details.append(f"the {noun} " + ", ".join(functions[:3]))
+    elif constants:
+        noun = "value" if len(constants) == 1 else "values"
+        details.append(f"the {noun} " + ", ".join(constants[:3]))
+    elif imports:
+        details.append("imports for " + ", ".join(imports[:3]))
+    if "__main__" in raw:
+        details.append("a main entry point")
+
+    if details:
+        detail_sentence = "It includes " + _join_phrases(details) + "."
+    else:
+        short_cleaned = _speech_summary(cleaned, max_sentences=1, max_chars=180)
+        detail_sentence = (
+            f"It covers {short_cleaned}."
+            if short_cleaned and not _looks_like_generic_code_intro(short_cleaned)
+            else "It includes the implementation details on screen."
+        )
+
+    return _append_full_response_prompt(
+        "I prepared a code-focused response and left the full version on screen. "
+        + detail_sentence
+    )
 
 
 def _summarize_utility_response_for_tts(raw: str, cleaned: str) -> str | None:
@@ -188,10 +306,7 @@ def _summarize_utility_response_for_tts(raw: str, cleaned: str) -> str | None:
                 if len(first_text) > 80:
                     first_text = first_text[:77].rstrip() + "..."
                 first_result = f" The first one is: {first_text}."
-        return (
-            f"{count_phrase}{first_result}"
-            " Say 'read the full response' to hear all of them."
-        )
+        return _append_full_response_prompt(f"{count_phrase}{first_result}")
 
     return None
 
@@ -213,8 +328,10 @@ def prepare_text_for_tts(text: str, summarize: bool = True) -> str:
         if "saved to `" in raw and _is_code_heavy_response(raw):
             return "Done. I have generated the code and saved the file."
 
-        if _is_code_heavy_response(raw):
-            return "The code is ready. Say 'read the full response' if you'd like to hear the details."
+        code_heavy = _is_code_heavy_response(raw)
+        if code_heavy:
+            cleaned = clean_for_tts(raw)
+            return _summarize_code_response_for_tts(raw, cleaned)
 
     cleaned = clean_for_tts(raw)
 
@@ -224,8 +341,8 @@ def prepare_text_for_tts(text: str, summarize: bool = True) -> str:
             return utility_summary
 
         if len(cleaned) > 280:
-            summary = _first_sentences(cleaned, n=3)
-            return summary + " Say 'read the full response' if you'd like to hear more."
+            summary = _speech_summary(cleaned, max_sentences=3, max_chars=420)
+            return _append_full_response_prompt(summary)
 
     return cleaned
 

@@ -41,6 +41,7 @@ class Tool:
     parameters: Dict[str, Any] = field(default_factory=dict)
     category: str = "general"
     requires_confirmation: bool = False
+    risk_level: str = "safe"
     
     def execute(self, **kwargs) -> ToolResult:
         """Execute the tool function and wrap the result in ToolResult."""
@@ -233,7 +234,8 @@ class ToolRegistry:
         description: str,
         category: str = "general",
         parameters: Optional[Dict[str, Any]] = None,
-        requires_confirmation: bool = False
+        requires_confirmation: bool = False,
+        risk_level: str = "safe",
     ) -> None:
         # Auto-extract parameters if not provided
         if parameters is None:
@@ -254,7 +256,8 @@ class ToolRegistry:
             function=function,
             category=category,
             parameters=parameters or {},
-            requires_confirmation=requires_confirmation
+            requires_confirmation=requires_confirmation,
+            risk_level="destructive" if requires_confirmation and risk_level == "safe" else risk_level,
         )
         old_tool = self._tools.get(name)
         if old_tool and old_tool.category in self._categories:
@@ -269,7 +272,7 @@ class ToolRegistry:
         if name not in self._categories[category]:
             self._categories[category].append(name)
         
-        logger.info("Registered tool: %s (%s)", name, category)
+        logger.info("Registered tool: %s (%s, risk=%s)", name, category, tool.risk_level)
     
     def get(self, name: str) -> Optional[Tool]:
         return self._tools.get(name)
@@ -306,8 +309,8 @@ def register_all_tools():
     registry.register("decrease_brightness", system.decrease_brightness, "Decrease brightness", "system")
     registry.register("mute_audio", system.mute_audio, "Mute audio", "system")
     registry.register("unmute_audio", system.unmute_audio, "Unmute audio", "system")
-    registry.register("shutdown_pc", system.shutdown_pc, "Shutdown the computer", "system", requires_confirmation=True)
-    registry.register("restart_pc", system.restart_pc, "Restart the computer", "system", requires_confirmation=True)
+    registry.register("shutdown_pc", system.shutdown_pc, "Shutdown the computer", "system", requires_confirmation=True, risk_level="power")
+    registry.register("restart_pc", system.restart_pc, "Restart the computer", "system", requires_confirmation=True, risk_level="power")
     registry.register("lock_pc", system.lock_pc, "Lock the screen", "system")
     registry.register("sleep_pc", system.sleep_pc, "Put computer to sleep", "system")
     registry.register("hibernate_pc", system.hibernate_pc, "Hibernate the computer", "system")
@@ -367,9 +370,9 @@ def register_all_tools():
     registry.register("mouse_double_click", automation.mouse_double_click, "Double click", "automation")
     registry.register("mouse_right_click", automation.mouse_right_click, "Right click", "automation")
     registry.register("mouse_move", automation.mouse_move, "Move mouse", "automation")
-    registry.register("type_text", automation.type_text, "Type text", "automation")
-    registry.register("press_key", automation.press_key, "Press key", "automation")
-    registry.register("press_hotkey", automation.press_hotkey, "Press hotkey", "automation")
+    registry.register("type_text", automation.type_text, "Type text", "automation", risk_level="sensitive_input")
+    registry.register("press_key", automation.press_key, "Press key", "automation", risk_level="state_changing")
+    registry.register("press_hotkey", automation.press_hotkey, "Press hotkey", "automation", risk_level="state_changing")
     registry.register("mouse_scroll", automation.mouse_scroll, "Scroll mouse wheel", "automation")
     registry.register("find_and_click", automation.find_and_click, "OCR find text and click it", "automation")
     

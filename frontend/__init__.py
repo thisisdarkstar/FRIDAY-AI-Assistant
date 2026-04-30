@@ -11,6 +11,14 @@ import time
 from flask import Flask, render_template, jsonify, request, g
 from flask_cors import CORS
 
+from backend.utils.redaction import redact_mapping, redact_text
+from backend.utils.server_config import (
+    get_cors_origins,
+    get_flask_debug,
+    get_flask_secret_key,
+    get_server_host,
+    get_server_port,
+)
 from backend.utils.friday_logging import (
     configure_logging,
     get_request_id,
@@ -28,10 +36,11 @@ app = Flask(__name__,
     template_folder='templates',
     static_folder='static'
 )
-app.config['SECRET_KEY'] = 'friday-dashboard-secret'
+app.config['SECRET_KEY'] = get_flask_secret_key()
 
-# Enable CORS
-CORS(app)
+# Only API routes need CORS, and by default only local dashboard origins are
+# allowed. Set FRIDAY_CORS_ORIGINS=* or a comma-separated list to override.
+CORS(app, resources={r"/api/*": {"origins": get_cors_origins()}})
 
 _LOW_NOISE_ENDPOINTS = {
     "/api/system",
@@ -110,10 +119,7 @@ def client_log():
         if not isinstance(details, dict):
             details = {"value": str(details)}
 
-        safe_details = {
-            str(key)[:60]: str(value)[:300]
-            for key, value in details.items()
-        }
+        safe_details = redact_mapping(details)
         level = {
             "debug": logging.DEBUG,
             "info": logging.INFO,
@@ -312,7 +318,7 @@ def execute_command():
         if not query:
             return jsonify({'success': False, 'error': 'Empty query'}), 400
 
-        logger.info("Command request confirmed=%s query=%r", confirmed, query[:200])
+        logger.info("Command request confirmed=%s query=%r", confirmed, redact_text(query, max_chars=200))
 
         from backend.utils.voice_normalization import is_tts_interrupt
 
@@ -453,7 +459,7 @@ def api_search():
             "Search request kind=%s max_results=%s query=%r",
             kind,
             max_results,
-            query[:200],
+            redact_text(query, max_chars=200),
         )
         
         # Perform search based on kind
@@ -672,7 +678,10 @@ def process_voice_command():
             return jsonify({'success': False, 'error': 'Agent not available'}), 500
         
         # Process the command
-        logger.info("Processing voice command: %r", (analysis.normalized_text or "")[:200])
+        logger.info(
+            "Processing voice command: %r",
+            redact_text(analysis.normalized_text or "", max_chars=200),
+        )
         
         response = _voice_agent.process(analysis.normalized_text)
         
@@ -920,4 +929,7 @@ def create_app():
     return app
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5173, debug=True)
+    from backend.utils.audio_ducking import disable_windows_audio_ducking
+
+    disable_windows_audio_ducking(logger)
+    app.run(host=get_server_host(), port=get_server_port(), debug=get_flask_debug())

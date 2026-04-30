@@ -9,7 +9,9 @@ import signal
 import argparse
 import time
 import readline
+from backend.utils.audio_ducking import disable_windows_audio_ducking
 from backend.utils.friday_logging import configure_logging, request_context
+from backend.utils.server_config import get_public_base_url, get_server_host, get_server_port
 
 # Suppress pygame startup message and Win32 warnings FIRST
 import warnings
@@ -127,12 +129,15 @@ def run_web_dashboard():
     """Run the FRIDAY web dashboard"""
     import os
     os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
+    host = get_server_host()
+    port = get_server_port()
+    public_url = get_public_base_url(host, port)
     
     print("\n" + "="*50)
     print("FRIDAY AI - WEB DASHBOARD")
     print("="*50)
     print("\nStarting dashboard server...")
-    print("Opening http://localhost:5173 in your browser...")
+    print(f"Opening {public_url} in your browser...")
     print("Press Ctrl+C to stop\n")
     
     import os
@@ -145,12 +150,12 @@ def run_web_dashboard():
     edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
     
     if os.path.exists(chrome_path):
-        browser_cmd = [chrome_path, "--app=http://localhost:5173", "--new-window"]
+        browser_cmd = [chrome_path, f"--app={public_url}", "--new-window"]
     elif os.path.exists(edge_path):
-        browser_cmd = [edge_path, "--app=http://localhost:5173", "--new-window"]
+        browser_cmd = [edge_path, f"--app={public_url}", "--new-window"]
     else:
         import webbrowser
-        webbrowser.open_new('http://localhost:5173')
+        webbrowser.open_new(public_url)
         browser_cmd = None
     
     # Start Flask server
@@ -160,7 +165,7 @@ def run_web_dashboard():
         import logging
         log = logging.getLogger('werkzeug')
         log.setLevel(logging.WARNING)
-        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
+        app.run(host=host, port=port, debug=False, threaded=True)
     
     flask_thread = threading.Thread(target=start_server, daemon=True)
     flask_thread.start()
@@ -171,7 +176,7 @@ def run_web_dashboard():
         subprocess.Popen(browser_cmd)
     else:
         import webbrowser
-        webbrowser.open_new('http://localhost:5173')
+        webbrowser.open_new(public_url)
     
     print("FRIDAY is now open! Press Ctrl+C to stop.\n")
     
@@ -270,6 +275,8 @@ def run_text_mode():
 # ---------------------------------------------------------------------------
 
 def main():
+    disable_windows_audio_ducking(logger)
+
     # Parse arguments
     parser = argparse.ArgumentParser(description="Friday AI Assistant")
     parser.add_argument('-t', '--text', action='store_true', help='Run in text mode (no voice)')
@@ -285,7 +292,7 @@ def main():
     
     # Run desktop GUI if requested
     if args.gui or '-u' in sys.argv:
-        run_web_dashboard()
+        run_gui_mode()
         return
     
     # Run text mode if requested

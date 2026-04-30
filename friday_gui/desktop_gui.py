@@ -17,6 +17,9 @@ _project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
+from backend.utils.audio_ducking import disable_windows_audio_ducking
+from backend.utils.server_config import get_public_base_url, get_server_host, get_server_port
+
 os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
 
 CHROME_PATH = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
@@ -25,10 +28,21 @@ CHROME_PATH = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 def start_flask():
     from frontend import create_app
     app = create_app()
-    app.run(host='0.0.0.0', port=5173, debug=False, threaded=True, use_reloader=False)
+    app.run(
+        host=get_server_host(),
+        port=get_server_port(),
+        debug=False,
+        threaded=True,
+        use_reloader=False,
+    )
 
 
 def main():
+    disable_windows_audio_ducking()
+    host = get_server_host()
+    port = get_server_port()
+    public_url = get_public_base_url(host, port)
+
     print("="*50)
     print("FRIDAY AI - DESKTOP MODE")
     print("="*50)
@@ -44,7 +58,7 @@ def main():
     import requests
     for i in range(10):
         try:
-            r = requests.get('http://127.0.0.1:5173/api/system', timeout=2)
+            r = requests.get(f'{public_url}/api/system', timeout=2)
             if r.status_code == 200:
                 print("Server ready!")
                 break
@@ -60,14 +74,14 @@ def main():
         print("Trying Edge instead...")
         edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
         if os.path.exists(edge_path):
-            chrome_cmd = [edge_path, "--app=http://localhost:5173"]
+            chrome_cmd = [edge_path, f"--app={public_url}"]
         else:
-            print("No browser found. Please open http://localhost:5173 manually.")
+            print(f"No browser found. Please open {public_url} manually.")
             return
     else:
         chrome_cmd = [
             CHROME_PATH,
-            "--app=http://localhost:5173",
+            f"--app={public_url}",
             "--new-window"
         ]
     

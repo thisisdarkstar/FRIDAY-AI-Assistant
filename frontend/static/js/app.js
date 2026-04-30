@@ -9,7 +9,10 @@ const CONFIG = {
     refreshInterval: 2000,
     voiceSensitivity: 5,
     maxHistoryItems: 50,
-    voicePollingInterval: 500
+    voicePollingInterval: 500,
+    // Disabled by default because Chrome getUserMedia can open a Windows
+    // communications capture stream and duck system media.
+    energyBargeInMicMonitor: false
 };
 
 // ==================== State ====================
@@ -19,6 +22,7 @@ let state = {
     voiceWave: null,
     audioContext: null,
     analyser: null,
+    audioSource: null,
     mediaStream: null,
     animationId: null,
     fridayListening: false,
@@ -50,6 +54,7 @@ let isFridayWakeWord = false;
 let _lastBargeInAt = 0;
 let _voiceRecoveryTimer = null;
 let _interruptMonitorTimer = null;
+let _interruptMonitorStarting = false;
 let _sttWatchdogTimer = null;
 let _sttRestartTimer = null;
 let _sttRestartAttempts = 0;
@@ -792,7 +797,7 @@ function toggleFridayVoice() {
             } catch(e) {}
             recognition = null;
         }
-        stopInterruptSpeechMonitor();
+        stopInterruptSpeechMonitor({ releaseMic: true });
 
         statusDot?.classList.remove('listening');
         statusText.textContent = 'Click to start voice mode';
@@ -816,14 +821,8 @@ function toggleFridayVoice() {
             return;
         }
 
-        // Prime Chrome's audio stack with echo-cancellation constraints before
-        // SpeechRecognition starts — this hints the OS/browser to use AEC so
-        // TTS output from speakers doesn't feed back into the microphone.
-        _primeEchoCancellation().finally(() => {});
-
         try {
             recognition.start();
-            startInterruptSpeechMonitor();
             statusDot?.classList.add('listening');
             statusText.textContent = 'Say "Friday" to activate...';
             drawIdleVoiceWave();
@@ -910,15 +909,6 @@ function _accumulateTtsEchoText(text) {
     }, 5000);
 }
 
-async function _primeEchoCancellation() {
-    if (!navigator.mediaDevices?.getUserMedia) return;
-    try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-        });
-        stream.getTracks().forEach(t => t.stop());
-    } catch (_) { /* permission denied or not supported — silently skip */ }
-}
 
 function speakText(text, options = {}) {
     const { wakeAck = false, suppressMs = 0 } = options;
@@ -1049,6 +1039,7 @@ function stopTtsPlayback() {
     // TTS as active before the network round-trip completes.
     state.ttsState.playing = false;
     state.ttsState.bargeInActive = false;
+    stopInterruptSpeechMonitor({ releaseMic: true });
     const stopBtn = document.getElementById('stopTtsBtn');
     if (stopBtn) stopBtn.style.display = 'none';
 
@@ -1097,6 +1088,7 @@ function _applyTtsStatusSnapshot(snapshot = null) {
     }
     const stopBtn = document.getElementById('stopTtsBtn');
     if (stopBtn) stopBtn.style.display = state.ttsState.playing ? 'inline-flex' : 'none';
+    syncInterruptSpeechMonitor();
 }
 
 function isTtsPlaybackActive() {
@@ -1142,17 +1134,67 @@ function getInterruptMonitorFrames() {
     return 4;
 }
 
+function isEnergyBargeInMonitorEnabled() {
+    try {
+        return !!CONFIG.energyBargeInMicMonitor
+            || localStorage.getItem('friday_energy_barge_in_monitor') === '1';
+    } catch (_) {
+        return !!CONFIG.energyBargeInMicMonitor;
+    }
+}
+
+function hasLiveInterruptMicStream() {
+    return !!(
+        state.analyser
+        && state.mediaStream
+        && state.audioContext
+        && state.mediaStream.getAudioTracks().some((track) => track.readyState === 'live')
+    );
+}
+
+function releaseInterruptMicMonitor() {
+    if (state.audioSource) {
+        try {
+            state.audioSource.disconnect();
+        } catch (_) {}
+    }
+    if (state.mediaStream) {
+        state.mediaStream.getTracks().forEach((track) => {
+            try {
+                track.stop();
+            } catch (_) {}
+        });
+    }
+    if (state.audioContext && typeof state.audioContext.close === 'function') {
+        try {
+            state.audioContext.close().catch(() => {});
+        } catch (_) {}
+    }
+    state.audioSource = null;
+    state.analyser = null;
+    state.mediaStream = null;
+    state.audioContext = null;
+}
+
 async function ensureInterruptMicMonitor() {
-    if (state.analyser && state.mediaStream && state.audioContext) {
-        return true;
+    if (!isEnergyBargeInMonitorEnabled()) {
+        releaseInterruptMicMonitor();
+        return false;
     }
 
+    if (hasLiveInterruptMicStream()) {
+        return true;
+    }
+    releaseInterruptMicMonitor();
+
     try {
+        // Optional fast energy barge-in monitor. Keep it opt-in and short-lived
+        // because Chrome getUserMedia can duck Windows media while open.
         const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
                 channelCount: 1,
             }
         });
@@ -1170,6 +1212,7 @@ async function ensureInterruptMicMonitor() {
         source.connect(analyser);
 
         state.audioContext = audioContext;
+        state.audioSource = source;
         state.mediaStream = stream;
         state.analyser = analyser;
         return true;
@@ -1179,17 +1222,47 @@ async function ensureInterruptMicMonitor() {
     }
 }
 
-function stopInterruptSpeechMonitor() {
+function stopInterruptSpeechMonitor(options = {}) {
+    const { releaseMic = false } = options;
     if (_interruptMonitorTimer) {
         clearInterval(_interruptMonitorTimer);
         _interruptMonitorTimer = null;
     }
+    if (releaseMic) {
+        releaseInterruptMicMonitor();
+    }
+}
+
+function shouldRunInterruptSpeechMonitor() {
+    return isEnergyBargeInMonitorEnabled()
+        && (state.fridayListening || state.listeningForCommand)
+        && (isTtsPlaybackActive() || state.ttsState.bargeInActive)
+        && !isRecentTtsStopActive();
+}
+
+function syncInterruptSpeechMonitor() {
+    if (shouldRunInterruptSpeechMonitor()) {
+        startInterruptSpeechMonitor();
+    } else {
+        stopInterruptSpeechMonitor({ releaseMic: true });
+    }
 }
 
 async function startInterruptSpeechMonitor() {
-    stopInterruptSpeechMonitor();
+    if (_interruptMonitorTimer || _interruptMonitorStarting || !shouldRunInterruptSpeechMonitor()) {
+        if (!shouldRunInterruptSpeechMonitor()) {
+            stopInterruptSpeechMonitor({ releaseMic: true });
+        }
+        return;
+    }
+
+    _interruptMonitorStarting = true;
     const ready = await ensureInterruptMicMonitor();
-    if (!ready || !state.analyser) {
+    _interruptMonitorStarting = false;
+    if (!ready || !state.analyser || !shouldRunInterruptSpeechMonitor()) {
+        if (!shouldRunInterruptSpeechMonitor()) {
+            stopInterruptSpeechMonitor({ releaseMic: true });
+        }
         return;
     }
 
@@ -1207,11 +1280,13 @@ async function startInterruptSpeechMonitor() {
     _interruptMonitorTimer = setInterval(() => {
         if (!(state.fridayListening || state.listeningForCommand)) {
             consecutiveSpeechFrames = 0;
+            stopInterruptSpeechMonitor({ releaseMic: true });
             return;
         }
 
         if (!(isTtsPlaybackActive() || state.ttsState.bargeInActive) || isRecentTtsStopActive()) {
             consecutiveSpeechFrames = 0;
+            stopInterruptSpeechMonitor({ releaseMic: true });
             return;
         }
 

@@ -64,6 +64,15 @@ The codebase uses separate environment controls for wake-word STT and command ST
 - `COMMAND_STT_MODEL_SIZE`, `COMMAND_STT_DEVICE`, `COMMAND_STT_COMPUTE_TYPE`
 - Fallbacks also exist through `STT_MODEL_SIZE`, `STT_DEVICE`, and `STT_COMPUTE_TYPE`
 
+Command STT also supports browser-like tuning knobs for speed and accuracy:
+`COMMAND_STT_INITIAL_PROMPT`, `COMMAND_STT_HOTWORDS`, `COMMAND_STT_SILENCE_THRESHOLD_MS`,
+`COMMAND_STT_SHORT_RECORDING_MS`, `COMMAND_STT_BEAM_SIZE`, `COMMAND_STT_BEST_OF`,
+`COMMAND_STT_ENERGY_GATE`, `COMMAND_STT_NOISE_MULTIPLIER`, `COMMAND_STT_SPEECH_START_FRAMES`,
+`COMMAND_STT_NO_SPEECH_THRESHOLD`, `COMMAND_STT_MAX_NEW_TOKENS`, and
+`COMMAND_STT_TEMPERATURE`.
+Use the wake-prefixed versions for the wake-word listener, or the generic `STT_*`
+versions as shared fallbacks.
+
 ## Core capabilities
 
 ### System and desktop control
@@ -268,7 +277,7 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 ## Project structure
 
 ```text
-python_ai_agent/
+Friday_Voice_Assistant/
 ├── 📁 backend
 │   ├── 📁 agent
 │   │   ├── 🐍 __init__.py
@@ -310,10 +319,13 @@ python_ai_agent/
 │   │   │   ├── 🐍 __init__.py
 │   │   │   └── 🐍 listen.py
 │   │   ├── 🐍 __init__.py
+│   │   ├── 🐍 audio_ducking.py
 │   │   ├── 🐍 friday_logging.py
 │   │   ├── 🐍 intent_router.py
 │   │   ├── 🐍 notify.py
 │   │   ├── 🐍 prompts.py
+│   │   ├── 🐍 redaction.py
+│   │   ├── 🐍 server_config.py
 │   │   ├── 🐍 voice_normalization.py
 │   │   ├── 🐍 voice_phrases.py
 │   │   └── 🐍 voices.py
@@ -334,14 +346,18 @@ python_ai_agent/
 │   └── 🐍 __init__.py
 ├── 📁 tests
 │   ├── 🐍 __init__.py
+│   ├── 🐍 test_audio_ducking.py
 │   ├── 🐍 test_clipboard_tools.py
 │   ├── 🐍 test_coding_agent.py
 │   ├── 🐍 test_downloader_tools.py
 │   ├── 🐍 test_friday_agent_brain_alignment.py
 │   ├── 🐍 test_intent_routing_comprehensive.py
+│   ├── 🐍 test_redaction.py
 │   ├── 🐍 test_search_tools.py
+│   ├── 🐍 test_server_config.py
 │   ├── 🐍 test_stt_runtime.py
 │   ├── 🐍 test_tool_dispatcher_memory.py
+│   ├── 🐍 test_tool_risk_metadata.py
 │   ├── 🐍 test_tts_utilities.py
 │   ├── 🐍 test_voice_api.py
 │   ├── 🐍 test_voice_normalization.py

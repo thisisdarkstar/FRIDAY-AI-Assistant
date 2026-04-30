@@ -66,22 +66,25 @@ def with_retry(max_attempts: int = MAX_RETRY_ATTEMPTS, delay: float = RETRY_DELA
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             last_error = None
-            for attempt in range(max_attempts):
+            tool = args[1] if len(args) > 1 and isinstance(args[1], Tool) else None
+            risk_level = getattr(tool, "risk_level", "safe") if tool else "safe"
+            attempts = 1 if risk_level in {"destructive", "power"} else max_attempts
+            for attempt in range(attempts):
                 try:
                     return func(*args, **kwargs)
                 except Exception as e:
                     last_error = e
-                    if attempt < max_attempts - 1:
+                    if attempt < attempts - 1:
                         wait_time = delay * (2 ** attempt)
                         logger.warning(
                             "[ToolDispatcher] Retry %d/%d for %s after %.1fs: %s",
-                            attempt + 1, max_attempts, func.__name__, wait_time, e
+                            attempt + 1, attempts, func.__name__, wait_time, e
                         )
                         time.sleep(wait_time)
                     else:
                         logger.error(
                             "[ToolDispatcher] All %d attempts failed for %s: %s",
-                            max_attempts, func.__name__, last_error,
+                            attempts, func.__name__, last_error,
                             exc_info=True,
                         )
             raise last_error
@@ -220,9 +223,10 @@ class ToolDispatcher:
         log_level = logging.INFO if result.success else logging.WARNING
         logger.log(
             log_level,
-            "[ToolDispatcher] Tool completed name=%s category=%s success=%s duration_ms=%.1f output=%r error=%r",
+            "[ToolDispatcher] Tool completed name=%s category=%s risk=%s success=%s duration_ms=%.1f output=%r error=%r",
             tool.name,
             tool.category,
+            tool.risk_level,
             result.success,
             duration_ms,
             output_preview,

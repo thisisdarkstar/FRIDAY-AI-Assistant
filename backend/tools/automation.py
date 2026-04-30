@@ -62,7 +62,7 @@ def type_text(text: str, interval: float = 0) -> dict:
     try:
         import pyautogui
         pyautogui.write(text, interval=interval)
-        return {"success": True, "action": "type", "text": text}
+        return {"success": True, "action": "type", "length": len(text)}
     except Exception as e:
         return {"success": False, "error": str(e)}
 

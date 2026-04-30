@@ -70,14 +70,33 @@ class TTSUtilityTests(unittest.TestCase):
         text = "Here is the generated code:\n\n```python\ndef hello():\n    return 'hi'\n```"
         self.assertEqual(
             prepare_text_for_tts(text),
-            "The code is ready. Say 'read the full response' if you'd like to hear the details.",
+            "I prepared a code-focused response and left the full version on screen. "
+            "It includes the function hello. "
+            "To hear the full response, say 'read the full response'.",
         )
 
     def test_prepare_text_for_tts_summarizes_raw_code_like_text(self):
         text = "def hello():\n    print('hi')\n\nif __name__ == '__main__':\n    hello()\n"
         self.assertEqual(
             prepare_text_for_tts(text),
-            "The code is ready. Say 'read the full response' if you'd like to hear the details.",
+            "I prepared a code-focused response and left the full version on screen. "
+            "It includes the function hello and a main entry point. "
+            "To hear the full response, say 'read the full response'.",
+        )
+
+    def test_prepare_text_for_tts_summarizes_long_response_before_prompt(self):
+        text = (
+            "This is the main answer for the user. "
+            "It explains the important context in plain language. "
+            "It gives the next steps to follow. "
+            "It includes extra details that should remain visible on screen. "
+        ) * 2
+        self.assertEqual(
+            prepare_text_for_tts(text),
+            "This is the main answer for the user. "
+            "It explains the important context in plain language. "
+            "It gives the next steps to follow. "
+            "To hear the full response, say 'read the full response'.",
         )
 
     def test_prepare_text_for_tts_summarizes_download_path_response(self):
@@ -92,7 +111,7 @@ class TTSUtilityTests(unittest.TestCase):
         result = prepare_text_for_tts(text)
         self.assertIn("I found 3 results", result)
         self.assertIn("First result", result)
-        self.assertIn("read the full response", result)
+        self.assertIn("To hear the full response, say 'read the full response'.", result)
 
     def test_piper_cache_hit_bypasses_generation(self):
         provider = PiperProvider()
