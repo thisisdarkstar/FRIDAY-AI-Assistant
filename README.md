@@ -9,13 +9,19 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 - System controls for volume, brightness, lock, sleep, hibernate, shutdown, and restart
 - App launching and closing
 - Window and browser-tab controls
-- Screenshots, clipboard actions, mouse/keyboard automation, and basic file tools
+- Screenshots, clipboard actions, and basic file tools
+- Full GUI automation: type literal text, generate-and-type content (emails, essays, topic text), click/double-click/right-click at cursor or coordinates, scroll, and OCR-based "click on element" by screen text
 - Web, image, file, video, news, and Wikipedia search
 - Safe download candidate resolution with file-type and size checks
-- Shared session memory for recent searches, downloads, screenshots, and chat history
+- Live weather queries via voice or text ("what's the weather in Mumbai", "is it raining today")
+- Reminders and timers with Windows toast notifications ("remind me to call John in 10 minutes", "set a timer for 30 seconds")
+- Persistent user profile so the assistant remembers your name, city, preferred tools, and custom notes across restarts
+- Memory recall for recent conversation history and topic search ("what did I search for earlier", "what did we discuss about Python")
+- Shared session memory (last 20 interactions) for recent searches, downloads, screenshots, and chat history
 - Guarded hardware actions so volume/brightness changes only run when explicitly requested
 - Centralized rotating logs with request IDs for text, voice, web, model, and tool execution paths
 - A separate coding agent with plan/build modes and configurable coding-model settings
+- Centralized voice phrase policy (`backend/utils/voice_phrases.py`) shared between the backend pipeline and browser client so wake words, interrupt phrases, media toggles, and confirmation replies stay in sync
 
 ## Runtime modes
 
@@ -43,10 +49,12 @@ Notes:
 
 - Wake-word trigger: `"Friday"`
 - STT backend: `faster-whisper`
-- Browser/app-window voice input uses the browser Web Speech API and sends normalized transcripts to Flask
+- Browser/app-window voice input uses the browser Web Speech API (`en-IN` locale for Indian English) and sends normalized transcripts to Flask
 - Voice activity detection: `webrtcvad`
 - TTS: Piper first, optional Edge fallback
 - Barge-in support: active speech can be interrupted by stop phrases
+- TTS echo suppression: a rolling spoken-text buffer plus extended post-TTS ignore windows and acoustic echo cancellation priming prevent the assistant from acting on its own audio output
+- STT resilience: exponential backoff restart loop, `audio-capture` transient error recovery, double-restart prevention, and a stale-session watchdog keep browser STT running without manual intervention
 - The browser listener has a watchdog/restart loop for silent Web Speech stops and posts client-side STT diagnostics to the backend log
 - Critical actions such as shutdown, restart, file deletion, and screenshot deletion require confirmation
 
@@ -77,12 +85,42 @@ The codebase uses separate environment controls for wake-word STT and command ST
 - Downloads are validated for scheme, content type, extension, and max file size
 - Default download folder: `~/Downloads/Friday`
 
+### Weather
+
+- Real-time weather queries: "what's the weather", "weather in London", "current temperature"
+- Condition questions: "is it raining today", "will it be sunny tomorrow", "is it cold in Delhi"
+- City is optional — omit it to use a default location or let the LLM handle resolution
+
+### Reminders and timers
+
+- Set timed reminders: "remind me to take medicine in 30 minutes", "remind me at 3pm to call John"
+- Set countdown timers: "set a timer for 5 minutes", "start a timer for 90 seconds"
+- List active reminders: "show my reminders", "what reminders do I have"
+- Cancel reminders: "cancel my reminder", "cancel reminder call John"
+- Reminders fire with Windows toast notifications (via `win10toast` with PowerShell fallback) plus spoken TTS alert
+- Reminders are persisted to `data/reminders.json` and restored on startup so they survive restarts
+
+### User profile and memory
+
+- Persistent preferences stored in `data/user_profile.json` and injected into the assistant's system prompt
+- Teach the assistant facts: "remember my name is Chirag", "remember my city is Mumbai", "save my preferred browser is Chrome"
+- Remove stored facts: "forget my city", "clear my name"
+- Recall recent conversation: "what did I say earlier", "what did we discuss recently"
+- Search past interactions by topic: "what did I search for about Python", "did we talk about reminders"
+
 ### Screenshots, clipboard, and automation
 
 - Take, list, open, delete, and bulk-delete screenshots
 - Screenshot thumbnails and latest-screenshot lookup through the API
 - Clipboard read/write/history and file copy/paste helpers
-- Mouse click/move and keyboard typing/hotkey tools, including select-and-delete UI file flows
+- Full GUI automation via `pyautogui`:
+  - `type <text>` — types literal text into the focused window
+  - `type <email/essay/paragraph> about <topic>` — generates content via LLM (with optional Wikipedia context) then pastes it via clipboard for speed and Unicode support
+  - `click` / `double click` / `right click` — at current cursor or given `x y` coordinates
+  - `click on <element>` — takes a screenshot, OCR-scans it with pytesseract, and clicks the matched text; `double click on` and `right click on` variants also supported
+  - `scroll up [N]` / `scroll down [N]` — scroll the focused window N steps (default 3)
+  - Safe keyboard hotkeys: `ctrl+c/v/x/z/y/a/f/s/n/t/w`, `ctrl+shift+t/esc`, `alt+tab`, `win+l/d`, `win+shift+s`
+- Select-and-delete UI file flows
 
 ### Coding agent
 
@@ -122,6 +160,7 @@ Logging environment variables:
 - A working microphone for voice mode
 - LM Studio or another OpenAI-compatible local endpoint if you want local LLM inference
 - Optional: Piper executable for local-first TTS
+- Optional: Tesseract OCR binary for `click on <element>` automation — download from the [UB-Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) and add to PATH; the `pytesseract` Python wrapper is already in `requirements.txt`
 
 ### Installation
 
@@ -230,64 +269,101 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 
 ```text
 python_ai_agent/
-├── main.py
-├── backend/
-│   ├── agent/
-│   │   ├── friday_agent.py
-│   │   └── tool_dispatcher.py
-│   ├── config/
-│   │   ├── llm_config.py
-│   │   └── coding_config.py
-│   ├── core/
-│   │   ├── chatbot.py
-│   │   ├── coding_agent.py
-│   │   ├── llm.py
-│   │   ├── model.py
-│   │   ├── session_memory.py
-│   │   ├── stt.py
-│   │   ├── tts.py
-│   │   └── voice_runtime.py
-│   ├── tools/
-│   │   ├── apps.py
-│   │   ├── automation.py
-│   │   ├── clipboard.py
-│   │   ├── code.py
-│   │   ├── downloader.py
-│   │   ├── files.py
-│   │   ├── registry.py
-│   │   ├── screenshot.py
-│   │   ├── search.py
-│   │   ├── system.py
-│   │   └── window.py
-│   └── utils/
-│       ├── friday_logging.py
-│       ├── intent_router.py
-│       ├── prompts.py
-│       ├── voice_normalization.py
-│       ├── voices.py
-│       └── voice_trigger/
-├── friday_gui/
-├── frontend/
-│   ├── __init__.py
-│   ├── static/
-│   └── templates/
-├── tests/
-├── data/
-├── requirements.txt
-└── .pyre_configuration
+├── 📁 backend
+│   ├── 📁 agent
+│   │   ├── 🐍 __init__.py
+│   │   ├── 🐍 friday_agent.py
+│   │   └── 🐍 tool_dispatcher.py
+│   ├── 📁 config
+│   │   ├── 🐍 __init__.py
+│   │   ├── 🐍 coding_config.py
+│   │   └── 🐍 llm_config.py
+│   ├── 📁 core
+│   │   ├── 🐍 __init__.py
+│   │   ├── 🐍 chatbot.py
+│   │   ├── 🐍 coding_agent.py
+│   │   ├── 🐍 llm.py
+│   │   ├── 🐍 model.py
+│   │   ├── 🐍 session_memory.py
+│   │   ├── 🐍 stt.py
+│   │   ├── 🐍 tts.py
+│   │   ├── 🐍 user_profile.py
+│   │   └── 🐍 voice_runtime.py
+│   ├── 📁 tools
+│   │   ├── 📁 custom
+│   │   ├── 📁 search
+│   │   ├── 🐍 __init__.py
+│   │   ├── 🐍 apps.py
+│   │   ├── 🐍 automation.py
+│   │   ├── 🐍 clipboard.py
+│   │   ├── 🐍 code.py
+│   │   ├── 🐍 downloader.py
+│   │   ├── 🐍 files.py
+│   │   ├── 🐍 registry.py
+│   │   ├── 🐍 reminders.py
+│   │   ├── 🐍 screenshot.py
+│   │   ├── 🐍 search.py
+│   │   ├── 🐍 system.py
+│   │   └── 🐍 window.py
+│   ├── 📁 utils
+│   │   ├── 📁 voice_trigger
+│   │   │   ├── 🐍 __init__.py
+│   │   │   └── 🐍 listen.py
+│   │   ├── 🐍 __init__.py
+│   │   ├── 🐍 friday_logging.py
+│   │   ├── 🐍 intent_router.py
+│   │   ├── 🐍 notify.py
+│   │   ├── 🐍 prompts.py
+│   │   ├── 🐍 voice_normalization.py
+│   │   ├── 🐍 voice_phrases.py
+│   │   └── 🐍 voices.py
+│   ├── ⚙️ .env.example
+│   └── 🐍 __init__.py
+├── 📁 data
+├── 📁 friday_gui
+│   └── 🐍 desktop_gui.py
+├── 📁 frontend
+│   ├── 📁 api
+│   ├── 📁 static
+│   │   ├── 📁 css
+│   │   │   └── 🎨 style.css
+│   │   └── 📁 js
+│   │       └── 📄 app.js
+│   ├── 📁 templates
+│   │   └── 🌐 index.html
+│   └── 🐍 __init__.py
+├── 📁 tests
+│   ├── 🐍 __init__.py
+│   ├── 🐍 test_clipboard_tools.py
+│   ├── 🐍 test_coding_agent.py
+│   ├── 🐍 test_downloader_tools.py
+│   ├── 🐍 test_friday_agent_brain_alignment.py
+│   ├── 🐍 test_intent_routing_comprehensive.py
+│   ├── 🐍 test_search_tools.py
+│   ├── 🐍 test_stt_runtime.py
+│   ├── 🐍 test_tool_dispatcher_memory.py
+│   ├── 🐍 test_tts_utilities.py
+│   ├── 🐍 test_voice_api.py
+│   ├── 🐍 test_voice_normalization.py
+│   └── 🐍 test_voice_runtime.py
+├── ⚙️ .gitignore
+├── ⚙️ .pyre_configuration
+├── 📝 README.md
+├── 🐍 main.py
+└── 📄 requirements.txt
 ```
 
 ## Tests
 
 Current test modules include coverage for:
 
-- intent routing
-- agent/brain alignment
-- tool dispatcher memory behavior
-- search and downloader tools
+- Intent routing — 781 tests covering all 27 categories: system, volume/brightness, window, tab, screenshot, clipboard, files, search, download, automation (type/click/scroll/OCR), weather, reminders, memory recall, and adversarial/negation cases
+- Agent/brain alignment
+- Tool dispatcher memory behavior
+- Search and downloader tools
 - STT/TTS utilities
-- voice normalization, runtime, and API flows
-- coding-agent behavior
+- Voice normalization, runtime, and API flows
+- Coding-agent behavior
 
 Run the suite with:
 
@@ -314,8 +390,16 @@ Useful focused checks after routing or logging changes:
 - Check the microphone device and `MIC_DEVICE_INDEX`
 - Try smaller CPU-friendly models for wake and command STT
 - Confirm `faster-whisper`, `sounddevice`, and `pyaudio` installed correctly
-- In `-u` app-window mode, Chrome/Edge Web Speech can end without a backend crash; the frontend now restarts it and logs `stt_*` client events through `/api/client-log`
+- In `-u` app-window mode, Chrome/Edge Web Speech can end without a backend crash; the frontend now restarts it with exponential backoff and logs `stt_*` client events through `/api/client-log`
 - If app-window STT still appears stuck, toggle the voice panel or reload the app window, then check `backend/logs/friday.log` for `Client event=stt_error`, `stt_end`, or `stt_watchdog_stale`
+- The browser STT runs in `en-IN` (Indian English) locale; if commands are being misheard, check `backend/utils/voice_normalization.py` — common mishear corrections are defined in `VOICE_ONLY_CORRECTIONS`
+- Single-word commands (e.g. `click`, `type`, `scroll`) are only accepted if they appear in `ACTION_SINGLE_WORDS` in `backend/utils/voice_phrases.py`; add new single-word commands there if they are being silently dropped
+
+### Assistant acting on its own TTS output
+
+- The browser client suppresses TTS echo via a rolling spoken-text buffer and extended post-TTS ignore windows
+- If the assistant still picks up its own voice, the `ignoreResultsUntil` windows in `app.js` can be lengthened (`stopTtsPlayback`, `resetRecognitionAfterTtsStop`)
+- Acoustic echo cancellation is primed via `getUserMedia` before STT starts; ensure the browser has microphone permission
 
 ### TTS is silent
 
@@ -328,6 +412,24 @@ Useful focused checks after routing or logging changes:
 - Search relies on live external providers and may fail if network access is blocked
 - Downloads only allow `http` and `https`
 - Large files are blocked by `DOWNLOAD_MAX_FILE_MB`
+
+### Reminders not firing
+
+- Reminders use `threading.Timer` — they only fire while the process is running
+- Restored reminders from `data/reminders.json` are re-armed on startup via `restore_on_startup()` in `main.py`
+- Toast notifications require `win10toast`; if it is not installed the PowerShell fallback is used automatically
+- TTS alert requires the TTS pipeline to be running; in text mode you will still see a log entry
+
+### Weather queries not routing
+
+- The deterministic router handles common weather phrasings before the LLM; edge cases fall through to the LLM naturally
+- The `weather` tool in `backend/tools/search.py` calls a free weather API — ensure network access is available
+
+### User profile not persisting
+
+- Preferences are saved to `data/user_profile.json`; ensure the `data/` directory is writable
+- Use "remember my X is Y" phrasing for the deterministic route; complex phrasing falls through to the LLM
+- To verify stored preferences, ask "what do you know about me" or check `data/user_profile.json` directly
 
 ### Unexpected volume or brightness changes
 

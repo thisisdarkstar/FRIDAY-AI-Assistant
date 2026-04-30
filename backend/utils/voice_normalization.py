@@ -62,6 +62,18 @@ VOICE_ONLY_CORRECTIONS = {
     "exit whats app": "close whatsapp",
     "be quite": "be quiet",
     "quite please": "quiet please",
+    # Indian English mishears for "type"
+    "tipe ": "type ",
+    "taipe ": "type ",
+    "tipe": "type",
+    "taipe": "type",
+    # Indian English mishears for "click"
+    "kleek": "click",
+    "klik": "click",
+    "clik": "click",
+    # Indian English mishears for "scroll"
+    "scrol ": "scroll ",
+    "skrol ": "scroll ",
     "stop reading this": "stop reading this",
     "dont read this": "dont read this",
     "do not read this": "dont read this",

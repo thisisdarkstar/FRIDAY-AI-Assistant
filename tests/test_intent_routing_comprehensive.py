@@ -26,6 +26,10 @@ Coverage map
 21. Multi-intent                - chained commands, continuation logic
 22. Cross-category confusion    - overloaded verbs, high-risk pairs
 23. Safety gates                - confirmation-required tools
+24. Weather                     - deterministic weather routing (QW-3)
+25. Memory recall               - voice-accessible conversation history (QW-4)
+26. Reminders                   - set/list/cancel reminders and timers (QW-1)
+27. GUI automation              - type, click, scroll, OCR find-and-click
 """
 
 from __future__ import annotations
@@ -1658,3 +1662,300 @@ class TestSafetyGates:
         assert not _any_contains(actions, "automation press_hotkey"), (
             f"alt+f4 must not route to press_hotkey; got {actions}"
         )
+
+
+# ════════════════════════════════════════════════════════════════════
+# 24. WEATHER
+#     Deterministic router must intercept these — no LLM round-trip.
+# ════════════════════════════════════════════════════════════════════
+
+class TestWeather:
+
+    @pytest.mark.parametrize("text", [
+        "weather",
+        "what is the weather",
+        "what's the weather today",
+        "how is the weather",
+        "check the weather",
+        "show me the weather",
+        "current weather",
+        "weather today",
+        "weather now",
+    ])
+    def test_weather_no_city(self, text):
+        actions = _routes(text)
+        assert any(a == "weather" or a.startswith("weather") for a in actions), (
+            f"Input {text!r}: expected weather route, got {actions}"
+        )
+
+    @pytest.mark.parametrize("text,city_fragment", [
+        ("weather in London",                "london"),
+        ("weather in Mumbai",                "mumbai"),
+        ("what is the weather in Paris",     "paris"),
+        ("temperature in Tokyo",             "tokyo"),
+        ("weather at New York",              "new york"),
+        ("how is the weather in Berlin",     "berlin"),
+        ("check the weather for Sydney",     "sydney"),
+    ])
+    def test_weather_with_city(self, text, city_fragment):
+        actions = _routes(text)
+        assert any(city_fragment in a.lower() for a in actions), (
+            f"Input {text!r}: expected city {city_fragment!r} in {actions}"
+        )
+
+    @pytest.mark.parametrize("text", [
+        "will it rain today",
+        "is it raining",
+        "will it snow tomorrow",
+        "is it sunny today",
+    ])
+    def test_weather_condition_questions(self, text):
+        actions = _routes(text)
+        assert any(a.startswith("weather") for a in actions), (
+            f"Input {text!r}: expected weather route, got {actions}"
+        )
+
+    # Adversarial — must NOT route to weather
+    @pytest.mark.parametrize("text", [
+        "tell me about the weather system in meteorology",
+        "what is whether condition",   # deliberate typo — not a weather query
+    ])
+    def test_conversational_weather_not_routed(self, text):
+        actions = _routes(text)
+        # Either no route or routed to search — not to bare 'weather' action
+        assert not any(a == "weather" for a in actions), (
+            f"Input {text!r}: conversational weather must not produce bare 'weather' action, got {actions}"
+        )
+
+
+# ════════════════════════════════════════════════════════════════════
+# 25. MEMORY RECALL
+#     Voice-accessible conversation history (QW-4).
+# ════════════════════════════════════════════════════════════════════
+
+class TestMemoryRecall:
+
+    @pytest.mark.parametrize("text", [
+        "what did we talk about",
+        "what did we discuss",
+        "what have we talked about",
+        "recall our conversation",
+        "recall our last conversation",
+        "what was i asking earlier",
+        "what were we talking about",
+        "show me our conversation",
+        "conversation history",
+        "what did i say",
+        "what did i ask",
+    ])
+    def test_recent_memory_recall(self, text):
+        assert_routes_to(text, "memory recent")
+
+    @pytest.mark.parametrize("text,topic_fragment", [
+        ("what did we discuss about python",     "python"),
+        ("what did we talk about python",        "python"),
+        ("find our conversation about downloads","downloads"),
+        ("recall our conversation about weather","weather"),
+        ("what did i ask about chrome",          "chrome"),
+    ])
+    def test_memory_search_by_topic(self, text, topic_fragment):
+        actions = _routes(text)
+        assert any("memory search" in a and topic_fragment in a.lower() for a in actions), (
+            f"Input {text!r}: expected memory search with {topic_fragment!r}, got {actions}"
+        )
+
+    # Must NOT swallow unrelated queries
+    @pytest.mark.parametrize("text", [
+        "search for python tutorial",
+        "open chrome",
+        "what is the weather today",
+    ])
+    def test_memory_not_triggered_by_unrelated(self, text):
+        assert_not_routes_to(text, "memory")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 26. REMINDERS
+#     Set / list / cancel reminders and timers (QW-1).
+# ════════════════════════════════════════════════════════════════════
+
+class TestReminders:
+
+    @pytest.mark.parametrize("text", [
+        "remind me to call John in 30 minutes",
+        "remind me to take my medicine in 1 hour",
+        "set a reminder to check email in 15 minutes",
+        "set reminder to submit the report at 5pm",
+        "create a reminder about the meeting in 2 hours",
+        "add reminder to drink water in 20 minutes",
+    ])
+    def test_set_reminder(self, text):
+        actions = _routes(text)
+        assert any("reminder set" in a for a in actions), (
+            f"Input {text!r}: expected 'reminder set', got {actions}"
+        )
+
+    @pytest.mark.parametrize("text", [
+        "set a timer for 10 minutes",
+        "set timer for 5 minutes",
+        "start a timer for 1 hour",
+        "start timer for 30 seconds",
+    ])
+    def test_set_timer(self, text):
+        actions = _routes(text)
+        assert any("reminder" in a for a in actions), (
+            f"Input {text!r}: expected reminder/timer route, got {actions}"
+        )
+
+    @pytest.mark.parametrize("text", [
+        "show my reminders",
+        "list my reminders",
+        "what reminders do i have",
+        "show reminders",
+        "list reminders",
+        "show my alarms",
+    ])
+    def test_list_reminders(self, text):
+        assert_routes_to(text, "reminder list")
+
+    @pytest.mark.parametrize("text,ref_fragment", [
+        ("cancel reminder call John",    "call john"),
+        ("delete reminder meeting",      "meeting"),
+        ("remove reminder take medicine","take medicine"),
+        ("cancel my alarm",              "alarm"),
+    ])
+    def test_cancel_reminder(self, text, ref_fragment):
+        actions = _routes(text)
+        assert any("reminder cancel" in a for a in actions), (
+            f"Input {text!r}: expected 'reminder cancel', got {actions}"
+        )
+
+    # Must NOT route unrelated commands to reminders
+    @pytest.mark.parametrize("text", [
+        "remember to save the file",      # "remember" alone — handled by chat
+        "what is a reminder",             # capability question
+        "open chrome",
+    ])
+    def test_reminder_not_triggered_by_unrelated(self, text):
+        assert_not_routes_to(text, "reminder")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 27. GUI AUTOMATION
+#     Type, click, scroll, and OCR find-and-click routing.
+# ════════════════════════════════════════════════════════════════════
+
+class TestGUIAutomation:
+
+    # ── type literal text ──
+    @pytest.mark.parametrize("text,content_fragment", [
+        ("type hello world",          "type_text hello world"),
+        ("type my name is friday",    "type_text my name is friday"),
+        ("type the word python",      "type_text"),
+        ("type hello",                "type_text hello"),
+        ("type hi",                   "type_text hi"),
+    ])
+    def test_type_literal(self, text, content_fragment):
+        assert_routes_to(text, content_fragment)
+
+    # ── type generate (LLM-backed) ──
+    @pytest.mark.parametrize("text", [
+        "type an email to my boss about the meeting",
+        "type a short paragraph about climate change",
+        "type about the history of python",
+        "type a professional apology message",
+        "type an essay about artificial intelligence",
+        "type a message to the team",
+    ])
+    def test_type_generate(self, text):
+        actions = _routes(text)
+        assert any("type_generate" in a for a in actions), (
+            f"Input {text!r}: expected type_generate route, got {actions}"
+        )
+
+    # type_generate must NOT fire for pure literal phrases
+    @pytest.mark.parametrize("text", [
+        "type hello",
+        "type hi there",
+        "type my password",
+    ])
+    def test_type_literal_not_generate(self, text):
+        actions = _routes(text)
+        assert not any("type_generate" in a for a in actions), (
+            f"Input {text!r}: should be type_text, not type_generate; got {actions}"
+        )
+
+    # ── bare click / double-click / right-click ──
+    @pytest.mark.parametrize("text,expected", [
+        ("click",             "mouse_click"),
+        ("left click",        "mouse_click"),
+        ("double click",      "mouse_double_click"),
+        ("double-click",      "mouse_double_click"),
+        ("right click",       "mouse_right_click"),
+        ("right-click",       "mouse_right_click"),
+        ("context menu",      "mouse_right_click"),
+        ("show context menu", "mouse_right_click"),
+    ])
+    def test_bare_click(self, text, expected):
+        assert_routes_to(text, expected)
+
+    # ── coordinate-based click ──
+    @pytest.mark.parametrize("text,expected_fragment", [
+        ("click at 500 300",          "mouse_click 500 300"),
+        ("double click at 100 200",   "mouse_double_click 100 200"),
+        ("right click at 800 600",    "mouse_right_click 800 600"),
+    ])
+    def test_click_at_coords(self, text, expected_fragment):
+        assert_routes_to(text, expected_fragment)
+
+    # ── OCR find-and-click ──
+    @pytest.mark.parametrize("text,target_fragment", [
+        ("click on OK",               "find_click"),
+        ("click on the submit button","find_click"),
+        ("click on cancel",           "find_click"),
+        ("double click on my file",   "find_double_click"),
+        ("right click on desktop",    "find_right_click"),
+        ("click on the ok button",    "find_click"),
+    ])
+    def test_find_and_click(self, text, target_fragment):
+        assert_routes_to(text, target_fragment)
+
+    # ── scroll ──
+    @pytest.mark.parametrize("text,direction", [
+        ("scroll down",          "down"),
+        ("scroll up",            "up"),
+        ("scroll down 5 times",  "down"),
+        ("scroll up 3",          "up"),
+        ("scroll down 10",       "down"),
+    ])
+    def test_scroll(self, text, direction):
+        actions = _routes(text)
+        assert any("mouse_scroll" in a and direction in a for a in actions), (
+            f"Input {text!r}: expected mouse_scroll {direction}, got {actions}"
+        )
+
+    # ── n in scroll is parsed correctly ──
+    def test_scroll_down_default_steps(self):
+        actions = _routes("scroll down")
+        assert any("mouse_scroll down 3" in a for a in actions), (
+            f"scroll down default should be 3 steps, got {actions}"
+        )
+
+    def test_scroll_up_explicit_steps(self):
+        actions = _routes("scroll up 5 times")
+        assert any("mouse_scroll up 5" in a for a in actions), (
+            f"scroll up 5 times should produce 5 steps, got {actions}"
+        )
+
+    # ── GUI automation must NOT fire for conversational text ──
+    @pytest.mark.parametrize("text", [
+        "how do I click on a button in HTML",
+        "can you type for me",             # indirect request → chat
+        "tell me how to scroll in css",
+    ])
+    def test_gui_not_triggered_by_conversational(self, text):
+        actions = _routes(text)
+        assert not any(
+            any(kw in a for kw in ("mouse_click", "mouse_scroll", "type_text", "type_generate"))
+            for a in actions
+        ), f"Input {text!r}: conversational text must not route to GUI action; got {actions}"

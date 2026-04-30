@@ -85,3 +85,64 @@ def press_hotkey(*keys) -> dict:
         return {"success": True, "action": "hotkey", "keys": list(keys)}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def type_via_clipboard(text: str) -> dict:
+    """Copy text to clipboard then paste with Ctrl+V — fast for long/generated content."""
+    try:
+        import pyperclip
+        import pyautogui
+        pyperclip.copy(text)
+        pyautogui.hotkey("ctrl", "v")
+        return {"success": True, "action": "type_clipboard", "length": len(text)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def mouse_scroll(direction: str = "down", clicks: int = 3) -> dict:
+    """Scroll mouse wheel. direction='up'|'down', clicks=number of scroll steps."""
+    try:
+        import pyautogui
+        amount = clicks if direction.lower() == "up" else -clicks
+        pyautogui.scroll(amount)
+        return {"success": True, "action": "scroll", "direction": direction, "clicks": clicks}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def find_and_click(text: str, double_click: bool = False, right_click: bool = False) -> dict:
+    """Screenshot + OCR to find text on screen and click its center.
+    Tries exact match first, then partial. Requires pytesseract + Tesseract binary."""
+    try:
+        import pyautogui
+        import pytesseract
+        data = pytesseract.image_to_data(
+            pyautogui.screenshot(), output_type=pytesseract.Output.DICT
+        )
+        search = text.lower().strip()
+        candidates = []
+        for i, word in enumerate(data["text"]):
+            conf = int(data["conf"][i])
+            if conf < 30 or not word.strip():
+                continue
+            w = word.lower().strip()
+            if w == search:
+                candidates.insert(0, i)
+            elif search in w or w in search:
+                candidates.append(i)
+        if not candidates:
+            return {"success": False, "error": f"'{text}' not found on screen"}
+        idx = candidates[0]
+        x = data["left"][idx] + data["width"][idx] // 2
+        y = data["top"][idx] + data["height"][idx] // 2
+        if double_click:
+            pyautogui.doubleClick(x, y)
+        elif right_click:
+            pyautogui.rightClick(x, y)
+        else:
+            pyautogui.click(x, y)
+        return {"success": True, "action": "find_click", "text": text, "x": x, "y": y}
+    except ImportError:
+        return {"success": False, "error": "pytesseract not installed — run: pip install pytesseract"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}

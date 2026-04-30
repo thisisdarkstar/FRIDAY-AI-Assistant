@@ -216,6 +216,11 @@ def run_text_mode():
         agent = FridayAgent()
         print(f"Friday Agent initialized")
         print(f"Model: {agent.config.get('model_name', 'qwen2.5-1.5b-instruct')}")
+        try:
+            from backend.tools.reminders import restore_on_startup
+            restore_on_startup()
+        except Exception:
+            logger.warning("Could not restore reminders on startup", exc_info=True)
         print("\n" + "-"*50 + "\n")
         
     except Exception as e:
@@ -351,6 +356,12 @@ def main():
         agent = FridayAgent()
         logger.info("Friday Agent initialized")
         logger.info("Using model: %s", agent.config.get("model_name", "qwen2.5-1.5b-instruct"))
+
+        try:
+            from backend.tools.reminders import restore_on_startup
+            restore_on_startup()
+        except Exception:
+            logger.warning("Could not restore reminders on startup", exc_info=True)
 
     except BaseException as e:
         logger.critical("Initialisation failed: %s", e, exc_info=True)

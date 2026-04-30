@@ -130,11 +130,8 @@ KNOWN_TYPES = (
     "code",
     "content",
     "reminder",
-    "play",
-    "open",
-    "close",
-    "click",
-    "double click",
+    "weather",
+    "memory",
 )
 
 CANONICAL_MAP = {

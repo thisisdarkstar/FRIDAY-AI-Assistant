@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 # Default paths & limits
 # ---------------------------------------------------------------------------
 _DEFAULT_HISTORY_FILE = Path(__file__).parent / "logs" / "Chatbot_history.json"
-_DEFAULT_MEMORY_WINDOW = 10   # number of exchange pairs kept in the LLM context
+_DEFAULT_MEMORY_WINDOW = 20   # number of exchange pairs kept in the LLM context
 
 # ---------------------------------------------------------------------------
 # Persona (imported lazily to avoid circular imports at module load time)

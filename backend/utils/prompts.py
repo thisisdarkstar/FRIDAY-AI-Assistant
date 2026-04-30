@@ -16,8 +16,24 @@ Categories:
 - clipboard history: "clipboard history", "show clipboard history"
 - files list [dir]: "list my downloads", "show files in documents", "list desktop" (user folders only)
 - files create folder NAME: "create folder my project" (inside Downloads)
-- automation hotkey COMBO: ONLY safe keyboard shortcuts (ctrl+c/v/z/a, alt+tab, win+l, space). Never mouse actions.
-- download / content / reminder / play: use the exact canonical form
+- automation: keyboard shortcuts AND GUI mouse/input actions
+  - hotkey COMBO: safe keyboard shortcuts → `automation hotkey ctrl+c`, `automation hotkey alt+tab`
+  - type_text TEXT: type literal text into the focused window → `automation type_text hello world`
+  - type_generate PROMPT: generate content via LLM then type it (emails, essays, topic text) → `automation type_generate an email to my boss`
+  - mouse_click [X Y]: left-click at current or given coordinates → `automation mouse_click` or `automation mouse_click 500 300`
+  - mouse_double_click [X Y]: double-click → `automation mouse_double_click`
+  - mouse_right_click [X Y]: right-click / context menu → `automation mouse_right_click`
+  - mouse_scroll DIRECTION [N]: scroll up or down N steps → `automation mouse_scroll down 3`
+  - find_click TARGET: OCR-locate a UI element by name and click it → `automation find_click OK`
+  - find_double_click TARGET: OCR-locate and double-click → `automation find_double_click my file`
+  - find_right_click TARGET: OCR-locate and right-click → `automation find_right_click desktop`
+- reminder: set, list, or cancel reminders and timers
+  - `reminder set remind me to call John in 30 minutes`
+  - `reminder set_timer set a timer for 10 minutes`
+  - `reminder list`
+  - `reminder cancel <id or keyword>`
+- download: use the exact canonical form
+- content: requests to write/compose content that FRIDAY displays (not typed) — "write me an email", "compose a message"
 - code: any request to write, create, build, generate, make, or plan a script/program/code/function
 - chat: greetings and social queries ("hello", "how are you", "what's up")
 - capability_query: questions about what FRIDAY can do ("what can you do", "list your features")
@@ -31,6 +47,22 @@ Search rules:
 - "image search X" → `realtime image search X`
 - "file search X" → `realtime file search X`
 - "result 1/2/3" → `search result 1/2/3` (open cached result in browser)
+
+Automation rules:
+- "type <literal text>" → `automation type_text <text>` (types exactly what was said)
+- "type an email / essay / message / paragraph about X" → `automation type_generate ...` (LLM generates then types)
+- "type about X" → `automation type_generate about X`
+- "write an email to X" (no "type") → `content write an email to X` (FRIDAY composes and shows it)
+- bare "click" / "left click" → `automation mouse_click`
+- bare "double click" → `automation mouse_double_click`
+- bare "right click" / "context menu" → `automation mouse_right_click`
+- "click at X Y" / "click at 500 300" → `automation mouse_click 500 300`
+- "click on <element>" → `automation find_click <element>` (OCR-based)
+- "double click on <element>" → `automation find_double_click <element>`
+- "right click on <element>" → `automation find_right_click <element>`
+- "scroll down [N]" → `automation mouse_scroll down N` (default N=3)
+- "scroll up [N]" → `automation mouse_scroll up N`
+- media play/pause/resume → `automation hotkey space`
 
 Critical rules:
 - Be conservative. If the user is discussing a command instead of requesting it, return `general ...`.
@@ -74,6 +106,18 @@ User: "open result 3" -> search result 3
 User: "show me more results" -> search more results
 User: "pause" -> automation hotkey space
 User: "resume" -> automation hotkey space
+User: "type hello world" -> automation type_text hello world
+User: "type an email to my boss about the meeting" -> automation type_generate an email to my boss about the meeting
+User: "type about the history of python" -> automation type_generate about the history of python
+User: "write me an email to john" -> content write me an email to john
+User: "click" -> automation mouse_click
+User: "double click" -> automation mouse_double_click
+User: "right click" -> automation mouse_right_click
+User: "click at 500 300" -> automation mouse_click 500 300
+User: "click on the OK button" -> automation find_click OK
+User: "double click on my file" -> automation find_double_click my file
+User: "scroll down" -> automation mouse_scroll down 3
+User: "scroll up 5 times" -> automation mouse_scroll up 5
 """
 
 FEWSHOTS = [
@@ -135,8 +179,36 @@ FEWSHOTS = [
     {"role": "assistant", "content": "general explain how time zones work"},
     {"role": "user", "content": "write an email to boss"},
     {"role": "assistant", "content": "content write an email to boss"},
+    {"role": "user", "content": "compose a message to the team"},
+    {"role": "assistant", "content": "content compose a message to the team"},
     {"role": "user", "content": "set alarm for 7am"},
-    {"role": "assistant", "content": "reminder set alarm for 7am"},
+    {"role": "assistant", "content": "reminder set set alarm for 7am"},
+    {"role": "user", "content": "remind me to call John in 30 minutes"},
+    {"role": "assistant", "content": "reminder set remind me to call John in 30 minutes"},
+    {"role": "user", "content": "set a timer for 10 minutes"},
+    {"role": "assistant", "content": "reminder set_timer set a timer for 10 minutes"},
+    {"role": "user", "content": "show my reminders"},
+    {"role": "assistant", "content": "reminder list"},
+    {"role": "user", "content": "what reminders do I have"},
+    {"role": "assistant", "content": "reminder list"},
+    {"role": "user", "content": "cancel reminder call John"},
+    {"role": "assistant", "content": "reminder cancel call John"},
+    # Memory recall
+    {"role": "user", "content": "what did we talk about"},
+    {"role": "assistant", "content": "memory recent"},
+    {"role": "user", "content": "recall our last conversation"},
+    {"role": "assistant", "content": "memory recent"},
+    {"role": "user", "content": "what did we discuss about python"},
+    {"role": "assistant", "content": "memory search python"},
+    # Weather
+    {"role": "user", "content": "what is the weather today"},
+    {"role": "assistant", "content": "weather"},
+    {"role": "user", "content": "weather in London"},
+    {"role": "assistant", "content": "weather london"},
+    {"role": "user", "content": "what is the temperature in Mumbai"},
+    {"role": "assistant", "content": "weather mumbai"},
+    {"role": "user", "content": "will it rain today"},
+    {"role": "assistant", "content": "weather"},
     {"role": "user", "content": "create a python script"},
     {"role": "assistant", "content": "code create a python script"},
     {"role": "user", "content": "write a python script that generates a random password"},
@@ -195,7 +267,7 @@ FEWSHOTS = [
     {"role": "assistant", "content": "files list desktop"},
     {"role": "user", "content": "create folder my project"},
     {"role": "assistant", "content": "files create folder my project"},
-    # Automation (safe hotkeys only)
+    # Automation — hotkeys
     {"role": "user", "content": "press ctrl c"},
     {"role": "assistant", "content": "automation hotkey ctrl+c"},
     {"role": "user", "content": "press ctrl v"},
@@ -216,6 +288,55 @@ FEWSHOTS = [
     {"role": "assistant", "content": "automation hotkey space"},
     {"role": "user", "content": "resume"},
     {"role": "assistant", "content": "automation hotkey space"},
+    # Automation — type literal text
+    {"role": "user", "content": "type hello world"},
+    {"role": "assistant", "content": "automation type_text hello world"},
+    {"role": "user", "content": "type my name is friday"},
+    {"role": "assistant", "content": "automation type_text my name is friday"},
+    {"role": "user", "content": "type the word python"},
+    {"role": "assistant", "content": "automation type_text python"},
+    # Automation — generative typing (LLM writes, FRIDAY types into active window)
+    {"role": "user", "content": "type an email to my boss about the project deadline"},
+    {"role": "assistant", "content": "automation type_generate an email to my boss about the project deadline"},
+    {"role": "user", "content": "type a short paragraph about climate change"},
+    {"role": "assistant", "content": "automation type_generate a short paragraph about climate change"},
+    {"role": "user", "content": "type about the history of python programming"},
+    {"role": "assistant", "content": "automation type_generate about the history of python programming"},
+    {"role": "user", "content": "type a professional message apologizing for the delay"},
+    {"role": "assistant", "content": "automation type_generate a professional message apologizing for the delay"},
+    # Automation — mouse clicks
+    {"role": "user", "content": "click"},
+    {"role": "assistant", "content": "automation mouse_click"},
+    {"role": "user", "content": "left click"},
+    {"role": "assistant", "content": "automation mouse_click"},
+    {"role": "user", "content": "double click"},
+    {"role": "assistant", "content": "automation mouse_double_click"},
+    {"role": "user", "content": "right click"},
+    {"role": "assistant", "content": "automation mouse_right_click"},
+    {"role": "user", "content": "context menu"},
+    {"role": "assistant", "content": "automation mouse_right_click"},
+    {"role": "user", "content": "click at 500 300"},
+    {"role": "assistant", "content": "automation mouse_click 500 300"},
+    {"role": "user", "content": "double click at 100 200"},
+    {"role": "assistant", "content": "automation mouse_double_click 100 200"},
+    # Automation — OCR find-and-click
+    {"role": "user", "content": "click on OK"},
+    {"role": "assistant", "content": "automation find_click OK"},
+    {"role": "user", "content": "click on the submit button"},
+    {"role": "assistant", "content": "automation find_click submit"},
+    {"role": "user", "content": "double click on my file"},
+    {"role": "assistant", "content": "automation find_double_click my file"},
+    {"role": "user", "content": "right click on desktop"},
+    {"role": "assistant", "content": "automation find_right_click desktop"},
+    # Automation — scroll
+    {"role": "user", "content": "scroll down"},
+    {"role": "assistant", "content": "automation mouse_scroll down 3"},
+    {"role": "user", "content": "scroll up"},
+    {"role": "assistant", "content": "automation mouse_scroll up 3"},
+    {"role": "user", "content": "scroll down 5 times"},
+    {"role": "assistant", "content": "automation mouse_scroll down 5"},
+    {"role": "user", "content": "scroll up 10"},
+    {"role": "assistant", "content": "automation mouse_scroll up 10"},
 ]
 
 FRIDAY_PERSONA = """

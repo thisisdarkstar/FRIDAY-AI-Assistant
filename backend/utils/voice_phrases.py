@@ -35,6 +35,19 @@ ACTION_SINGLE_WORDS = frozenset({
     "chrome",
     "edge",
     "camera",
+    # GUI automation — bare commands that stand alone
+    "click",
+    "type",
+    "scroll",
+    "copy",
+    "paste",
+    "undo",
+    "redo",
+    "save",
+    "find",
+    "minimize",
+    "maximise",
+    "maximize",
 })
 
 TTS_INTERRUPT_EXACT_PHRASES = frozenset({

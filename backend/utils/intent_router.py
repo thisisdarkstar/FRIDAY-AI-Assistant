@@ -232,7 +232,7 @@ def normalize_intent_text(text: str, source: Literal["voice", "text"] = "voice")
     normalized = re.sub(r"\bun\s+silence\b", "unsilence", normalized)
     # Strip leading discourse markers / interjections that precede a real command
     normalized = re.sub(
-        r"^(?:ok(?:ay)?\s+(?:so\s+)?|alright\s+(?:so\s+)?|right\s+(?:so\s+)?|"
+        r"^(?:ok(?:ay)?\s+(?:so\s+)?|alright\s+(?:so\s+)?|right\s+so\s+|"
         r"yeah\s+(?:so\s+)?|well\s+(?:then\s+)?|hey\s+(?!friday\b))",
         "", normalized, flags=re.IGNORECASE,
     )
@@ -595,6 +595,34 @@ _DAY_FLEX_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+
+
+_WEATHER_RE = re.compile(
+    r"^(?:(?:(?:whats|what(?:'s|\s+is))\s+(?:the\s+)?|how(?:'s|\s+is)\s+(?:the\s+)?|get\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?|check\s+(?:the\s+)?|current\s+)?)"
+    r"(?:weather|forecast|temperature|temp|humidity|rain|raining|snow|snowing|wind|sunny|cloudy)"
+    r"(?:\s+(?:in|at|for|of)\s+(?P<city>[a-z][a-z\s\-]+?))?(?:\s+(?:today|now|right now|currently|tomorrow))?$",
+    re.IGNORECASE,
+)
+_WEATHER_QUESTION_RE = re.compile(
+    r"^(?:will\s+it|is\s+it|does\s+it)\s+(?:rain(?:ing)?|snow(?:ing)?|(?:be\s+)?(?:hot|cold|warm|sunny|cloudy|windy))"
+    r"(?:\s+(?:today|tomorrow|this\s+week))?(?:\s+in\s+(?P<city>[a-z][a-z\s\-]+?))?$",
+    re.IGNORECASE,
+)
+
+
+def _route_weather_command(text: str) -> SimpleIntentRoute | None:
+    m = _WEATHER_RE.match(text) or _WEATHER_QUESTION_RE.match(text)
+    if not m:
+        return None
+    city = (m.group("city") or "").strip()
+    canonical = f"weather {city}" if city else "weather"
+    return _make_route(
+        category="weather",
+        canonical_action=canonical,
+        target=city or None,
+        normalized_text=text,
+        matched_rule="weather",
+    )
 
 
 def _route_system_info_command(text: str) -> SimpleIntentRoute | None:
@@ -1003,6 +1031,62 @@ def _route_read_full_response(text: str) -> SimpleIntentRoute | None:
 
 
 # ---------------------------------------------------------------------------
+# Memory recall router
+# ---------------------------------------------------------------------------
+
+_MEMORY_RECALL_EXACT = frozenset({
+    "what did we talk about",
+    "what did we discuss",
+    "what have we talked about",
+    "recall our conversation",
+    "recall our last conversation",
+    "what was i asking earlier",
+    "what was i asking about",
+    "what were we talking about",
+    "show me our conversation",
+    "show conversation history",
+    "conversation history",
+    "what did i say",
+    "what did i ask",
+    "remind me what we talked about",
+})
+_MEMORY_RECALL_RE = re.compile(
+    r"^(?:what|remind\s+me)\s+(?:did\s+we|have\s+we|were\s+we)\s+"
+    r"(?:talk|talked|talking|discuss|discussed|discussing)\s+about"
+    r"(?:\s+(?:earlier|before|last\s+time|recently|just\s+now))?$",
+    re.IGNORECASE,
+)
+_MEMORY_SEARCH_RE = re.compile(
+    r"^(?:what\s+did\s+(?:we|i)\s+(?:say|talk|discuss|ask)\s+about\s+|"
+    r"find\s+(?:our\s+)?conversation\s+about\s+|"
+    r"recall\s+(?:our\s+)?conversation\s+about\s+)"
+    r"(?P<topic>.+)$",
+    re.IGNORECASE,
+)
+
+
+def _route_memory_recall_command(text: str) -> SimpleIntentRoute | None:
+    m = _MEMORY_SEARCH_RE.match(text)
+    if m:
+        topic = m.group("topic").strip()
+        return _make_route(
+            category="memory",
+            canonical_action=f"memory search {topic}",
+            target=topic,
+            normalized_text=text,
+            matched_rule="memory_search",
+        )
+    if text in _MEMORY_RECALL_EXACT or _MEMORY_RECALL_RE.match(text):
+        return _make_route(
+            category="memory",
+            canonical_action="memory recent",
+            normalized_text=text,
+            matched_rule="memory_recent",
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Clipboard router
 # ---------------------------------------------------------------------------
 
@@ -1285,6 +1369,182 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
 
 _HOTKEY_CONVERSATIONAL: list[tuple[re.Pattern, str]] = _build_hotkey_patterns()
 
+# ---------------------------------------------------------------------------
+# GUI input patterns (type, click, scroll, find-and-click)
+# ---------------------------------------------------------------------------
+_GUI_TYPE_RE = re.compile(
+    r"^(?:please\s+)?type\s+(?:out\s+|in\s+|the\s+(?:text\s+|phrase\s+|word\s+|words\s+)?)?(?P<text>.+)$",
+    re.IGNORECASE,
+)
+
+# Content-type nouns that signal the user wants generated text, not literal typing.
+_GENERATE_CONTENT_WORDS = frozenset({
+    "email", "emails", "message", "messages", "paragraph", "paragraphs",
+    "letter", "letters", "memo", "memos", "note", "notes", "essay", "essays",
+    "summary", "summaries", "report", "reports", "article", "articles",
+    "story", "stories", "draft", "response", "reply", "introduction",
+    "conclusion", "description", "explanation", "overview", "post", "caption",
+    "tweet", "bio", "speech", "proposal", "announcement", "poem", "verse",
+    "review", "cover", "document", "text", "content",
+})
+
+# Prepositions / connectors after which a topic follows
+_GENERATE_TOPIC_PREPS = frozenset({
+    "about", "regarding", "on", "for", "explaining", "describing", "concerning",
+})
+
+
+def _is_type_generate_request(text: str) -> bool:
+    """Return True when 'type <text>' means 'generate and type', not 'type literally'."""
+    t = text.lower().strip()
+    tokens = t.split()
+    if not tokens:
+        return False
+
+    # "about something" — always generative
+    if tokens[0] == "about":
+        return True
+
+    first = tokens[0]
+
+    # Article + content word: "a/an email", "a short report", "a professional apology message"
+    if first in ("a", "an", "the") and len(tokens) > 1:
+        if any(tok in _GENERATE_CONTENT_WORDS for tok in tokens[1:5]):
+            return True
+
+    # Bare content word: "email to John", "message about X"
+    if first in _GENERATE_CONTENT_WORDS:
+        return True
+
+    # Any content word paired with a topic preposition anywhere in the text
+    # "quick email about ...", "friendly message regarding ..."
+    for i, tok in enumerate(tokens):
+        if tok in _GENERATE_CONTENT_WORDS:
+            # Check if a preposition follows anywhere after it
+            if any(p in tokens[i:] for p in _GENERATE_TOPIC_PREPS):
+                return True
+
+    # "the history of", "an overview of", "the story of" etc.
+    bigrams = [f"{tokens[i]} {tokens[i+1]}" for i in range(len(tokens) - 1)]
+    if any(bg in {"history of", "overview of", "story of", "summary of",
+                  "explanation of", "description of", "details of"} for bg in bigrams):
+        return True
+
+    return False
+_GUI_COORD_RE = re.compile(
+    r"^(?P<action>double[\s\-]click|right[\s\-]click|click|move\s+(?:mouse\s+)?(?:to\s+)?)"
+    r"\s+at\s+(?P<x>\d+)[,\s]+(?P<y>\d+)$",
+    re.IGNORECASE,
+)
+_GUI_SCROLL_RE = re.compile(
+    r"^scroll\s+(?P<dir>up|down)(?:\s+(?P<n>\d+)(?:\s+times?)?)?$",
+    re.IGNORECASE,
+)
+_GUI_FIND_CLICK_RE = re.compile(
+    r"^(?P<verb>double[\s\-]click|right[\s\-]click|click)\s+on\s+"
+    r"(?:the\s+)?(?P<target>.+?)(?:\s+button|\s+link|\s+icon|\s+item)?$",
+    re.IGNORECASE,
+)
+_GUI_CLICK_EXACT = frozenset({
+    "click", "left click", "single click", "click here",
+    "double click", "double-click", "double click here",
+    "right click", "right-click", "right click here",
+    "context menu", "open context menu", "show context menu",
+})
+
+
+def _route_gui_input_command(text: str) -> SimpleIntentRoute | None:
+    # type text (literal) OR type <generative prompt>
+    m = _GUI_TYPE_RE.match(text)
+    if m:
+        typed = m.group("text").strip()
+        if _is_type_generate_request(typed):
+            return _make_route(
+                category="automation",
+                canonical_action=f"automation type_generate {typed}",
+                target=typed,
+                normalized_text=text,
+                matched_rule="gui_type_generate",
+            )
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation type_text {typed}",
+            target=typed,
+            normalized_text=text,
+            matched_rule="gui_type",
+        )
+
+    # coordinate-based click / move
+    m = _GUI_COORD_RE.match(text)
+    if m:
+        verb = m.group("action").lower().replace("-", "").replace(" ", "_").strip("_")
+        x, y = m.group("x"), m.group("y")
+        if "double" in verb:
+            action_name = "mouse_double_click"
+        elif "right" in verb:
+            action_name = "mouse_right_click"
+        elif "move" in verb:
+            action_name = "mouse_move"
+        else:
+            action_name = "mouse_click"
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation {action_name} {x} {y}",
+            target=f"{x},{y}",
+            normalized_text=text,
+            matched_rule="gui_click_coords",
+        )
+
+    # click on <element> — OCR-based
+    m = _GUI_FIND_CLICK_RE.match(text)
+    if m:
+        verb = m.group("verb").lower()
+        target = m.group("target").strip()
+        if "double" in verb:
+            action_name = "find_double_click"
+        elif "right" in verb:
+            action_name = "find_right_click"
+        else:
+            action_name = "find_click"
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation {action_name} {target}",
+            target=target,
+            normalized_text=text,
+            matched_rule="gui_find_click",
+        )
+
+    # scroll up / down
+    m = _GUI_SCROLL_RE.match(text)
+    if m:
+        direction = m.group("dir").lower()
+        n = int(m.group("n") or 3)
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation mouse_scroll {direction} {n}",
+            target=direction,
+            normalized_text=text,
+            matched_rule="gui_scroll",
+        )
+
+    # bare click / double-click / right-click at current mouse position
+    if text in _GUI_CLICK_EXACT:
+        if "double" in text:
+            action_name = "mouse_double_click"
+        elif "right" in text or "context" in text:
+            action_name = "mouse_right_click"
+        else:
+            action_name = "mouse_click"
+        return _make_route(
+            category="automation",
+            canonical_action=f"automation {action_name}",
+            target=None,
+            normalized_text=text,
+            matched_rule="gui_click_bare",
+        )
+
+    return None
+
 
 def _normalise_combo(raw: str) -> str:
     """e.g. 'ctrl  +  c' → 'ctrl+c', 'win l' → 'win+l'"""
@@ -1357,6 +1617,77 @@ _FILES_LIST_EXACT = frozenset({
     "list files", "show files", "list my files", "show my files",
     "list downloads", "show downloads", "my downloads",
 })
+
+
+# ---------------------------------------------------------------------------
+# Reminder router
+# ---------------------------------------------------------------------------
+
+_REMINDER_SET_RE = re.compile(
+    r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)|remind\s+me|"
+    r"(?:add|create)\s+(?:a\s+)?reminder)\s+"
+    r"(?:to\s+|that\s+|about\s+)?(?P<message>.+?)\s+"
+    r"(?:in\s+\d+\s+(?:second|minute|hour|day)s?|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?).*$",
+    re.IGNORECASE,
+)
+_TIMER_RE = re.compile(
+    r"^(?:set\s+(?:a\s+)?timer\s+(?:for\s+)?|start\s+(?:a\s+)?timer\s+(?:for\s+)?)"
+    r"(?P<duration>\d+)\s+(?P<unit>second|minute|hour)s?$",
+    re.IGNORECASE,
+)
+_REMINDER_LIST_RE = re.compile(
+    r"^(?:"
+    r"(?:show|list|tell me|display)\s+(?:my\s+)?(?:reminders?|alarms?|timers?)|"
+    r"what\s+(?:are\s+)?(?:my\s+)?(?:reminders?|alarms?|timers?)(?:\s+do\s+i\s+have)?|"
+    r"what\s+(?:reminders?|alarms?|timers?)\s+do\s+i\s+have"
+    r")$",
+    re.IGNORECASE,
+)
+_REMINDER_CANCEL_RE = re.compile(
+    r"^(?:cancel|delete|remove|clear)\s+(?:(?:my\s+)?(?:reminder|alarm|timer)\s+)?(?P<ref>.+)$",
+    re.IGNORECASE,
+)
+# Unambiguous cancel: requires "reminder/alarm/timer" explicitly so "cancel search"
+# doesn't bypass the negation guard in route_simple_intents.
+_REMINDER_CANCEL_UNAMBIGUOUS_RE = re.compile(
+    r"^(?:cancel|delete|remove|clear)\s+(?:(?:a|my|the|all)\s+)?(?:reminder|alarm|timer)\b",
+    re.IGNORECASE,
+)
+
+
+def _route_reminder_command(text: str) -> SimpleIntentRoute | None:
+    if _TIMER_RE.match(text):
+        return _make_route(
+            category="reminder",
+            canonical_action=f"reminder set_timer {text}",
+            normalized_text=text,
+            matched_rule="set_timer",
+        )
+    if _REMINDER_SET_RE.match(text):
+        return _make_route(
+            category="reminder",
+            canonical_action=f"reminder set {text}",
+            normalized_text=text,
+            matched_rule="set_reminder",
+        )
+    if _REMINDER_LIST_RE.match(text):
+        return _make_route(
+            category="reminder",
+            canonical_action="reminder list",
+            normalized_text=text,
+            matched_rule="list_reminders",
+        )
+    m = _REMINDER_CANCEL_RE.match(text)
+    if m:
+        ref = m.group("ref").strip()
+        return _make_route(
+            category="reminder",
+            canonical_action=f"reminder cancel {ref}",
+            target=ref,
+            normalized_text=text,
+            matched_rule="cancel_reminder",
+        )
+    return None
 
 
 def _route_files_command(text: str) -> SimpleIntentRoute | None:
@@ -1447,12 +1778,16 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
     for router in (
         _route_capabilities_command,
         _route_read_full_response,
+        _route_memory_recall_command,
+        _route_gui_input_command,
         _route_automation_command,
         _route_clipboard_command,
         _route_files_command,
         _route_tab_command,
         _route_window_command,
         _route_screenshot_command,
+        _route_weather_command,
+        _route_reminder_command,
         _route_system_info_command,
         _route_system_command,
         _route_download_command,
@@ -1480,6 +1815,20 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
         or _FRIDAY_SLEEP_RE.match(normalized)
     ):
         return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
+
+    # Reminder commands must be checked BEFORE negation — "cancel reminder X"
+    # would be swallowed by the ^cancel\s+ negation prefix otherwise.
+    # Only bypass negation when "reminder/alarm/timer" is explicitly mentioned
+    # so generic "cancel search for cats" still falls through to negation.
+    if (
+        _REMINDER_CANCEL_UNAMBIGUOUS_RE.match(normalized)
+        or _REMINDER_LIST_RE.match(normalized)
+        or _REMINDER_SET_RE.match(normalized)
+        or _TIMER_RE.match(normalized)
+    ):
+        route = _route_reminder_command(normalized)
+        if route:
+            return [route]
 
     # Reject negated whole-input commands ("don't shut down", "never restart")
     if is_negated_command(normalized):

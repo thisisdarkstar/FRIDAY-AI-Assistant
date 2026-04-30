@@ -547,7 +547,7 @@ function initSpeechRecognition() {
     const rec = new SpeechRecognition();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = 'en-US';
+    rec.lang = 'en-IN';
     noteSttActivity();
     
     rec.onresult = async (event) => {
