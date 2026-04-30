@@ -18,6 +18,7 @@ from backend.utils.friday_logging import (
     reset_request_id,
     set_request_id,
 )
+from backend.utils.voice_phrases import MEDIA_TOGGLE_COMMANDS, voice_phrase_policy
 
 configure_logging(log_file="friday.log")
 logger = logging.getLogger(__name__)
@@ -591,19 +592,6 @@ _voice_state = {
 }
 _voice_lock = threading.Lock()
 _voice_agent = None
-_MEDIA_TOGGLE_COMMANDS = {
-    "play",
-    "pause",
-    "resume",
-    "unpause",
-    "play pause",
-    "play or pause",
-    "toggle play pause",
-    "toggle playback",
-    "pause playback",
-    "resume playback",
-}
-
 def _init_voice_agent():
     """Initialize FRIDAY agent once"""
     global _voice_agent
@@ -637,7 +625,7 @@ def process_voice_command():
 
             tts_status = get_status()
             if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
-                if normalized_query in _MEDIA_TOGGLE_COMMANDS:
+                if normalized_query in MEDIA_TOGGLE_COMMANDS:
                     pass
                 else:
                     return jsonify({
@@ -780,7 +768,11 @@ def list_tts_voices():
     """Return the curated voice catalog."""
     try:
         from backend.core.tts import get_voices
-        return jsonify({'success': True, **get_voices()})
+        return jsonify({
+            'success': True,
+            **get_voices(),
+            'voice_phrase_policy': voice_phrase_policy(),
+        })
     except Exception as e:
         logger.exception("Voices error")
         return jsonify({'success': False, 'error': str(e)}), 500

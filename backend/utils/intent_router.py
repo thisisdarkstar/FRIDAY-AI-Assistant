@@ -9,6 +9,7 @@ import re
 from typing import Literal
 
 from backend.utils.voice_normalization import normalize_intent_text as _shared_normalize_intent_text
+from backend.utils.voice_phrases import FRIDAY_SLEEP_PHRASES
 
 
 COMMAND_SPLIT_RE = re.compile(
@@ -150,30 +151,6 @@ class SimpleIntentRoute:
     target: str | None
     normalized_text: str
     matched_rule: str
-
-
-FRIDAY_SLEEP_PHRASES: frozenset = frozenset({
-    "go to sleep", "friday go to sleep", "friday sleep", "sleep friday",
-    "go back to sleep", "goodnight", "good night", "friday goodnight",
-    "goodnight friday", "sleep now", "go to sleep now", "time to sleep",
-    "friday go to sleep now", "go back to sleep friday",
-    # Extended exact phrases
-    "stand by", "friday stand by", "stand by friday",
-    "stop listening", "stop listening friday",
-    "be quiet", "be quiet friday", "friday be quiet",
-    "go dormant", "enter sleep mode friday", "sleep mode friday",
-    "take a break", "take a break friday", "friday take a break",
-    "go quiet", "go quiet friday",
-    "you can rest", "rest now", "rest friday",
-    "i'm done for now", "im done for now", "done for now",
-    "snooze", "snooze friday",
-    # Additional variants
-    "thats all", "that's all", "thats all for now", "that's all for now",
-    "stop working", "stop working friday", "friday stop working",
-    "you can stop", "you can go to sleep", "you can rest now",
-    "finish for now", "done for today", "done for the day",
-    "go to rest", "go to rest friday", "rest mode",
-})
 
 # Regex for FRIDAY_SLEEP paraphrases that can't be covered by exact phrases.
 # Note: "stop" alone is in the negation prefix set, but "stop listening" is

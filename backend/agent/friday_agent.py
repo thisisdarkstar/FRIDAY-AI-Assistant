@@ -20,6 +20,10 @@ from backend.utils.intent_router import (
     FRIDAY_SLEEP_PHRASES,
     is_negated_command,
 )
+from backend.utils.voice_phrases import (
+    CONFIRMATION_AFFIRMATIVE as _CONFIRMATION_AFFIRMATIVE,
+    CONFIRMATION_NEGATIVE as _CONFIRMATION_NEGATIVE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,51 +86,6 @@ _ORDINAL_INDEX = {
     "fifth": 5,
     "5th": 5,
 }
-
-_CONFIRMATION_AFFIRMATIVE = frozenset({
-    "yes",
-    "yeah",
-    "yep",
-    "yup",
-    "confirm",
-    "confirmed",
-    "affirmative",
-    "do it",
-    "go ahead",
-    "go for it",
-    "proceed",
-    "execute",
-    "run it",
-    "sure",
-    "absolutely",
-    "definitely",
-})
-
-_CONFIRMATION_NEGATIVE = frozenset({
-    "no",
-    "nope",
-    "nah",
-    "dont",
-    "dont do it",
-    "do not",
-    "do not do it",
-    "dont proceed",
-    "do not proceed",
-    "dont execute",
-    "do not execute",
-    "negative",
-    "cancel",
-    "cancel it",
-    "cancel that",
-    "cancelled",
-    "abort",
-    "leave it",
-    "leave it be",
-    "never mind",
-    "nevermind",
-    "forget it",
-    "skip",
-})
 
 _CONFIRMATION_TOOL_LABELS = {
     "shutdown_pc": "shut down this computer",

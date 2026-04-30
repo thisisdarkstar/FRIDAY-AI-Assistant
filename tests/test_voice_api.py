@@ -158,6 +158,10 @@ class VoiceApiTests(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertIn("voices", data)
         self.assertGreaterEqual(len(data["voices"]), 1)
+        self.assertIn("voice_phrase_policy", data)
+        self.assertIn("pause", data["voice_phrase_policy"]["media_toggle_commands"])
+        self.assertIn("pause", data["voice_phrase_policy"]["tts_interrupt_phrases"])
+        self.assertNotIn("pause friday", data["voice_phrase_policy"]["friday_sleep_phrases"])
 
     def test_tts_status_route_returns_snapshot(self):
         response = self.client.get("/api/tts/status")

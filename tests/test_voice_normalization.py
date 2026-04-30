@@ -2,11 +2,14 @@ import unittest
 
 from backend.utils.voice_normalization import (
     analyze_transcript,
+    ACTION_SINGLE_WORDS,
     contains_wake_word,
     is_probable_tts_echo,
     is_tts_interrupt,
     normalize_transcript,
+    TTS_INTERRUPT_EXACT_PHRASES,
 )
+from backend.utils.voice_phrases import voice_phrase_policy
 
 
 class VoiceNormalizationTests(unittest.TestCase):
@@ -74,6 +77,13 @@ class VoiceNormalizationTests(unittest.TestCase):
         self.assertFalse(is_probable_tts_echo("quiet", reference))
         self.assertFalse(is_probable_tts_echo("quite", reference))
         self.assertFalse(is_probable_tts_echo("that's enough", reference))
+
+    def test_voice_phrase_policy_drives_normalization_constants(self):
+        policy = voice_phrase_policy()
+        self.assertEqual(set(policy["tts_interrupt_phrases"]), set(TTS_INTERRUPT_EXACT_PHRASES))
+        self.assertEqual(set(policy["action_single_words"]), set(ACTION_SINGLE_WORDS))
+        self.assertIn("pause", policy["media_toggle_commands"])
+        self.assertNotIn("pause friday", policy["friday_sleep_phrases"])
 
 
 if __name__ == "__main__":
