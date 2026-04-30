@@ -549,7 +549,10 @@ class SearchManager:
         """Wikipedia search remains a dedicated encyclopedia lookup."""
         try:
             import wikipedia
+        except ImportError:
+            return {"success": False, "error": "wikipedia package not installed — run: pip install wikipedia"}
 
+        try:
             wikipedia.set_lang("en")
             page = wikipedia.page(query)
             summary = wikipedia.summary(query, sentences=sentences)

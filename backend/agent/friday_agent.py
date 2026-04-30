@@ -20,6 +20,10 @@ from backend.utils.intent_router import (
     FRIDAY_SLEEP_PHRASES,
     is_negated_command,
 )
+from backend.utils.voice_phrases import (
+    CONFIRMATION_AFFIRMATIVE as _CONFIRMATION_AFFIRMATIVE,
+    CONFIRMATION_NEGATIVE as _CONFIRMATION_NEGATIVE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,51 +86,6 @@ _ORDINAL_INDEX = {
     "fifth": 5,
     "5th": 5,
 }
-
-_CONFIRMATION_AFFIRMATIVE = frozenset({
-    "yes",
-    "yeah",
-    "yep",
-    "yup",
-    "confirm",
-    "confirmed",
-    "affirmative",
-    "do it",
-    "go ahead",
-    "go for it",
-    "proceed",
-    "execute",
-    "run it",
-    "sure",
-    "absolutely",
-    "definitely",
-})
-
-_CONFIRMATION_NEGATIVE = frozenset({
-    "no",
-    "nope",
-    "nah",
-    "dont",
-    "dont do it",
-    "do not",
-    "do not do it",
-    "dont proceed",
-    "do not proceed",
-    "dont execute",
-    "do not execute",
-    "negative",
-    "cancel",
-    "cancel it",
-    "cancel that",
-    "cancelled",
-    "abort",
-    "leave it",
-    "leave it be",
-    "never mind",
-    "nevermind",
-    "forget it",
-    "skip",
-})
 
 _CONFIRMATION_TOOL_LABELS = {
     "shutdown_pc": "shut down this computer",
@@ -200,7 +159,7 @@ class FridayAgent:
         # Don't initialize LLM client here - lazy load
         self._llm_client = None
         self._chatbot = None
-        self._agent = None
+        self._agent = None  # reserved for future complex-task agent
         self._tools = {}
         
     @staticmethod
@@ -297,29 +256,6 @@ class FridayAgent:
             from backend.core.chatbot import FridayBot
             self._chatbot = FridayBot(self.config)
         return self._chatbot
-    
-    @property
-    def smolagent(self):
-        """Lazy load smolagent for complex tasks."""
-        if self._agent is None:
-            from smolagents import CodeAgent, LiteLLMModel
-            from smolagents import DuckDuckGoSearchTool, WikipediaSearchTool, PythonInterpreterTool
-            
-            # Use LLM config for smolagent
-            model_config = self.llm_config.get_smolagents_model_config()
-            model_config["num_ctx"] = 8192
-            
-            model = LiteLLMModel(**model_config)
-            
-            self._agent = CodeAgent(
-                tools=[
-                    PythonInterpreterTool(),
-                    DuckDuckGoSearchTool(),
-                    WikipediaSearchTool(),
-                ],
-                model=model
-            )
-        return self._agent
     
     def process(self, user_input: str, source: str = "text", return_intent: bool = False, stream: bool = False):
         """
@@ -490,6 +426,16 @@ class FridayAgent:
         if action.startswith("realtime "):
             return self._handle_realtime(action.replace("realtime", "", 1).strip())
 
+        if action.startswith("weather"):
+            city = action[len("weather"):].strip()
+            return self._handle_weather(city)
+
+        if action.startswith("memory "):
+            return self._handle_memory_recall(action[len("memory "):].strip())
+
+        if action.startswith("reminder "):
+            return self._handle_reminder(action[len("reminder "):].strip())
+
         if action in {"system get_date", "system get_day"}:
             return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
 
@@ -574,6 +520,10 @@ class FridayAgent:
 
         if action.startswith("code "):
             return self._handle_code(action[len("code "):].strip())
+
+        if action.startswith("weather"):
+            city = action[len("weather"):].strip()
+            return self._handle_weather(city)
 
         return self._dispatch_or_legacy(action)
 
@@ -738,6 +688,110 @@ class FridayAgent:
             return f"Today is {day_str}."
         return f"The current time is {time_str}."
     
+    def _handle_reminder(self, action: str) -> str:
+        """Handle reminder/timer set, list, and cancel commands."""
+        from backend.tools.reminders import (
+            add_reminder, list_reminders, cancel_reminder, parse_reminder_time,
+        )
+        from datetime import datetime
+
+        al = action.lower().strip()
+
+        # --- list ---
+        if al == "list":
+            pending = list_reminders()
+            if not pending:
+                return "No pending reminders, Boss."
+            lines = []
+            for r in pending:
+                try:
+                    fire_at = datetime.fromisoformat(r["fire_at"])
+                    time_str = fire_at.strftime("%I:%M %p, %b %d")
+                except Exception:
+                    time_str = r.get("fire_at", "?")
+                lines.append(f"• {r['message']} — {time_str}")
+            return "Pending reminders:\n" + "\n".join(lines)
+
+        # --- cancel ---
+        if al.startswith("cancel "):
+            ref = action[len("cancel "):].strip()
+            pending = list_reminders()
+            # Try matching by id prefix or message keyword
+            target = next(
+                (r for r in pending if r["id"].startswith(ref) or ref.lower() in r["message"].lower()),
+                None,
+            )
+            if not target:
+                return f"No reminder matching '{ref}' found, Boss."
+            cancel_reminder(target["id"])
+            return f"Cancelled reminder: {target['message']}."
+
+        # --- set / set_timer: parse the full original text for time ---
+        raw = action
+        if raw.lower().startswith("set_timer "):
+            raw = raw[len("set_timer "):]
+        elif raw.lower().startswith("set "):
+            raw = raw[len("set "):]
+
+        fire_at = parse_reminder_time(raw)
+        if not fire_at:
+            return (
+                "I couldn't figure out the time for that reminder, Boss. "
+                "Try: 'remind me to call John in 30 minutes' or 'set alarm at 9am'."
+            )
+
+        # Extract the message — strip time/trigger words
+        import re as _re
+        message = _re.sub(
+            r"\s*(in\s+\d+\s+(?:second|minute|hour|day)s?|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*",
+            " ", raw, flags=_re.IGNORECASE,
+        ).strip()
+        message = _re.sub(
+            r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+)?|"
+            r"remind\s+me\s+(?:to\s+)?|timer\s+for\s+)",
+            "", message, flags=_re.IGNORECASE,
+        ).strip() or raw.strip()
+
+        reminder = add_reminder(message, fire_at)
+        time_str = fire_at.strftime("%I:%M %p")
+        delta_s = (fire_at - datetime.now()).total_seconds()
+        if delta_s < 3600:
+            delta_str = f"in {int(delta_s // 60)} minute(s)"
+        else:
+            delta_str = f"at {time_str}"
+        return f"Reminder set {delta_str}: '{message}'. ID: {reminder['id']}."
+
+    def _handle_memory_recall(self, action: str) -> str:
+        """Handle memory recall commands — recent history or keyword search."""
+        if action.startswith("search "):
+            topic = action[len("search "):].strip()
+            matches = self._mem.find_past_conversation(topic, limit=5)
+            if not matches:
+                return f"I don't have any record of us discussing '{topic}', Boss."
+            lines = []
+            for entry in matches:
+                role = entry.get("role", "")
+                content = str(entry.get("content", ""))[:120].replace("\n", " ")
+                if role == "user":
+                    lines.append(f"You asked: {content}")
+                elif role == "assistant":
+                    lines.append(f"I said: {content}")
+            return "Here's what I found:\n" + "\n".join(lines)
+
+        # Default: return recent exchanges
+        recent = self._mem.recent_interactions(limit=6)
+        if not recent:
+            return "No conversation history yet this session, Boss."
+        lines = []
+        for entry in recent:
+            role = entry.get("role", "")
+            content = str(entry.get("content", ""))[:100].replace("\n", " ")
+            if role == "user":
+                lines.append(f"You: {content}")
+            elif role == "assistant":
+                lines.append(f"Me: {content}")
+        return "Here's what we talked about recently:\n" + "\n".join(lines)
+
     def _handle_weather(self, query: str) -> str:
         """Handle weather queries - free using wttr.in"""
         import requests
@@ -1241,30 +1295,6 @@ class FridayAgent:
         
         return f"No videos found. {result.get('error', '')}"
     
-    def _handle_image(self, prompt: str) -> str:
-        """Handle image generation."""
-        # Placeholder for image generation integration
-        return f"Image generation for '{prompt}' - Feature coming soon."
-    
-    def _handle_play(self, query: str) -> str:
-        """Handle media playback."""
-        # Could integrate with Spotify, YouTube, etc.
-        # For now, route to YouTube
-        return self._handle_youtube(query)
-    
-    def _handle_complex(self, query: str) -> str:
-        """Handle complex multi-step tasks using smolagent."""
-        try:
-            result = self.smolagent.run(query)
-            return str(result)
-        except Exception as e:
-            logger.exception("Agent error")
-            return f"Agent error: {str(e)}. Falling back to chatbot."
-    
-    def _handle_content(self, query: str) -> str:
-        """Handle content creation (writing)."""
-        return self._handle_chat(query)
-    
     def _handle_window(self, action: str) -> str:
         """Handle window management commands."""
         from backend.tools.window import (
@@ -1639,9 +1669,60 @@ class FridayAgent:
         for_speech = getattr(self, '_last_source', 'text') == 'voice'
         return self._summarize_download_candidates(result.get("candidates", []), for_speech=for_speech)
     
+    def _generate_for_typing(self, prompt: str) -> str:
+        """Generate text to be typed: augment with wiki context when the prompt is research-based."""
+        from backend.core.llm import chat_completion
+        from backend.tools.search import wikipedia_search
+
+        p = prompt.lower()
+        context = ""
+
+        # Research-heavy prompts: try to get wiki context first.
+        # "about X", "history of X", "overview of X", "summary of X", "explanation of X"
+        research_triggers = ("about ", "history of ", "overview of ", "summary of ",
+                             "explanation of ", "explain ", "what is ", "who is ")
+        is_research = any(p.startswith(t) or f" {t}" in p for t in research_triggers)
+
+        if is_research:
+            # Extract the core topic by stripping common lead-ins
+            topic = p
+            for lead in ("about the ", "about ", "the history of ", "history of ",
+                         "summary of ", "overview of ", "explanation of ",
+                         "explain ", "what is ", "who is "):
+                if topic.startswith(lead):
+                    topic = topic[len(lead):]
+                    break
+            # Strip trailing qualifiers like "in detail", "briefly", etc.
+            topic = re.sub(r"\s+(?:briefly|in detail|in short|in brief)\s*$", "", topic.strip())
+            wiki = wikipedia_search(topic)
+            if wiki.get("success"):
+                context = f"Reference information: {wiki['summary']}\n\n"
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a writing assistant. The user wants you to generate text they will type "
+                    "into their computer. Return ONLY the final text — no preamble, no explanation, "
+                    "no 'Here is your email:' prefix. No markdown unless the user explicitly asks for it. "
+                    "Be concise and natural."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"{context}Write the following for me to type: {prompt}",
+            },
+        ]
+        result = chat_completion(messages=messages, temperature=0.7, max_tokens=1500, stream=False)
+        return (result or "").strip()
+
     def _handle_automation(self, action: str) -> str:
-        """Handle keyboard automation — safe hotkeys only. Mouse and type_text are blocked."""
-        from backend.tools.automation import press_hotkey
+        """Handle keyboard hotkeys and GUI automation (click, type, scroll, find-click)."""
+        from backend.tools.automation import (
+            press_hotkey, press_key,
+            mouse_click, mouse_double_click, mouse_right_click, mouse_move,
+            type_text, type_via_clipboard, mouse_scroll, find_and_click,
+        )
 
         _SAFE_HOTKEYS: dict[str, tuple] = {
             "ctrl+c": ("ctrl", "c"),
@@ -1661,33 +1742,93 @@ class FridayAgent:
             "win+l": ("win", "l"),
             "win+d": ("win", "d"),
             "win+shift+s": ("win", "shift", "s"),
+            "space": ("space",),
         }
 
-        action_lower = action.lower().strip()
+        a = action.strip()
+        al = a.lower()
 
-        # Block mouse/type actions regardless of how they arrive
-        if any(w in action_lower for w in ("click", "move", "drag", "type", "write", "scroll")):
-            return (
-                "Mouse and text-input automation commands are not available via voice. "
-                "Use a keyboard shortcut instead."
-            )
+        # type text — literal
+        if al.startswith("type_text "):
+            text = a[len("type_text "):].strip()
+            result = type_text(text, interval=0.02)
+            return f"Typed: {text}" if result.get("success") else f"Type failed: {result.get('error')}"
 
-        # Expect "hotkey <combo>" from the router
-        combo = action_lower
-        if combo.startswith("hotkey "):
-            combo = combo[len("hotkey "):].strip()
-        if combo.startswith("press_hotkey "):
-            combo = combo[len("press_hotkey "):].strip()
+        # type generate — LLM/wiki-backed content, pasted via clipboard for speed
+        if al.startswith("type_generate "):
+            prompt = a[len("type_generate "):].strip()
+            generated = self._generate_for_typing(prompt)
+            if not generated:
+                return "Could not generate text — LLM returned an empty response."
+            result = type_via_clipboard(generated)
+            if result.get("success"):
+                preview = generated[:60].replace("\n", " ")
+                return f"Generated and typed ({len(generated)} chars): {preview}{'...' if len(generated) > 60 else ''}"
+            return f"Generated text but paste failed: {result.get('error')}"
 
+        # mouse click / double-click / right-click / move — with optional x y coords
+        for prefix, fn, label in [
+            ("mouse_double_click", mouse_double_click, "Double-clicked"),
+            ("mouse_right_click",  mouse_right_click,  "Right-clicked"),
+            ("mouse_click",        mouse_click,         "Clicked"),
+            ("mouse_move",         mouse_move,          "Moved mouse to"),
+        ]:
+            if al.startswith(prefix):
+                rest = a[len(prefix):].strip()
+                parts = rest.split()
+                try:
+                    x, y = int(parts[0]), int(parts[1])
+                    result = fn(x, y)
+                    return f"{label} ({x}, {y})." if result.get("success") else f"Action failed: {result.get('error')}"
+                except (IndexError, ValueError):
+                    result = fn()
+                    return f"{label}." if result.get("success") else f"Action failed: {result.get('error')}"
+
+        # scroll
+        if al.startswith("mouse_scroll "):
+            parts = al[len("mouse_scroll "):].split()
+            direction = parts[0] if parts else "down"
+            try:
+                clicks = int(parts[1]) if len(parts) > 1 else 3
+            except ValueError:
+                clicks = 3
+            result = mouse_scroll(direction, clicks)
+            return f"Scrolled {direction}." if result.get("success") else f"Scroll failed: {result.get('error')}"
+
+        # OCR find-and-click
+        for prefix, kwargs, label in [
+            ("find_double_click ", {"double_click": True}, "Double-clicked on"),
+            ("find_right_click ",  {"right_click": True},  "Right-clicked on"),
+            ("find_click ",        {},                      "Clicked on"),
+        ]:
+            if al.startswith(prefix):
+                target = a[len(prefix):].strip()
+                result = find_and_click(target, **kwargs)
+                if result.get("success"):
+                    return f"{label} '{target}' at ({result['x']}, {result['y']})."
+                return f"Could not find '{target}' on screen: {result.get('error')}"
+
+        # press single key
+        if al.startswith("press_key "):
+            key = al[len("press_key "):].strip()
+            result = press_key(key)
+            return f"Pressed {key}." if result.get("success") else f"Key failed: {result.get('error')}"
+
+        # hotkeys (safe list)
+        combo = al
+        for pfx in ("hotkey ", "press_hotkey "):
+            if combo.startswith(pfx):
+                combo = combo[len(pfx):].strip()
+                break
         keys = _SAFE_HOTKEYS.get(combo)
         if keys:
             result = press_hotkey(*keys)
-            label = combo.upper()
-            return f"Pressed {label}." if result.get("success") else f"Hotkey failed: {result.get('error')}"
+            return f"Pressed {combo.upper()}." if result.get("success") else f"Hotkey failed: {result.get('error')}"
 
         return (
-            f"Hotkey '{combo}' is not in the allowed list. "
-            "Supported: ctrl+c/v/z/a/s/f/n, alt+tab, win+l, and more."
+            f"Automation command '{action}' not recognised. "
+            "Supported: type <text>, click, double click, right click, "
+            "click on <element>, scroll up/down, press ctrl+c, etc."
         )
     
     def _handle_code(self, query: str) -> str:
@@ -1737,12 +1878,18 @@ class FridayAgent:
         """
         from backend.core.llm import chat_completion
         from backend.utils.prompts import FRIDAY_PERSONA
+        from backend.core.user_profile import get_profile
         from datetime import datetime
-        
+
         now = datetime.now()
         current_date = now.strftime("%A, %B %d, %Y")
         current_time = now.strftime("%I:%M %p")
-        
+
+        profile_snippet = get_profile().context_snippet()
+        persona = FRIDAY_PERSONA
+        if profile_snippet:
+            persona = persona.rstrip() + f"\n\n{profile_snippet}"
+
         tool_context = f"""
 Current Date/Time: {current_date} at {current_time}
 
@@ -1801,7 +1948,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
 """
         
         messages = [
-            {"role": "system", "content": FRIDAY_PERSONA + "\n\n" + tool_context},
+            {"role": "system", "content": persona + "\n\n" + tool_context},
             {"role": "user", "content": query}
         ]
         
@@ -2222,8 +2369,41 @@ If uncertain what to do, ask for clarification or respond conversationally.
         # Unknown action
         return None
     
+    def _handle_remember(self, text: str) -> str | None:
+        """Check for explicit remember/forget commands and act on them. Returns response or None."""
+        from backend.core.user_profile import get_profile, try_extract_remember, try_extract_forget
+        profile = get_profile()
+
+        result = try_extract_remember(text)
+        if result:
+            key, value = result
+            profile.set(key, value)
+            label = key.replace("_", " ")
+            return f"Got it, Boss. I'll remember your {label} is {value}."
+
+        key = try_extract_forget(text)
+        if key:
+            if profile.forget(key):
+                return f"Done — I've forgotten your {key.replace('_', ' ')}, Boss."
+            return f"I don't have anything stored for '{key.replace('_', ' ')}', Boss."
+
+        # "what do you know about me" / "show my profile"
+        tl = text.lower().strip()
+        if any(p in tl for p in ("what do you know about me", "show my profile", "my profile", "what have you remembered")):
+            prefs = profile.all()
+            if not prefs:
+                return "I don't have any preferences saved for you yet, Boss."
+            lines = [f"  - {k.replace('_', ' ')}: {v}" for k, v in prefs.items()]
+            return "Here's what I know about you, Boss:\n" + "\n".join(lines)
+
+        return None
+
     def _handle_chat(self, query: str) -> str:
         """Handle general conversation."""
+        # Check for remember/forget before passing to chatbot
+        remember_response = self._handle_remember(query)
+        if remember_response is not None:
+            return remember_response
         try:
             response = self.chatbot.chat(query, stream=False)
             return response if response else "No response."

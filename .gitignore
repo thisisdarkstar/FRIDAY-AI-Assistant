@@ -14,3 +14,4 @@ node_modules
 node_modules/*
 test
 .claude
+generate_project_md.py

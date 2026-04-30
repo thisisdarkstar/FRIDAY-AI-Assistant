@@ -29,9 +29,11 @@ ddgs
 asyncio
 lxml
 wikipedia-api
+wikipedia>=1.4.0
 opencv-python
 mediapipe==0.10.9
 pyautogui
+pytesseract>=0.3.10
 edge-tts
 pygame
 comtypes
@@ -45,3 +47,4 @@ yt-dlp
 pyperclip
 flask>=3.0.0
 flask-cors>=4.0.0
+win10toast>=0.9

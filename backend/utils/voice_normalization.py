@@ -7,15 +7,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-
-WAKE_WORD = "friday"
-WAKE_WORD_VARIANTS = (
-    "friday",
-    "fridai",
-    "frieday",
-    "fridy",
-    "fridae",
-    "fridday",
+from backend.utils.voice_phrases import (
+    ACTION_SINGLE_WORDS,
+    INTERRUPT_ACTION_PREFIXES as _INTERRUPT_ACTION_PREFIXES,
+    INTERRUPT_STOP_OBJECTS as _INTERRUPT_STOP_OBJECTS,
+    TTS_INTERRUPT_EXACT_PHRASES,
+    WAKE_WORD,
+    WAKE_WORD_VARIANTS,
 )
 
 SHARED_CORRECTIONS = {
@@ -64,6 +62,18 @@ VOICE_ONLY_CORRECTIONS = {
     "exit whats app": "close whatsapp",
     "be quite": "be quiet",
     "quite please": "quiet please",
+    # Indian English mishears for "type"
+    "tipe ": "type ",
+    "taipe ": "type ",
+    "tipe": "type",
+    "taipe": "type",
+    # Indian English mishears for "click"
+    "kleek": "click",
+    "klik": "click",
+    "clik": "click",
+    # Indian English mishears for "scroll"
+    "scrol ": "scroll ",
+    "skrol ": "scroll ",
     "stop reading this": "stop reading this",
     "dont read this": "dont read this",
     "do not read this": "dont read this",
@@ -113,54 +123,6 @@ ACKNOWLEDGMENT_PHRASES = {
     "i see",
 }
 
-ACTION_SINGLE_WORDS = {
-    "open",
-    "close",
-    "stop",
-    "delete",
-    "screenshot",
-    "whatsapp",
-    "chrome",
-    "edge",
-    "camera",
-}
-
-TTS_INTERRUPT_EXACT_PHRASES = {
-    "stop",
-    "stop please",
-    "stop now",
-    "stop right now",
-    "stop it",
-    "just stop",
-    "stop talking",
-    "stop speaking",
-    "stop reading",
-    "stop reading this",
-    "stop reading that",
-    "dont read this",
-    "dont read that",
-    "dont say this",
-    "dont say that",
-    "quiet",
-    "quit",
-    "quite",
-    "quiet please",
-    "be quiet",
-    "be quiet please",
-    "shut up",
-    "silence",
-    "pause",
-    "shh",
-    "enough",
-    "thats enough",
-    "that is enough",
-    "stop tts",
-    "stop voice",
-    "stop the voice",
-    "stop talking please",
-    "stop speaking please",
-}
-
 _INTERRUPT_PREFIX_RE = re.compile(
     r"^(?:(?:hey\s+)?friday|ok(?:ay)?|please|can\s+you|could\s+you|would\s+you|will\s+you|just)\s+",
     re.IGNORECASE,
@@ -169,19 +131,6 @@ _INTERRUPT_SUFFIX_RE = re.compile(
     r"\s+(?:please|friday|boss|now|right\s+now|for\s+now|for\s+a\s+second)$",
     re.IGNORECASE,
 )
-_INTERRUPT_STOP_OBJECTS = {
-    "reading",
-    "reading this",
-    "reading that",
-    "talking",
-    "speaking",
-    "voice",
-    "the voice",
-    "tts",
-    "this",
-    "that",
-}
-_INTERRUPT_ACTION_PREFIXES = ("stop", "quiet", "pause", "silence", "shh")
 
 
 @dataclass(frozen=True)

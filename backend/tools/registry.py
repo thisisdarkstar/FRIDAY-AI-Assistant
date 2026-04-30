@@ -283,6 +283,8 @@ def register_all_tools():
     registry.register("type_text", automation.type_text, "Type text", "automation")
     registry.register("press_key", automation.press_key, "Press key", "automation")
     registry.register("press_hotkey", automation.press_hotkey, "Press hotkey", "automation")
+    registry.register("mouse_scroll", automation.mouse_scroll, "Scroll mouse wheel", "automation")
+    registry.register("find_and_click", automation.find_and_click, "OCR find text and click it", "automation")
     
     # Files
     from backend.tools import files
