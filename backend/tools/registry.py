@@ -22,7 +22,13 @@ class ToolResult(BaseModel):
     
     def __str__(self) -> str:
         if not self.success:
-            return f"Error: {self.error}"
+            err = self.error or "Unknown error"
+            # Hide raw Python internals — show a clean message instead.
+            if "missing" in err and "required positional argument" in err:
+                return "I need more information to do that. Could you be more specific?"
+            if "object is not callable" in err or "has no attribute" in err:
+                return "Something went wrong internally. Please try again."
+            return f"Sorry, that didn't work: {err}"
         return self.output or "Action completed."
 
 
@@ -93,7 +99,7 @@ class Tool:
     def _generate_default_success_message(self, **kwargs) -> str:
         """Generate a natural language success message based on tool name and arguments."""
         name = self.name
-        
+
         # Application / URL tools
         if name in ("open_app", "launch_app"):
             app = kwargs.get("app_name") or kwargs.get("app") or "the application"
@@ -102,29 +108,110 @@ class Tool:
             app = kwargs.get("app_name") or kwargs.get("app") or "the application"
             return f"Closing {app}."
         if name == "open_url":
-            return "Opening the website."
-            
+            url = kwargs.get("url", "")
+            return f"Opening {url}." if url else "Opening the website."
+
         # Window management
-        if name == "minimize_window": return "Window minimized."
-        if name == "maximize_window": return "Window maximized."
+        if name == "minimize_window": return "Window minimised."
+        if name == "maximize_window": return "Window maximised."
+        if name == "restore_window": return "Window restored."
         if name == "close_window": return "Window closed."
         if name == "activate_app_by_name":
             app = kwargs.get("app_name") or "the application"
-            return f"Switching to {app}."
-        if name == "close_app_by_name":
+            return f"Switched to {app}."
+        if name in ("close_app_by_name", "close_app"):
             app = kwargs.get("app_name") or "the application"
-            return f"Closing {app}."
-            
+            return f"Closed {app}."
+        if name == "minimize_app_by_name":
+            app = kwargs.get("app_name") or "the application"
+            return f"Minimised {app}."
+        if name == "maximize_app_by_name":
+            app = kwargs.get("app_name") or "the application"
+            return f"Maximised {app}."
+        if name == "switch_to_app":
+            app = kwargs.get("app_name") or "the application"
+            return f"Switched to {app}."
+        if name == "switch_to_previous_app":
+            return "Switched to the previous app."
+
+        # Browser tab management
+        if name == "close_browser_tab": return "Tab closed."
+        if name == "open_new_browser_tab": return "New tab opened."
+        if name == "switch_browser_tab":
+            direction = kwargs.get("direction", "next")
+            return f"Switched to the {direction} tab."
+        if name == "switch_to_browser_tab":
+            number = kwargs.get("number", "")
+            return f"Switched to tab {number}." if number else "Switched tab."
+
         # System tools
         if name == "mute_audio":
-            is_mute = kwargs.get("mute", True)
-            return "Audio muted." if is_mute else "Audio unmuted."
-        if name == "lock_pc": return "PC locked."
+            return "Audio unmuted." if kwargs.get("mute") is False else "Audio muted."
+        if name == "lock_pc": return "Screen locked."
         if name == "sleep_pc": return "Putting the PC to sleep."
+        if name == "shutdown_pc": return "Shutting down."
+        if name == "restart_pc": return "Restarting."
+        if name == "hibernate_pc": return "Hibernating."
+        if name == "adjust_volume":
+            level = kwargs.get("level", "")
+            return f"Volume set to {level}%." if level != "" else "Volume adjusted."
+        if name == "adjust_brightness":
+            level = kwargs.get("level", "")
+            return f"Brightness set to {level}%." if level != "" else "Brightness adjusted."
+
+        # Screenshot tools
         if name == "take_screenshot": return "Screenshot taken."
-        
-        # Fallback
-        return "Success."
+        if name == "open_screenshot": return "Screenshot opened."
+        if name == "delete_screenshot": return "Screenshot deleted."
+        if name == "delete_all_screenshots": return "All screenshots deleted."
+
+        # Clipboard tools
+        if name == "write_clipboard": return "Copied to clipboard."
+        if name == "read_clipboard": return "Clipboard contents retrieved."
+        if name == "copy_file": return "File copied."
+        if name == "paste_file": return "File pasted."
+        if name == "select_all_files": return "All files selected."
+        if name == "delete_selected": return "Deleted selected items."
+
+        # Automation / GUI tools
+        if name == "mouse_click": return "Clicked."
+        if name == "mouse_double_click": return "Double clicked."
+        if name == "mouse_right_click": return "Right clicked."
+        if name == "mouse_move": return "Mouse moved."
+        if name == "mouse_scroll":
+            direction = kwargs.get("direction", "down")
+            return f"Scrolled {direction}."
+        if name == "find_and_click":
+            text = kwargs.get("text", "")
+            return f"Clicked on {text}." if text else "Clicked."
+        if name == "type_text": return "Done."
+        if name == "press_key":
+            key = kwargs.get("key", "")
+            return f"Pressed {key}." if key else "Key pressed."
+        if name == "press_hotkey":
+            keys = kwargs.get("keys", ())
+            combo = "+".join(str(k) for k in keys) if keys else ""
+            return f"Pressed {combo.upper()}." if combo else "Hotkey pressed."
+
+        # Search / download
+        if name == "search":
+            query = kwargs.get("query", "")
+            return f"Search results for '{query}' are ready." if query else "Search complete."
+        if name == "download_file":
+            return "Download started."
+
+        # File tools
+        if name == "open_file":
+            filename = kwargs.get("filename") or kwargs.get("path", "the file")
+            return f"Opened {filename}."
+        if name == "read_file_content":
+            return "File contents retrieved."
+        if name == "list_dir_contents":
+            return "Directory listing retrieved."
+
+        # Fallback — use the tool name to construct something readable
+        readable = name.replace("_", " ").capitalize()
+        return f"{readable} complete."
 
 
 class ToolRegistry:

@@ -8,7 +8,7 @@ import time
 logger = logging.getLogger(__name__)
 
 
-def mouse_click(x: int = None, y: int = None) -> dict:
+def mouse_click(x: int | None = None, y: int | None = None) -> dict:
     """Click at position or current position."""
     try:
         import pyautogui
@@ -21,7 +21,7 @@ def mouse_click(x: int = None, y: int = None) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def mouse_double_click(x: int = None, y: int = None) -> dict:
+def mouse_double_click(x: int | None = None, y: int | None = None) -> dict:
     """Double click at position."""
     try:
         import pyautogui
@@ -34,7 +34,7 @@ def mouse_double_click(x: int = None, y: int = None) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def mouse_right_click(x: int = None, y: int = None) -> dict:
+def mouse_right_click(x: int | None = None, y: int | None = None) -> dict:
     """Right click at position."""
     try:
         import pyautogui
@@ -99,8 +99,8 @@ def type_via_clipboard(text: str) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def mouse_scroll(direction: str = "down", clicks: int = 3) -> dict:
-    """Scroll mouse wheel. direction='up'|'down', clicks=number of scroll steps."""
+def mouse_scroll(direction: str = "down", clicks: int = 500) -> dict:
+    """Scroll mouse wheel. direction='up'|'down', clicks=scroll amount (default 500; user-specified counts are multiplied by 500)."""
     try:
         import pyautogui
         amount = clicks if direction.lower() == "up" else -clicks

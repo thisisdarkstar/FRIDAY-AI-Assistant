@@ -351,7 +351,7 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="previous_tab",
         )
 
-    number_match = re.fullmatch(r"(?:go\s+to|switch\s+to|open)\s+(?:the\s+)?(?:browser\s+)?tab\s+(?:number\s+)?(?P<number>\d{1,2})", text)
+    number_match = re.fullmatch(r"(?:go\s+to|switch\s+to|open|jump\s+to)\s+(?:the\s+)?(?:browser\s+)?tab\s+(?:no\.?\s+|number\s+|#\s*)?(?P<number>\d{1,2})", text)
     if number_match:
         number = number_match.group("number")
         return _make_route(
@@ -711,9 +711,9 @@ def _route_system_command(text: str) -> SimpleIntentRoute | None:
               "open my files", "open the files", "open file manager", "open the file manager", "file manager", "files"}:
         return _make_route(category="apps", canonical_action="open_app explorer", normalized_text=text, matched_rule="open_explorer")
 
-    if re.fullmatch(r"(?:mute|silence)(?:\s+(?:the\s+|my\s+|this\s+)?(?:audio|sound|volume|mic(?:rophone)?|it|everything))?", text):
+    if re.fullmatch(r"(?:system\s+)?(?:mute|silence)(?:\s+(?:the\s+|my\s+|this\s+)?(?:audio|sound|volume|mic(?:rophone)?|it|everything|system))?", text):
         return _make_route(category="system", canonical_action="system mute_audio", normalized_text=text, matched_rule="mute")
-    if re.fullmatch(r"un(?:mute|silence)(?:\s+(?:the\s+|my\s+|this\s+)?(?:audio|sound|volume|mic(?:rophone)?))?", text):
+    if re.fullmatch(r"(?:system\s+)?un(?:mute|silence)(?:\s+(?:the\s+|my\s+|this\s+)?(?:audio|sound|volume|mic(?:rophone)?|system))?", text):
         return _make_route(category="system", canonical_action="system unmute_audio", normalized_text=text, matched_rule="unmute")
 
     volume_match = re.fullmatch(r"(?:set\s+)?(?:the\s+|my\s+|this\s+)?volume(?:\s+to)?\s+(?P<level>\d{1,3})(?:\s*(?:%|percent))?", text)
@@ -1518,7 +1518,8 @@ def _route_gui_input_command(text: str) -> SimpleIntentRoute | None:
     m = _GUI_SCROLL_RE.match(text)
     if m:
         direction = m.group("dir").lower()
-        n = int(m.group("n") or 3)
+        raw_n = m.group("n")
+        n = int(raw_n) * 500 if raw_n else 500
         return _make_route(
             category="automation",
             canonical_action=f"automation mouse_scroll {direction} {n}",

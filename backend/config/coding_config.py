@@ -69,9 +69,6 @@ class CodingConfig:
             or os.getenv("LLM_MODEL", "")
         )
 
-        # Optional: separate lighter model just for plan mode
-        self._plan_model = os.getenv("CODING_PLAN_MODEL") or ""
-
         self._api_key = (
             os.getenv("CODING_API_KEY")
             or os.getenv("LLM_API_KEY")
@@ -104,8 +101,8 @@ class CodingConfig:
             self._model = self._default_model()
 
         logger.info(
-            "CodingConfig: provider=%s model=%s plan_model=%s",
-            self._provider, self._model, self._plan_model or "(same as model)",
+            "CodingConfig: provider=%s model=%s",
+            self._provider, self._model,
         )
 
     # ------------------------------------------------------------------
@@ -119,10 +116,6 @@ class CodingConfig:
     @property
     def model(self) -> str:
         return self._model
-
-    @property
-    def plan_model(self) -> str:
-        return self._plan_model or self._model
 
     @property
     def api_key(self) -> str:

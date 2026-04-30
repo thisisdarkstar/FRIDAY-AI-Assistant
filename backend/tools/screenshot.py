@@ -104,7 +104,7 @@ def list_screenshots() -> dict:
                     "created": stat.st_ctime,
                     "modified": stat.st_mtime,
                 })
-            except:
+            except Exception:
                 file_details.append({
                     "index": i + 1,
                     "name": f,
@@ -182,13 +182,13 @@ def take_picture() -> dict:
                 try:
                     subprocess.Popen(method, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     return {"success": True, "message": "Camera opened"}
-                except:
+                except Exception:
                     continue
             # Fallback - try shell execute
             try:
                 os.startfile("ms-camera:")
                 return {"success": True, "message": "Camera opened"}
-            except:
+            except Exception:
                 pass
             return {"success": True, "message": "Attempted to open camera"}
         else:

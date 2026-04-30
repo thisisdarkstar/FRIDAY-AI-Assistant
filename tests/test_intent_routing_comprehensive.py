@@ -1937,14 +1937,14 @@ class TestGUIAutomation:
     # ── n in scroll is parsed correctly ──
     def test_scroll_down_default_steps(self):
         actions = _routes("scroll down")
-        assert any("mouse_scroll down 3" in a for a in actions), (
-            f"scroll down default should be 3 steps, got {actions}"
+        assert any("mouse_scroll down 500" in a for a in actions), (
+            f"scroll down default should be 500, got {actions}"
         )
 
     def test_scroll_up_explicit_steps(self):
         actions = _routes("scroll up 5 times")
-        assert any("mouse_scroll up 5" in a for a in actions), (
-            f"scroll up 5 times should produce 5 steps, got {actions}"
+        assert any("mouse_scroll up 2500" in a for a in actions), (
+            f"scroll up 5 times should produce 2500 (5×500), got {actions}"
         )
 
     # ── GUI automation must NOT fire for conversational text ──

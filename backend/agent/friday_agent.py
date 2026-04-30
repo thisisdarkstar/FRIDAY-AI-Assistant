@@ -31,6 +31,14 @@ logger = logging.getLogger(__name__)
 # Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
 _last_meaningful_response: str = ""
 
+# Responses that should never be stored as "last meaningful response"
+# or recorded as an interaction (used in both process() and _remember_interaction()).
+_META_RESPONSES = frozenset({
+    "Reading the full response.",
+    "There is no previous response to read.",
+    "FRIDAY_SLEEP",
+})
+
 SAFE_BRAIN_ACTION_PREFIXES = (
     "open_app ",
     "close_app ",
@@ -229,7 +237,7 @@ class FridayAgent:
     def _remember_interaction(self, user_input: str, response: str, intent_name: str) -> None:
         if not user_input or not response or self._is_chat_intent(intent_name):
             return
-        if response in {"FRIDAY_SLEEP", "Reading the full response.", "There is no previous response to read."}:
+        if response in _META_RESPONSES:
             return
         try:
             self._mem.commit_interaction(user_input, response)
@@ -344,11 +352,6 @@ class FridayAgent:
             # Track the last meaningful response so "read the full response"
             # works from both voice and text command paths.
             global _last_meaningful_response
-            _META_RESPONSES = frozenset({
-                "Reading the full response.",
-                "There is no previous response to read.",
-                "FRIDAY_SLEEP",
-            })
             if response and response not in _META_RESPONSES:
                 _last_meaningful_response = response
                 logger.debug("[process] Stored last_meaningful_response (%d chars)", len(response))
@@ -374,7 +377,7 @@ class FridayAgent:
                 if result.startswith("CONFIRMATION_REQUIRED:"):
                     result = self._handle_confirmation_required(result, route.canonical_action)
                 responses.append(result)
-        return " | ".join(responses) if responses else "Action executed."
+        return " | ".join(responses) if responses else "Done."
 
     def _stream_response_chunks(self, response: str):
         """Yield response chunks suitable for low-latency TTS."""
@@ -741,15 +744,14 @@ class FridayAgent:
             )
 
         # Extract the message — strip time/trigger words
-        import re as _re
-        message = _re.sub(
+        message = re.sub(
             r"\s*(in\s+\d+\s+(?:second|minute|hour|day)s?|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*",
-            " ", raw, flags=_re.IGNORECASE,
+            " ", raw, flags=re.IGNORECASE,
         ).strip()
-        message = _re.sub(
+        message = re.sub(
             r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+)?|"
             r"remind\s+me\s+(?:to\s+)?|timer\s+for\s+)",
-            "", message, flags=_re.IGNORECASE,
+            "", message, flags=re.IGNORECASE,
         ).strip() or raw.strip()
 
         reminder = add_reminder(message, fire_at)
@@ -846,11 +848,11 @@ class FridayAgent:
         if any(w in action_lower for w in ["volume", "mute", "sound"]):
             if "unmute" in action_lower:
                 result = mute_audio(False)
-                return "Audio unmuted." if result.get("success") else "Failed to unmute."
-            
+                return "Audio unmuted." if result.get("success") else "Couldn't unmute the audio."
+
             if "mute" in action_lower:
                 result = mute_audio(True)
-                return "Audio muted." if result.get("success") else "Failed to mute."
+                return "Audio muted." if result.get("success") else "Couldn't mute the audio."
             
             # Parse volume level
             match = re.search(r'(\d+)', action)
@@ -868,9 +870,9 @@ class FridayAgent:
                 return (
                     f"Volume increased to {new_level}%."
                     if result.get("success")
-                    else f"Failed to increase volume.{_tool_error_suffix(result)}"
+                    else "Couldn't increase the volume."
                 )
-            
+
             if "decrease" in action_lower or "down" in action_lower or "quieter" in action_lower or "lower" in action_lower:
                 from backend.tools.system import get_volume_level
                 current = get_volume_level()
@@ -879,7 +881,7 @@ class FridayAgent:
                 return (
                     f"Volume decreased to {new_level}%."
                     if result.get("success")
-                    else f"Failed to decrease volume.{_tool_error_suffix(result)}"
+                    else "Couldn't decrease the volume."
                 )
         
         if "brightness" in action_lower or "brighten" in action_lower or "dim" in action_lower:
@@ -897,9 +899,9 @@ class FridayAgent:
                 return (
                     f"Brightness increased to {new_level}%."
                     if result.get("success")
-                    else f"Failed to increase brightness.{_tool_error_suffix(result)}"
+                    else "Couldn't increase the brightness."
                 )
-            
+
             if "decrease" in action_lower or "down" in action_lower or "dim" in action_lower or "darker" in action_lower:
                 from backend.tools.system import get_brightness_level
                 current = get_brightness_level()
@@ -908,7 +910,7 @@ class FridayAgent:
                 return (
                     f"Brightness decreased to {new_level}%."
                     if result.get("success")
-                    else f"Failed to decrease brightness.{_tool_error_suffix(result)}"
+                    else "Couldn't decrease the brightness."
 )
         
         # Check for confirmation-required actions
@@ -933,15 +935,18 @@ class FridayAgent:
             if any(phrase in action_lower for phrase in sleep_phrases):
                 return "FRIDAY_SLEEP"
             result = sleep_pc()
-            return "Putting the PC to sleep." if result.get("success") else "Failed to put the PC to sleep."
+            return "Putting the PC to sleep." if result.get("success") else "Couldn't put the PC to sleep."
         
         if "info" in action_lower or "system" in action_lower:
             info = system_info()
             if info.get("success"):
-                return (f"System: {info['platform']} | "
-                       f"CPU: {info['cpu_percent']}% | "
-                       f"RAM: {info['memory_percent']}% | "
-                       f"Battery: {info.get('battery', 'N/A')}%")
+                battery = info.get("battery")
+                battery_str = f", battery at {battery}%" if battery not in (None, "N/A") else ""
+                return (
+                    f"Running {info['platform']}. "
+                    f"CPU is at {info['cpu_percent']}%, "
+                    f"RAM at {info['memory_percent']}%{battery_str}."
+                )
         
         if action_lower == "get_time" or action_lower in ["time", "what time", "tell me the time"]:
             from datetime import datetime
@@ -1310,15 +1315,15 @@ class FridayAgent:
         # Browser tab operations
         if "close" in action_lower and ("tab" in action_lower or "browser" in action_lower):
             result = close_browser_tab()
-            return "Tab closed." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Tab closed." if result.get("success") else "That didn't work."
         
         if "next tab" in action_lower or ("switch" in action_lower and "next" in action_lower):
             result = switch_browser_tab("next")
-            return "Switched to next tab." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Switched to next tab." if result.get("success") else "That didn't work."
         
         if "previous tab" in action_lower or "prev tab" in action_lower or ("switch" in action_lower and "previous" in action_lower):
             result = switch_browser_tab("previous")
-            return "Switched to previous tab." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Switched to previous tab." if result.get("success") else "That didn't work."
         
         # "switch to tab 3" or "go to tab 3"
         import re
@@ -1326,14 +1331,14 @@ class FridayAgent:
         if tab_match:
             tab_num = int(tab_match.group(1))
             result = switch_to_browser_tab(tab_num)
-            return f"Switched to tab {tab_num}." if result.get("success") else f"Failed: {result.get('error')}"
+            return f"Switched to tab {tab_num}." if result.get("success") else "That didn't work."
         
         if "new tab" in action_lower or "open new tab" in action_lower:
             # Check if there's a URL in the action
             url_match = re.search(r'(https?://[^\s]+)', action)
             url = url_match.group(1) if url_match else ""
             result = open_new_browser_tab(url)
-            return "New tab opened." if result.get("success") else f"Failed: {result.get('error')}"
+            return "New tab opened." if result.get("success") else "That didn't work."
         
         # App-specific operations (minimize/maximize/close app by name)
         if "close" in action_lower and not "tab" in action_lower:
@@ -1343,7 +1348,7 @@ class FridayAgent:
                 app_name = app_match.group(1).strip()
                 if app_name and app_name not in ["window", "tab", "browser"]:
                     result = close_app_by_name(app_name)
-                    return f"Closed {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                    return f"Closed {app_name}." if result.get("success") else "That didn't work."
         
         if "minimize" in action_lower:
             app_match = re.search(r'minimize\s+(?:the\s+)?(.+?)(?:\s|$)', action_lower)
@@ -1351,7 +1356,7 @@ class FridayAgent:
                 app_name = app_match.group(1).strip()
                 if app_name and app_name not in ["window"]:
                     result = minimize_app_by_name(app_name)
-                    return f"Minimized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                    return f"Minimized {app_name}." if result.get("success") else "That didn't work."
         
         if "maximize" in action_lower or "expand" in action_lower:
             app_match = re.search(r'(?:maximize|expand)\s+(?:the\s+)?(.+?)(?:\s|$)', action_lower)
@@ -1359,20 +1364,20 @@ class FridayAgent:
                 app_name = app_match.group(1).strip()
                 if app_name and app_name not in ["window"]:
                     result = maximize_app_by_name(app_name)
-                    return f"Maximized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                    return f"Maximized {app_name}." if result.get("success") else "That didn't work."
         
         # General window operations
         if "minimize" in action_lower or "minimise" in action_lower:
             result = minimize_window()
-            return "Window minimized." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Window minimized." if result.get("success") else "That didn't work."
         
         if "maximize" in action_lower or "maximise" in action_lower or "expand" in action_lower:
             result = maximize_window()
-            return "Window maximized." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Window maximized." if result.get("success") else "That didn't work."
         
         if "close" in action_lower:
             result = close_window()
-            return "Window closed." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Window closed." if result.get("success") else "That didn't work."
         
         if "list" in action_lower or "show windows" in action_lower:
             windows = list_windows()
@@ -1395,15 +1400,15 @@ class FridayAgent:
                 app_name = app_match.group(1).strip()
                 if app_name:
                     result = activate_app_by_name(app_name)
-                    return f"Switched to {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                    return f"Switched to {app_name}." if result.get("success") else "That didn't work."
             else:
                 # Just "switch app" or "switch to next app"
                 result = switch_to_app()
-                return "Switched to next app." if result.get("success") else f"Failed: {result.get('error')}"
+                return "Switched to next app." if result.get("success") else "That didn't work."
         
         if "previous" in action_lower and ("app" in action_lower or "window" in action_lower):
             result = switch_to_previous_app()
-            return "Switched to previous app." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Switched to previous app." if result.get("success") else "That didn't work."
         
         return "Window command not recognized. Try: minimize, maximize, close, or list windows."
     
@@ -1423,7 +1428,7 @@ class FridayAgent:
                 self.last_screenshot_path = result.get("path")
                 open_screenshot()
                 return "Screenshot taken and opening."
-            return "Screenshot failed."
+            return "Couldn't take the screenshot."
         
         if "open_last" in action or (action == "screenshot open_last_screenshot"):
             result = open_screenshot()
@@ -1443,13 +1448,14 @@ class FridayAgent:
             result = delete_all_screenshots()
             if result.get("success"):
                 count = result.get("deleted", 0)
-                return f"Deleted {count} screenshot(s)."
-            return result.get("error", "Failed to delete screenshots.")
+                noun = "screenshot" if count == 1 else "screenshots"
+                return f"Deleted {count} {noun}."
+            return result.get("error", "Couldn't delete the screenshots.")
         
         # Delete screenshot - requires explicit "delete" + "screenshot"
         if "delete" in action_lower and "screenshot" in action_lower:
             result = delete_screenshot()
-            return "Screenshot deleted." if result.get("success") else "Failed to delete."
+            return "Screenshot deleted." if result.get("success") else "Couldn't delete the screenshot."
         
         # Open screenshot - requires explicit "open" + "screenshot"
         if "open" in action_lower and "screenshot" in action_lower:
@@ -1463,7 +1469,7 @@ class FridayAgent:
             result = take_screenshot()
             if result.get("success"):
                 return "Screenshot taken."
-            return "Screenshot failed."
+            return "Couldn't take the screenshot."
         
         # Default - don't take screenshot for ambiguous commands
         return "Did not take screenshot. Use 'take a screenshot' to capture."
@@ -1478,13 +1484,14 @@ class FridayAgent:
             if count == 0:
                 return "No screenshots found."
             
-            lines = [f"Found {count} screenshot(s):"]
+            noun = "screenshot" if count == 1 else "screenshots"
+            lines = [f"Found {count} {noun}:"]
             for f in files:
                 idx = f.get("index", "?")
                 name = f.get("name", "unknown")
                 lines.append(f"{idx}. {name}")
             return "\n".join(lines)
-        return "Failed to list screenshots."
+        return "Couldn't retrieve the screenshot list."
     
     def _handle_image(self, prompt: str) -> str:
         """Handle image generation - now also handles screenshots."""
@@ -1497,7 +1504,7 @@ class FridayAgent:
             result = take_screenshot()
             if result.get("success"):
                 return "Screenshot taken."
-            return "Screenshot failed."
+            return "Couldn't take the screenshot."
         
         return "Image generation feature coming soon."
     
@@ -1779,21 +1786,21 @@ class FridayAgent:
                 try:
                     x, y = int(parts[0]), int(parts[1])
                     result = fn(x, y)
-                    return f"{label} ({x}, {y})." if result.get("success") else f"Action failed: {result.get('error')}"
+                    return f"{label}." if result.get("success") else "That didn't work."
                 except (IndexError, ValueError):
                     result = fn()
-                    return f"{label}." if result.get("success") else f"Action failed: {result.get('error')}"
+                    return f"{label}." if result.get("success") else "That didn't work."
 
         # scroll
         if al.startswith("mouse_scroll "):
             parts = al[len("mouse_scroll "):].split()
             direction = parts[0] if parts else "down"
             try:
-                clicks = int(parts[1]) if len(parts) > 1 else 3
+                clicks = int(parts[1]) * 500 if len(parts) > 1 else 500
             except ValueError:
-                clicks = 3
+                clicks = 500
             result = mouse_scroll(direction, clicks)
-            return f"Scrolled {direction}." if result.get("success") else f"Scroll failed: {result.get('error')}"
+            return f"Scrolled {direction}." if result.get("success") else "Couldn't scroll."
 
         # OCR find-and-click
         for prefix, kwargs, label in [
@@ -1805,14 +1812,14 @@ class FridayAgent:
                 target = a[len(prefix):].strip()
                 result = find_and_click(target, **kwargs)
                 if result.get("success"):
-                    return f"{label} '{target}' at ({result['x']}, {result['y']})."
-                return f"Could not find '{target}' on screen: {result.get('error')}"
+                    return f"{label} '{target}'."
+                return f"Couldn't find '{target}' on screen."
 
         # press single key
         if al.startswith("press_key "):
             key = al[len("press_key "):].strip()
             result = press_key(key)
-            return f"Pressed {key}." if result.get("success") else f"Key failed: {result.get('error')}"
+            return f"Pressed {key}." if result.get("success") else f"Couldn't press {key}."
 
         # hotkeys (safe list)
         combo = al
@@ -1823,7 +1830,7 @@ class FridayAgent:
         keys = _SAFE_HOTKEYS.get(combo)
         if keys:
             result = press_hotkey(*keys)
-            return f"Pressed {combo.upper()}." if result.get("success") else f"Hotkey failed: {result.get('error')}"
+            return f"Pressed {combo.upper()}." if result.get("success") else f"Couldn't press {combo.upper()}."
 
         return (
             f"Automation command '{action}' not recognised. "
@@ -1831,26 +1838,25 @@ class FridayAgent:
             "click on <element>, scroll up/down, press ctrl+c, etc."
         )
     
+    # Matches "type [me/out/a/the] ..." at the start of a code request
+    _CODE_TYPE_RE = re.compile(
+        r"^type(?:\s+(?:me|out|up|a|an|the|this|some))?\s+",
+        re.IGNORECASE,
+    )
+
     def _handle_code(self, query: str) -> str:
-        """Handle code generation using the hybrid CodingAgent (plan / build modes)."""
+        """Generate code, execute it, auto-fix, then type at cursor or save to file."""
+        type_mode = bool(self._CODE_TYPE_RE.match(query))
         try:
             from backend.core.coding_agent import get_coding_agent
-            agent = get_coding_agent()
-            mode = agent.detect_mode(query)
-
-            if mode == "plan":
-                result = agent.plan(query)
-                if result.success:
-                    footer = (
-                        f"\n\n---\n*Plan saved to `{result.plan_file_path}`*"
-                        if result.plan_file_path else ""
-                    )
-                    return result.markdown + footer
-                return f"Could not generate plan: {result.error}"
-
-            # build mode
-            result = agent.build(query)
+            result = get_coding_agent().build(query)
             if result.success:
+                if type_mode:
+                    from backend.tools.automation import type_via_clipboard
+                    type_via_clipboard(result.code)
+                    suffix = f" ({result.attempts} attempts)" if result.attempts > 1 else ""
+                    return f"Done — typed the code at your cursor{suffix}."
+                # file mode
                 parts = [f"Done — saved to `{result.file_path}`."]
                 if result.attempts > 1:
                     parts.append(f"(Fixed on attempt {result.attempts}.)")
@@ -1862,11 +1868,7 @@ class FridayAgent:
                     preview += f"\n... ({len(lines) - 12} more lines)"
                 parts.append(f"\n```{result.language}\n{preview}\n```")
                 return "\n".join(parts)
-
-            return (
-                f"Build failed after {result.attempts} attempt(s). "
-                f"Error: {result.error}"
-            )
+            return f"Build failed: {result.error}"
         except Exception:
             logger.exception("_handle_code error")
             return self._handle_chat(query)
@@ -1990,7 +1992,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
             
             if responses:
                 return " | ".join(responses)
-            return "Action executed."
+            return "Done."
             
         except Exception:
             logger.exception("LLM handle error")
@@ -2046,60 +2048,60 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 from backend.tools.system import adjust_volume
                 level = int(match.group(1))
                 result = adjust_volume(level)
-                return f"Volume set to {level}%." if result.get("success") else "Failed."
-            
+                return f"Volume set to {level}%." if result.get("success") else "Couldn't adjust the volume."
+
             # Check for increase/decrease
             if "increase" in action_line.lower() or "up" in action_line.lower() or "louder" in action_line.lower():
                 from backend.tools.system import get_volume_level, adjust_volume
                 current = get_volume_level()
                 result = adjust_volume(min(100, current + 10))
-                return f"Volume increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
-            
+                return f"Volume increased to {min(100, current + 10)}%." if result.get("success") else "Couldn't increase the volume."
+
             if "decrease" in action_line.lower() or "down" in action_line.lower() or "quieter" in action_line.lower():
                 from backend.tools.system import get_volume_level, adjust_volume
                 current = get_volume_level()
                 result = adjust_volume(max(0, current - 10))
-                return f"Volume decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
+                return f"Volume decreased to {max(0, current - 10)}%." if result.get("success") else "Couldn't decrease the volume."
         
         if any(x in action_line.lower() for x in ["brightness", "adjust_brightness"]):
             if "maximum" in action_line.lower() or "max" in action_line.lower() or "full" in action_line.lower():
                 from backend.tools.system import adjust_brightness
                 result = adjust_brightness(100)
-                return f"Brightness set to 100%." if result.get("success") else "Failed."
+                return f"Brightness set to 100%." if result.get("success") else "Couldn't adjust the brightness."
             if "minimum" in action_line.lower() or "min" in action_line.lower() or "zero" in action_line.lower():
                 from backend.tools.system import adjust_brightness
                 result = adjust_brightness(0)
-                return f"Brightness set to 0%." if result.get("success") else "Failed."
+                return f"Brightness set to 0%." if result.get("success") else "Couldn't adjust the brightness."
             match = re.search(r'(\d+)', action_line)
             if match:
                 from backend.tools.system import adjust_brightness
                 level = int(match.group(1))
                 result = adjust_brightness(level)
-                return f"Brightness set to {level}%." if result.get("success") else "Failed."
-            
+                return f"Brightness set to {level}%." if result.get("success") else "Couldn't adjust the brightness."
+
             # Increase/decrease
             if "increase" in action_line.lower() or "up" in action_line.lower() or "brighter" in action_line.lower():
                 from backend.tools.system import get_brightness_level, adjust_brightness
                 current = get_brightness_level()
                 result = adjust_brightness(min(100, current + 10))
-                return f"Brightness increased to {min(100, current + 10)}%." if result.get("success") else "Failed."
-            
+                return f"Brightness increased to {min(100, current + 10)}%." if result.get("success") else "Couldn't increase the brightness."
+
             if "decrease" in action_line.lower() or "down" in action_line.lower() or "dim" in action_line.lower() or "darker" in action_line.lower():
                 from backend.tools.system import get_brightness_level, adjust_brightness
                 current = get_brightness_level()
                 result = adjust_brightness(max(0, current - 10))
-                return f"Brightness decreased to {max(0, current - 10)}%." if result.get("success") else "Failed."
+                return f"Brightness decreased to {max(0, current - 10)}%." if result.get("success") else "Couldn't decrease the brightness."
         
         # Mute/unmute
         if re.search(r"\bunmute\b", action_lower):
             from backend.tools.system import mute_audio
             result = mute_audio(False)
-            return "Audio unmuted." if result.get("success") else "Failed."
+            return "Audio unmuted." if result.get("success") else "Couldn't unmute the audio."
 
         if re.search(r"\bmute\b", action_lower):
             from backend.tools.system import mute_audio
             result = mute_audio(True)
-            return "Audio muted." if result.get("success") else "Failed."
+            return "Audio muted." if result.get("success") else "Couldn't mute the audio."
         
         if action_line.startswith("download "):
             return self._handle_download(action_line[len("download "):].strip())
@@ -2146,7 +2148,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
             result = take_screenshot()
             if result.get("success"):
                 return "Screenshot taken."
-            return "Screenshot failed."
+            return "Couldn't take the screenshot."
         
         # Open that / open downloaded file
         if action_line in {"open that", "open the file", "open downloaded", "open last download"}:
@@ -2174,7 +2176,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 try:
                     open_app(self.last_screenshot_path)
                     return "Opened last screenshot."
-                except:
+                except Exception:
                     pass
             
             # Otherwise take new screenshot and open
@@ -2185,7 +2187,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                     self.last_screenshot_path = path
                     open_app(path)
                     return f"Screenshot saved and opened."
-            return "Screenshot failed."
+            return "Couldn't take the screenshot."
         
         # Just open last screenshot
         if action_line == "open_last_screenshot":
@@ -2198,7 +2200,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 try:
                     open_app(self.last_screenshot_path)
                     return "Opened last screenshot."
-                except:
+                except Exception:
                     pass
             
             # Otherwise get latest from list
@@ -2220,7 +2222,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 if path:
                     self.last_screenshot_path = path
                     return "Screenshot taken."
-            return "Screenshot failed."
+            return "Couldn't take the screenshot."
         
         # Delete screenshot (most recent)
         if action_line == "delete_screenshot":
@@ -2228,7 +2230,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
             result = delete_screenshot()
             if result.get("success"):
                 return "Screenshot deleted."
-            return "Failed to delete screenshot."
+            return "Couldn't delete the screenshot."
         
         # Delete all screenshots
         if action_line == "delete_all_screenshots":
@@ -2236,7 +2238,8 @@ If uncertain what to do, ask for clarification or respond conversationally.
             result = delete_all_screenshots()
             if result.get("success"):
                 count = result.get("deleted", 0)
-                return f"Deleted {count} screenshot(s)."
+                noun = "screenshot" if count == 1 else "screenshots"
+                return f"Deleted {count} {noun}."
             return "Failed to delete screenshots."
         
         # List screenshots
@@ -2248,8 +2251,9 @@ If uncertain what to do, ask for clarification or respond conversationally.
                 count = result.get("count", 0)
                 if count == 0:
                     return "No screenshots found."
-                return f"Found {count} screenshot(s)."
-            return "Failed to list screenshots."
+                noun = "screenshot" if count == 1 else "screenshots"
+                return f"Found {count} {noun}."
+            return "Couldn't retrieve the screenshot list."
         
         # Open screenshot by name
         if action_line.startswith("open_screenshot ") or action_line.startswith("open "):
@@ -2273,25 +2277,25 @@ If uncertain what to do, ask for clarification or respond conversationally.
         if action_line.startswith("window close_browser_tab"):
             from backend.tools.window import close_browser_tab
             result = close_browser_tab()
-            return "Tab closed." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Tab closed." if result.get("success") else "That didn't work."
         
         if "window switch_browser_tab" in action_line:
             from backend.tools.window import switch_browser_tab
             direction = "next" if "next" in action_line else "previous"
             result = switch_browser_tab(direction)
-            return f"Switched to {direction} tab." if result.get("success") else f"Failed: {result.get('error')}"
+            return f"Switched to {direction} tab." if result.get("success") else "That didn't work."
         
         if action_line.startswith("window open_new_browser_tab"):
             from backend.tools.window import open_new_browser_tab
             result = open_new_browser_tab()
-            return "New tab opened." if result.get("success") else f"Failed: {result.get('error')}"
+            return "New tab opened." if result.get("success") else "That didn't work."
 
         if action_line.startswith("window switch_to_browser_tab "):
             tab_number = action_line.replace("window switch_to_browser_tab", "").strip()
             if tab_number.isdigit():
                 from backend.tools.window import switch_to_browser_tab
                 result = switch_to_browser_tab(int(tab_number))
-                return f"Switched to tab {tab_number}." if result.get("success") else f"Failed: {result.get('error')}"
+                return f"Switched to tab {tab_number}." if result.get("success") else "That didn't work."
         
         # Window operations - app control
         if action_line.startswith("window activate_app_by_name "):
@@ -2299,46 +2303,46 @@ If uncertain what to do, ask for clarification or respond conversationally.
             if app_name:
                 from backend.tools.window import activate_app_by_name
                 result = activate_app_by_name(app_name)
-                return f"Switched to {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                return f"Switched to {app_name}." if result.get("success") else "That didn't work."
         
         if action_line.startswith("window minimize_app_by_name "):
             app_name = action_line.replace("window minimize_app_by_name", "").strip()
             if app_name:
                 from backend.tools.window import minimize_app_by_name
                 result = minimize_app_by_name(app_name)
-                return f"Minimized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                return f"Minimized {app_name}." if result.get("success") else "That didn't work."
         
         if action_line.startswith("window maximize_app_by_name "):
             app_name = action_line.replace("window maximize_app_by_name", "").strip()
             if app_name:
                 from backend.tools.window import maximize_app_by_name
                 result = maximize_app_by_name(app_name)
-                return f"Maximized {app_name}." if result.get("success") else f"Failed: {result.get('error')}"
+                return f"Maximized {app_name}." if result.get("success") else "That didn't work."
         
         if action_line.startswith("window switch_to_app"):
             from backend.tools.window import switch_to_app
             result = switch_to_app()
-            return "Switched to next app." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Switched to next app." if result.get("success") else "That didn't work."
         
         if action_line.startswith("window switch_to_previous_app"):
             from backend.tools.window import switch_to_previous_app
             result = switch_to_previous_app()
-            return "Switched to previous app." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Switched to previous app." if result.get("success") else "That didn't work."
 
         if action_line == "window minimize_window":
             from backend.tools.window import minimize_window
             result = minimize_window()
-            return "Window minimized." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Window minimized." if result.get("success") else "That didn't work."
 
         if action_line == "window maximize_window":
             from backend.tools.window import maximize_window
             result = maximize_window()
-            return "Window maximized." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Window maximized." if result.get("success") else "That didn't work."
 
         if action_line == "window close_window":
             from backend.tools.window import close_window
             result = close_window()
-            return "Window closed." if result.get("success") else f"Failed: {result.get('error')}"
+            return "Window closed." if result.get("success") else "That didn't work."
 
         # System info
         if action_line.startswith("system_info") or "system info" in action_lower:
@@ -2364,7 +2368,7 @@ If uncertain what to do, ask for clarification or respond conversationally.
         if re.search(r"\bsleep\b", action_lower):
             from backend.tools.system import sleep_pc
             result = sleep_pc()
-            return "Putting the PC to sleep." if result.get("success") else "Failed."
+            return "Putting the PC to sleep." if result.get("success") else "Couldn't put the PC to sleep."
         
         # Unknown action
         return None
@@ -2406,10 +2410,10 @@ If uncertain what to do, ask for clarification or respond conversationally.
             return remember_response
         try:
             response = self.chatbot.chat(query, stream=False)
-            return response if response else "No response."
+            return response if response else "I didn't get a response. Please try again."
         except Exception as e:
             logger.exception("Chatbot error")
-            return f"I encountered an error: {str(e)}"
+            return "Something went wrong. Please try again."
 
 
 # Factory function

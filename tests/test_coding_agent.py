@@ -1,14 +1,12 @@
 """
-Smoke tests for the hybrid CodingAgent and CodingConfig.
+Smoke tests for CodingAgent and CodingConfig.
 
 Covers:
   - Config loads correctly from env vars
-  - Mode detection (plan vs build)
   - Language detection
   - Markdown fence stripping
-  - Step / dependency parsing from plan text
+  - Step / dependency parsing
   - Provider config generation (openai client, smolagents)
-  - Live plan call (skipped if LM Studio not reachable)
   - Live build call — simple Python snippet (skipped if LM Studio not reachable)
 """
 
@@ -51,17 +49,6 @@ class TestCodingConfig:
         from backend.config.coding_config import CodingConfig
         cfg = CodingConfig()
         assert cfg.model, "model should not be empty"
-
-    def test_plan_model_falls_back_to_model(self):
-        from backend.config.coding_config import CodingConfig
-        # Remove CODING_PLAN_MODEL to trigger fallback
-        old = os.environ.pop("CODING_PLAN_MODEL", None)
-        try:
-            cfg = CodingConfig()
-            assert cfg.plan_model == cfg.model
-        finally:
-            if old is not None:
-                os.environ["CODING_PLAN_MODEL"] = old
 
     def test_local_endpoint_default(self):
         from backend.config.coding_config import CodingConfig
@@ -138,22 +125,6 @@ class TestCodingAgentUnit:
         from backend.config.coding_config import CodingConfig
         return CodingAgent(CodingConfig())
 
-    # Mode detection
-    @pytest.mark.parametrize("query,expected", [
-        ("plan a web scraper for amazon", "plan"),
-        ("outline a REST API", "plan"),
-        ("how would you design a login system", "plan"),
-        ("breakdown a fibonacci program", "plan"),
-        ("write a python script to sort a list", "build"),
-        ("build a password generator", "build"),
-        ("create a javascript calculator", "build"),
-        ("make a batch file to clean temp files", "build"),
-        ("implement a linked list in python", "build"),
-        ("code a simple http server", "build"),
-    ])
-    def test_detect_mode(self, agent, query, expected):
-        assert agent.detect_mode(query) == expected
-
     # Language detection
     @pytest.mark.parametrize("query,expected", [
         ("write a python script", "python"),
@@ -180,28 +151,6 @@ class TestCodingAgentUnit:
     def test_strip_markdown_fences(self, agent, raw, expected):
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._strip_markdown_fences(raw) == expected
-
-    # Step parsing
-    def test_parse_steps(self, agent):
-        from backend.core.coding_agent import CodingAgent
-        md = "### Steps\n1. Set up project\n2. Write logic\n3. Test it"
-        steps = CodingAgent._parse_steps(md)
-        assert steps == ["Set up project", "Write logic", "Test it"]
-
-    def test_parse_steps_empty(self, agent):
-        from backend.core.coding_agent import CodingAgent
-        assert CodingAgent._parse_steps("no numbered list here") == []
-
-    # Dependency parsing
-    @pytest.mark.parametrize("md,expected", [
-        ("**Dependencies:** requests, beautifulsoup4", ["requests", "beautifulsoup4"]),
-        ("**Dependencies:** none", []),
-        ("**Dependencies:** N/A", []),
-        ("no dependency line", []),
-    ])
-    def test_parse_dependencies(self, agent, md, expected):
-        from backend.core.coding_agent import CodingAgent
-        assert CodingAgent._parse_dependencies(md) == expected
 
     # Lang ext mapping
     @pytest.mark.parametrize("lang,ext", [
@@ -234,24 +183,10 @@ class TestCodeIntentRouting:
         """Code queries should NOT be caught by route_simple_intents (they go to brain/LLM)."""
         from backend.utils.intent_router import route_simple_intents
         routes = route_simple_intents(query, source="text")
-        # Should return empty (code intent is handled by brain, not deterministic router)
         for r in routes:
             assert "code" not in r.canonical_action or r.matched_rule == "capabilities", (
                 f"Unexpected deterministic route for {query!r}: {r.canonical_action}"
             )
-
-    @pytest.mark.parametrize("query,expected_mode", [
-        ("plan a web scraper for amazon prices", "plan"),
-        ("outline a REST API", "plan"),
-        ("write a python fibonacci script", "build"),
-        ("build a password generator", "build"),
-        ("create a calculator in javascript", "build"),
-    ])
-    def test_coding_agent_mode_detection_for_intent_queries(self, query, expected_mode):
-        from backend.core.coding_agent import CodingAgent
-        from backend.config.coding_config import CodingConfig
-        agent = CodingAgent(CodingConfig())
-        assert agent.detect_mode(query) == expected_mode
 
 
 # ---------------------------------------------------------------------------
@@ -264,19 +199,6 @@ class TestLiveLLM:
         from backend.core.coding_agent import CodingAgent
         from backend.config.coding_config import CodingConfig
         return CodingAgent(CodingConfig())
-
-    @_LIVE
-    def test_plan_returns_markdown(self, agent):
-        result = agent.plan("plan a simple python script to print hello world")
-        assert result.success, f"plan failed: {result.error}"
-        assert result.markdown, "plan markdown should not be empty"
-        assert len(result.markdown) > 50, "plan is suspiciously short"
-
-    @_LIVE
-    def test_plan_detects_language(self, agent):
-        result = agent.plan("plan a javascript function to reverse a string")
-        assert result.success
-        assert result.language == "javascript"
 
     @_LIVE
     def test_build_simple_python(self, agent):

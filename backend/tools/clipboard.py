@@ -28,7 +28,7 @@ def read_clipboard() -> str:
             content = root.clipboard_get()
             root.destroy()
             return content
-        except:
+        except Exception:
             return ""
 
 

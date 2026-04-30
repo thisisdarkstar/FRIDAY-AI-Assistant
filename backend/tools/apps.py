@@ -232,7 +232,7 @@ class AppLauncher:
                         parts = line.strip().split(None, 1)
                         if len(parts) == 2:
                             return parts[1].strip()
-        except:
+        except Exception:
             pass
         return None
     
@@ -278,7 +278,7 @@ class AppLauncher:
             if app_id:
                 subprocess.run(["explorer.exe", f"shell:AppsFolder\\{app_id}"], check=False)
                 return {"success": True, "method": "UWP", "app": app_name, "app_id": app_id}
-        except:
+        except Exception:
             pass
         
         return {"success": False, "error": f"App not found: {app_name}"}
@@ -348,7 +348,7 @@ class AppManager:
             search_url = f"https://www.google.com/search?q={app_name.replace(' ', '+')}"
             webbrowser.open(search_url)
             return {"success": True, "method": "search", "app": app_name, "url": search_url}
-        except:
+        except Exception:
             pass
         
         return {"success": False, "error": f"Could not find: {app_name}"}
@@ -363,21 +363,21 @@ class AppManager:
                     try:
                         if app_name.lower() in proc.info['name'].lower():
                             proc.kill()
-                    except:
+                    except Exception:
                         continue
                 return {"success": True, "app": app_name}
-            except:
+            except Exception:
                 try:
                     subprocess.run(["taskkill", "/F", "/IM", f"{app_name}.exe"], timeout=5)
                     return {"success": True, "app": app_name}
-                except:
+                except Exception:
                     return {"success": False, "error": "Could not close"}
-        
+
         if IS_MAC:
             try:
                 subprocess.run(["osascript", "-e", f'tell app "{app_name}" to quit'], check=True)
                 return {"success": True, "app": app_name}
-            except:
+            except Exception:
                 pass
         
         return {"success": False, "error": "Platform not supported"}
@@ -399,16 +399,16 @@ class AppManager:
                     if 'photos' in name or 'microsoft.photos' in name:
                         proc.kill()
                         return {"success": True, "app": "photos"}
-                except:
+                except Exception:
                     continue
             
             # Also try to close by .exe name directly
             import subprocess
             try:
-                subprocess.run(['taskkill', '/F', '/IM', 'Microsoft.Photos.exe'], 
-                             capture_output=True, timeout=3)
+                subprocess.run(['taskkill', '/F', '/IM', 'Microsoft.Photos.exe'],
+                               capture_output=True, timeout=3)
                 return {"success": True, "app": "photos"}
-            except:
+            except Exception:
                 pass
             
             # If Photos not running, try to find any window with image extension in title

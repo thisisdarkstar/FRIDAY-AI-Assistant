@@ -76,7 +76,7 @@ class _SystemController:
                     capture_output=True, text=True, timeout=2
                 )
                 return int(result.stdout.strip())
-            except:
+            except Exception:
                 pass
         return 50
     

@@ -16,6 +16,7 @@ Solution:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import shlex
@@ -32,6 +33,31 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRY_ATTEMPTS = 3
 RETRY_DELAY_BASE = 0.5
+
+# Friendly clarification questions for tools that require a target argument.
+_CLARIFICATION_MESSAGES: dict[str, str] = {
+    "close_app":            "Which app would you like me to close?",
+    "close_app_by_name":    "Which app would you like me to close?",
+    "open_app":             "Which app would you like me to open?",
+    "open_url":             "Which website would you like me to open?",
+    "activate_app_by_name": "Which app would you like me to switch to?",
+    "minimize_app_by_name": "Which app would you like me to minimise?",
+    "maximize_app_by_name": "Which app would you like me to maximise?",
+    "search":               "What would you like me to search for?",
+    "type_text":            "What text would you like me to type?",
+    "find_and_click":       "What text on screen should I click?",
+    "press_key":            "Which key would you like me to press?",
+    "download_file":        "What would you like me to download?",
+    "open_file":            "Which file would you like me to open?",
+    "read_file_content":    "Which file would you like me to read?",
+}
+
+
+def _clarification_for_tool(tool_name: str) -> str:
+    return _CLARIFICATION_MESSAGES.get(
+        tool_name,
+        "Could you be more specific? I'm not sure what you'd like me to act on.",
+    )
 
 
 def with_retry(max_attempts: int = MAX_RETRY_ATTEMPTS, delay: float = RETRY_DELAY_BASE):
@@ -162,6 +188,30 @@ class ToolDispatcher:
         final_args = {**parsed_args, **kwargs}
         # Remove confirmation flag from tool inputs
         final_args.pop("confirmed", None)
+
+        # Detect missing required args before calling — prevents raw TypeErrors
+        # from reaching TTS. Return a polite clarification question instead.
+        try:
+            sig = inspect.signature(tool.function)
+            missing = [
+                name for name, param in sig.parameters.items()
+                if (
+                    param.default is inspect.Parameter.empty
+                    and param.kind in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                    and name not in final_args
+                )
+            ]
+            if missing:
+                logger.warning(
+                    "[ToolDispatcher] Missing required args for %s: %s", tool.name, missing
+                )
+                return _clarification_for_tool(tool.name)
+        except (ValueError, TypeError):
+            pass
 
         result = tool.execute(**final_args)
         duration_ms = (time.perf_counter() - started_at) * 1000
