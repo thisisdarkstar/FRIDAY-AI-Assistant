@@ -135,6 +135,57 @@ def test_confirmation_required_response_is_conversational() -> None:
     assert "confirmation" in response.lower()
     assert "yes" in response.lower()
     assert agent.has_pending_confirmation()
+    pending = agent.pending_interaction_snapshot()
+    assert pending is not None
+    assert pending["type"] == "confirmation"
+    assert [choice["id"] for choice in pending["choices"]] == ["yes", "no"]
+
+
+def test_what_are_you_waiting_for_repeats_pending_choices() -> None:
+    agent = FridayAgent()
+    agent._handle_confirmation_required(
+        "CONFIRMATION_REQUIRED:delete_screenshot:",
+        "screenshot delete_screenshot",
+    )
+
+    response, intent = agent.process("what are you waiting for", return_intent=True)
+
+    assert intent == "daily_workflow"
+    assert "yes" in response.lower()
+    assert "no" in response.lower()
+
+
+def test_response_envelope_marks_pending_interaction() -> None:
+    agent = FridayAgent()
+
+    envelope = agent.process_envelope("delete screenshot")
+
+    assert envelope["status"] == "needs_input"
+    assert envelope["requires_reply"] is True
+    assert envelope["interaction_type"] == "confirmation"
+    assert envelope["choices"][0]["id"] == "yes"
+
+
+def test_unified_confirmation_session_executes_confirmed(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._handle_confirmation_required(
+        "CONFIRMATION_REQUIRED:delete_screenshot:",
+        "screenshot delete_screenshot",
+    )
+    executed = []
+
+    monkeypatch.setattr(
+        agent,
+        "_dispatch_or_legacy",
+        lambda action, confirmed=False: executed.append((action, confirmed)) or "Screenshot deleted.",
+    )
+
+    response, intent = agent.process("yes", return_intent=True)
+
+    assert intent == "confirmed"
+    assert response == "Screenshot deleted."
+    assert executed == [("screenshot delete_screenshot", True)]
+    assert not agent.has_pending_interaction()
 
 
 def test_action_safety_rejects_hallucinated_volume_and_brightness() -> None:

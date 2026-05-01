@@ -35,6 +35,17 @@ class Tool:
     parameters: Dict[str, Any] = field(default_factory=dict)
     category: str = "general"
     requires_confirmation: bool = False
+    retryable: bool = False
+
+    def schema(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "category": self.category,
+            "parameters": self.parameters,
+            "requires_confirmation": self.requires_confirmation,
+            "retryable": self.retryable,
+        }
     
     def execute(self, **kwargs) -> ToolResult:
         """Execute the tool function and wrap the result in ToolResult."""
@@ -146,7 +157,8 @@ class ToolRegistry:
         description: str,
         category: str = "general",
         parameters: Optional[Dict[str, Any]] = None,
-        requires_confirmation: bool = False
+        requires_confirmation: bool = False,
+        retryable: bool = False,
     ) -> None:
         # Auto-extract parameters if not provided
         if parameters is None:
@@ -167,7 +179,8 @@ class ToolRegistry:
             function=function,
             category=category,
             parameters=parameters or {},
-            requires_confirmation=requires_confirmation
+            requires_confirmation=requires_confirmation,
+            retryable=retryable,
         )
         old_tool = self._tools.get(name)
         if old_tool and old_tool.category in self._categories:
@@ -199,6 +212,9 @@ class ToolRegistry:
     
     def list_categories(self) -> List[str]:
         return list(self._categories.keys())
+
+    def schemas(self) -> List[Dict[str, Any]]:
+        return [tool.schema() for tool in self.get_all_tools()]
 
 
 def get_registry() -> ToolRegistry:

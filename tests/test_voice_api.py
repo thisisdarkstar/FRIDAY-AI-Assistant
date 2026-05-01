@@ -11,6 +11,13 @@ class VoiceApiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.client = create_app().test_client()
 
+    def setUp(self):
+        text_agent = getattr(frontend.app, "_friday_agent", None)
+        if text_agent is not None and hasattr(text_agent, "clear_pending_interaction"):
+            text_agent.clear_pending_interaction()
+        if frontend._voice_agent is not None and hasattr(frontend._voice_agent, "clear_pending_interaction"):
+            frontend._voice_agent.clear_pending_interaction()
+
     def test_voice_normalize_route(self):
         response = self.client.post("/api/voice/normalize", json={
             "text": "Open what's up",
@@ -134,7 +141,19 @@ class VoiceApiTests(unittest.TestCase):
         old_agent = frontend._voice_agent
         fake_agent = mock.Mock()
         fake_agent.has_pending_confirmation.return_value = False
-        fake_agent.process.return_value = "Pressed SPACE."
+        fake_agent.has_pending_interaction.return_value = False
+        fake_agent.process_envelope.return_value = {
+            "text": "Pressed SPACE.",
+            "display": "Pressed SPACE.",
+            "speech": "Pressed SPACE.",
+            "intent": "media",
+            "status": "completed",
+            "pending": None,
+            "requires_reply": False,
+            "interaction_type": None,
+            "choices": [],
+            "artifacts": [],
+        }
         try:
             frontend._voice_agent = fake_agent
             response = self.client.post("/api/voice/process", json={
@@ -146,8 +165,74 @@ class VoiceApiTests(unittest.TestCase):
             self.assertTrue(data["success"])
             self.assertEqual(data["query"], "pause")
             self.assertEqual(data["response"], "Pressed SPACE.")
-            fake_agent.process.assert_called_once_with("pause")
+            fake_agent.process_envelope.assert_called_once_with("pause", source="voice")
             mock_stop.assert_not_called()
+        finally:
+            frontend._voice_agent = old_agent
+
+    @mock.patch("backend.core.tts.speak")
+    def test_voice_process_pending_code_file_choice_uses_envelope(self, _mock_speak):
+        old_agent = frontend._voice_agent
+        try:
+            frontend._voice_agent = FridayAgent()
+            frontend._voice_agent._code_destination_prompt("write python code to print hello")
+            with mock.patch.object(frontend._voice_agent, "_handle_code_file", return_value="saved") as handle_file:
+                response = self.client.post("/api/voice/process", json={
+                    "transcription": "file",
+                    "sensitivity": 6,
+                })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["response"], "saved")
+            self.assertFalse(data["requires_reply"])
+            handle_file.assert_called_once_with("write python code to print hello")
+        finally:
+            frontend._voice_agent = old_agent
+
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
+    @mock.patch("backend.core.tts.stop_current")
+    @mock.patch("backend.core.tts.speak")
+    def test_voice_process_stop_can_cancel_pending_choice(self, _mock_speak, mock_stop, _mock_status):
+        old_agent = frontend._voice_agent
+        try:
+            frontend._voice_agent = FridayAgent()
+            frontend._voice_agent._code_destination_prompt("write python code to print hello")
+
+            response = self.client.post("/api/voice/process", json={
+                "transcription": "stop",
+                "sensitivity": 6,
+            })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["intent"], "code_cancelled")
+            self.assertFalse(data["requires_reply"])
+            mock_stop.assert_not_called()
+        finally:
+            frontend._voice_agent = old_agent
+
+    def test_session_state_and_clear_pending_routes(self):
+        old_agent = frontend._voice_agent
+        try:
+            frontend._voice_agent = FridayAgent()
+            frontend._voice_agent._code_destination_prompt("write python code to print hello")
+
+            state_response = self.client.get("/api/session/state")
+            self.assertEqual(state_response.status_code, 200)
+            state = state_response.get_json()
+            self.assertTrue(state["success"])
+            self.assertTrue(state["requires_reply"])
+            self.assertEqual(state["pending"]["type"], "code_destination")
+
+            clear_response = self.client.post("/api/session/clear-pending")
+            self.assertEqual(clear_response.status_code, 200)
+            cleared = clear_response.get_json()
+            self.assertTrue(cleared["success"])
+            self.assertTrue(cleared["cleared"])
+            self.assertFalse(frontend._voice_agent.has_pending_interaction())
         finally:
             frontend._voice_agent = old_agent
 

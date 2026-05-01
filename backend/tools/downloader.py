@@ -243,9 +243,6 @@ def download_file(
         if not _supported_scheme(url):
             return {"success": False, "error": "Only http and https downloads are supported"}
 
-        save_path = save_path or get_download_path()
-        os.makedirs(save_path, exist_ok=True)
-
         preflight = _preflight(url)
         validation_error = _validate_target(
             url=preflight.get("url", url),
@@ -256,6 +253,9 @@ def download_file(
         )
         if validation_error:
             return {"success": False, "error": validation_error}
+
+        save_path = save_path or get_download_path()
+        os.makedirs(save_path, exist_ok=True)
 
         logger.info("Downloading: %s", url)
         response = requests.get(url, stream=True, headers=REQUEST_HEADERS, timeout=30)

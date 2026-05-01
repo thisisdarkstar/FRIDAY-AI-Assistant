@@ -82,3 +82,18 @@ def test_tool_execute_supports_varargs_payload() -> None:
 
     assert result.success is True
     assert seen == [("ctrl", "shift", "esc")]
+
+
+def test_registry_exposes_tool_schemas() -> None:
+    agent = FridayAgent()
+
+    schemas = agent.dispatcher.registry.schemas()
+
+    assert schemas
+    for schema in schemas:
+        assert {"name", "description", "category", "parameters", "requires_confirmation", "retryable"} <= set(schema)
+        assert isinstance(schema["parameters"], dict)
+
+    categories = set(agent.dispatcher.registry.list_categories())
+    schema_categories = {schema["category"] for schema in schemas}
+    assert schema_categories <= categories

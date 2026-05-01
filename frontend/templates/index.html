@@ -153,6 +153,7 @@
                         <div class="response-content" id="responseContent">
                             <p id="responseText">Ready. Type a command or click the mic to start listening.</p>
                         </div>
+                        <div class="pending-choices" id="pendingChoices" style="display:none;"></div>
                     </div>
                 </div>
             </div>
@@ -193,6 +194,19 @@
                         <span class="action-icon">📋</span>
                         <span class="action-label">Clipboard</span>
                     </button>
+                </div>
+            </section>
+
+            <!-- Recent Artifacts -->
+            <section class="artifacts-section">
+                <div class="section-header">
+                    <h3>Recent Artifacts</h3>
+                    <div class="section-actions">
+                        <button class="icon-btn" id="refreshArtifacts" title="Refresh">🔄</button>
+                    </div>
+                </div>
+                <div class="artifacts-list" id="artifactsList">
+                    <p class="empty-artifacts">No artifacts yet</p>
                 </div>
             </section>
 

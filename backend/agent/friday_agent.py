@@ -120,10 +120,14 @@ class FridayAgent:
         # Merge provided config with LLM config
         from backend.config import get_llm_config
         from backend.agent.tool_dispatcher import ToolDispatcher
+        from backend.core.assistant_state import get_assistant_state
+        from backend.core.interaction_session import InteractionSession
         from backend.core.session_memory import get_session_memory
         
         self.llm_config = get_llm_config()
         self._mem = get_session_memory()
+        self.interactions = InteractionSession()
+        self.assistant_state = get_assistant_state()
         
         # Use provided config as override, but prefer LLM config values
         self.config = {
@@ -190,13 +194,17 @@ class FridayAgent:
         return None
 
     def has_pending_confirmation(self) -> bool:
-        return bool(self._pending_confirmation)
+        return bool(self._pending_confirmation or self.interactions.has_pending("confirmation"))
 
     def has_pending_code_destination(self) -> bool:
-        return bool(self._pending_code_destination)
+        return bool(self._pending_code_destination or self.interactions.has_pending("code_destination"))
 
     def has_pending_interaction(self) -> bool:
-        return bool(self._pending_confirmation or self._pending_code_destination)
+        return bool(
+            self._pending_confirmation
+            or self._pending_code_destination
+            or self.interactions.has_pending()
+        )
 
     @classmethod
     def parse_code_destination_response(cls, text: str) -> Optional[str]:
@@ -252,11 +260,13 @@ class FridayAgent:
         return "Cancelled. I won't do that."
 
     def _code_destination_prompt(self, query: str) -> str:
-        self._pending_code_destination = query.strip()
-        return (
+        prompt = (
             "Should I paste the code here, or create a script file? "
             'Say "paste here" or "create file".'
         )
+        self._pending_code_destination = query.strip()
+        self.interactions.set_code_destination(prompt, query.strip())
+        return prompt
 
     def _code_destination_cancelled_response(self) -> str:
         return "Cancelled. I won't write that code."
@@ -266,7 +276,9 @@ class FridayAgent:
         tool_name, _, args = payload.partition(":")
         tool_name = tool_name.strip()
         self._pending_confirmation = pending_action
-        return self._confirmation_prompt(tool_name, args)
+        prompt = self._confirmation_prompt(tool_name, args)
+        self.interactions.set_confirmation(prompt, pending_action, tool_name=tool_name, args=args)
+        return prompt
 
     def _is_chat_intent(self, intent_name: str) -> bool:
         if not intent_name:
@@ -287,6 +299,215 @@ class FridayAgent:
             self._mem.commit_interaction(user_input, response)
         except Exception as exc:
             logger.debug("[FridayAgent] Could not commit interaction to memory: %s", exc)
+
+    def clear_pending_interaction(self) -> None:
+        self._pending_confirmation = None
+        self._pending_code_destination = None
+        self.interactions.clear()
+
+    def pending_interaction_snapshot(self) -> Optional[Dict[str, Any]]:
+        pending = self.interactions.get(include_expired=True)
+        if pending and pending.is_expired():
+            self.clear_pending_interaction()
+            return None
+        if self._pending_confirmation and not self.interactions.has_pending("confirmation"):
+            return {
+                "type": "confirmation",
+                "prompt": "I still need a clear yes or no before I do that.",
+                "choices": [
+                    {"id": "yes", "label": "Yes"},
+                    {"id": "no", "label": "No"},
+                ],
+            }
+        if self._pending_code_destination and not self.interactions.has_pending("code_destination"):
+            return {
+                "type": "code_destination",
+                "prompt": 'Please say "paste here" or "create file" for that code.',
+                "choices": [
+                    {"id": "paste", "label": "Paste here"},
+                    {"id": "file", "label": "Create file"},
+                    {"id": "cancel", "label": "Cancel"},
+                ],
+            }
+        return self.interactions.snapshot()
+
+    def _handle_pending_session(self, user_input: str, return_intent: bool):
+        pending = self.interactions.get(include_expired=True)
+        if not pending:
+            return None
+
+        if self._normalize_confirmation_text(user_input) in {
+            "what are you waiting for",
+            "what are you waiting on",
+            "repeat the question",
+            "repeat pending",
+            "what do you need",
+        }:
+            response = self._handle_daily_workflow("what are you waiting for") or self._pending_retry_prompt(pending)
+            if return_intent:
+                return response, "daily_workflow"
+            return response
+
+        resolution = self.interactions.resolve(user_input)
+        if resolution.expired:
+            self._pending_confirmation = None
+            self._pending_code_destination = None
+            response = "That pending request expired. Please ask again."
+            if return_intent:
+                return response, "interaction_expired"
+            return response
+
+        if not resolution.matched:
+            response = self._pending_retry_prompt(pending)
+            if return_intent:
+                return response, f"{pending.interaction_type}_pending"
+            return response
+
+        if pending.interaction_type == "confirmation":
+            action = str(pending.payload.get("action") or self._pending_confirmation or "").strip()
+            self.clear_pending_interaction()
+
+            if resolution.choice_id == "yes":
+                response = self._dispatch_or_legacy(action, confirmed=True)
+                if response is None:
+                    response = self._execute_action(action)
+                self._remember_interaction(user_input, response, "confirmed")
+                if return_intent:
+                    return response, "confirmed"
+                return response
+
+            response = self._confirmation_cancelled_response()
+            self._remember_interaction(user_input, response, "cancelled")
+            if return_intent:
+                return response, "cancelled"
+            return response
+
+        if pending.interaction_type == "code_destination":
+            query = str(pending.payload.get("query") or self._pending_code_destination or "").strip()
+            self.clear_pending_interaction()
+
+            if resolution.choice_id == "paste":
+                response = self._handle_code_paste(query)
+                self._remember_interaction(user_input, response, "code_paste_confirmed")
+                if return_intent:
+                    return response, "code_paste_confirmed"
+                return response
+
+            if resolution.choice_id == "file":
+                response = self._handle_code_file(query)
+                self._remember_interaction(user_input, response, "code_file_confirmed")
+                if return_intent:
+                    return response, "code_file_confirmed"
+                return response
+
+            response = self._code_destination_cancelled_response()
+            self._remember_interaction(user_input, response, "code_cancelled")
+            if return_intent:
+                return response, "code_cancelled"
+            return response
+
+        return None
+
+    def _pending_retry_prompt(self, pending) -> str:
+        labels = [choice.label for choice in getattr(pending, "choices", [])]
+        if labels:
+            return f"Please choose: {', '.join(labels)}."
+        return pending.prompt or "Please answer the pending question."
+
+    def build_response_envelope(self, user_input: str, response: str, intent_name: str) -> Dict[str, Any]:
+        pending = self.pending_interaction_snapshot()
+        response_text = str(response or "")
+        status = "completed"
+        if pending:
+            status = "needs_input"
+        elif intent_name in {"cancelled", "code_cancelled"}:
+            status = "cancelled"
+        elif intent_name == "error" or response_text.lower().startswith(("error:", "i encountered an error")):
+            status = "failed"
+
+        choices = list(pending.get("choices", [])) if pending else []
+        speech = self._voice_speech_text(response_text, status=status)
+        artifacts = self._current_artifacts_for_response(intent_name)
+
+        envelope = {
+            "text": response_text,
+            "display": response_text,
+            "speech": speech,
+            "intent": intent_name,
+            "status": status,
+            "pending": pending,
+            "requires_reply": status == "needs_input",
+            "interaction_type": pending.get("type") if pending else None,
+            "choices": choices,
+            "artifacts": artifacts,
+        }
+        self.assistant_state.record_event(
+            "interaction",
+            query=user_input,
+            response=response_text,
+            intent=intent_name,
+            status=status,
+        )
+        for artifact in artifacts:
+            if artifact.get("source") == "state":
+                continue
+            self.assistant_state.record_artifact(
+                artifact.get("kind", "artifact"),
+                artifact.get("data", {}),
+                label=artifact.get("label", ""),
+            )
+        return envelope
+
+    def process_envelope(self, user_input: str, source: str = "text") -> Dict[str, Any]:
+        response, intent_name = self.process(user_input, source=source, return_intent=True)
+        return self.build_response_envelope(user_input, response, intent_name)
+
+    def _voice_speech_text(self, text: str, *, status: str = "completed") -> str:
+        cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not cleaned:
+            return ""
+        if status == "needs_input":
+            return cleaned
+        if len(cleaned) <= 240:
+            return cleaned
+        first = re.split(r"(?<=[.!?])\s+", cleaned, maxsplit=1)[0].strip()
+        return first if 20 <= len(first) <= 240 else cleaned[:237].rstrip() + "..."
+
+    def _current_artifacts_for_response(self, intent_name: str) -> List[Dict[str, Any]]:
+        artifacts: List[Dict[str, Any]] = []
+        if intent_name.startswith("search") and self._last_search_results:
+            artifacts.append({
+                "kind": "search",
+                "label": self._last_search_query or "Search results",
+                "data": {
+                    "query": self._last_search_query,
+                    "count": len(self._last_search_results),
+                    "results": self._last_search_results[:5],
+                },
+            })
+        if intent_name.startswith("download") and self._last_downloaded_path:
+            artifacts.append({
+                "kind": "download",
+                "label": self._last_downloaded_path,
+                "data": {"path": self._last_downloaded_path},
+            })
+        if intent_name.startswith("screenshot") and self.last_screenshot_path:
+            artifacts.append({
+                "kind": "screenshot",
+                "label": self.last_screenshot_path,
+                "data": {"path": self.last_screenshot_path},
+            })
+        if intent_name.startswith("code_file"):
+            for artifact in self.assistant_state.snapshot().get("artifacts", []):
+                if artifact.get("kind") == "code":
+                    artifacts.append({
+                        "kind": "code",
+                        "label": artifact.get("label") or "Generated code",
+                        "data": artifact.get("data") or {},
+                        "source": "state",
+                    })
+                    break
+        return artifacts
 
     
     @property
@@ -341,6 +562,10 @@ class FridayAgent:
         # Store source for speech optimization
         self._last_source = source
         self._mem.last_source = source
+
+        pending_result = self._handle_pending_session(user_input, return_intent)
+        if pending_result is not None:
+            return pending_result
         
         # Check for pending confirmation (voice confirmation)
         if hasattr(self, '_pending_confirmation') and self._pending_confirmation:
@@ -405,6 +630,12 @@ class FridayAgent:
             return response
         
         try:
+            daily_response = self._handle_daily_workflow(user_input)
+            if daily_response is not None:
+                if return_intent:
+                    return daily_response, "daily_workflow"
+                return daily_response
+
             # Guard: "don't open Chrome", "never close that" — send to chat, don't execute
             if is_negated_command(user_input):
                 response = self._handle_chat(user_input)
@@ -477,6 +708,105 @@ class FridayAgent:
             chunk = chunk.strip()
             if chunk:
                 yield chunk
+
+    def _handle_daily_workflow(self, user_input: str) -> Optional[str]:
+        text = self._normalize_confirmation_text(user_input)
+        if not text:
+            return None
+
+        if text in {
+            "what are you waiting for",
+            "what are you waiting on",
+            "repeat the question",
+            "repeat pending",
+            "what do you need",
+        }:
+            pending = self.pending_interaction_snapshot()
+            if not pending:
+                return "Nothing pending right now."
+            choices = pending.get("choices") or []
+            if choices:
+                labels = ", ".join(str(choice.get("label")) for choice in choices if choice.get("label"))
+                return f"{pending.get('prompt')} Choices: {labels}."
+            return str(pending.get("prompt") or "I'm waiting for your reply.")
+
+        if text in {
+            "summarize what we just did",
+            "summarize what we did",
+            "what did we just do",
+            "recap what we just did",
+        }:
+            return self._summarize_recent_activity()
+
+        if re.fullmatch(r"(?:continue|resume)(?:\s+(?:that|the|my))?(?:\s+(?:task|work|search|download|code))?", text):
+            return self._continue_last_task()
+
+        if text in {"open my work setup", "start my work setup", "launch my work setup"}:
+            return self._open_work_setup()
+
+        return None
+
+    def _summarize_recent_activity(self) -> str:
+        events = self.assistant_state.snapshot().get("events", [])[:5]
+        if not events:
+            events = [
+                {
+                    "query": item.get("user", ""),
+                    "response": item.get("assistant", ""),
+                    "intent": "history",
+                    "status": "completed",
+                }
+                for item in self._mem.recent_interactions(limit=5)
+            ]
+        if not events:
+            return "No recent activity yet."
+
+        lines = []
+        for event in events[:5]:
+            query = str(event.get("query") or "").strip()
+            intent = str(event.get("intent") or event.get("kind") or "action").strip()
+            response = str(event.get("response") or "").strip()
+            if query:
+                lines.append(f"- {query} -> {intent}")
+            elif response:
+                lines.append(f"- {response[:90]}")
+        return "Recent activity:\n" + "\n".join(lines) if lines else "No recent activity yet."
+
+    def _continue_last_task(self) -> str:
+        pending = self.pending_interaction_snapshot()
+        if pending:
+            return self._handle_daily_workflow("what are you waiting for") or "I'm waiting for your reply."
+
+        self._sync_agent_state_from_memory()
+        if self._last_search_results:
+            return self._summarize_search_results(show_more=True)
+        if self._last_download_candidates:
+            return self._summarize_download_candidates(self._last_download_candidates)
+
+        artifacts = self.assistant_state.snapshot().get("artifacts", [])
+        if artifacts:
+            latest = artifacts[0]
+            label = latest.get("label") or latest.get("kind") or "artifact"
+            return f"Last thing I have is {label}."
+        return "I do not have a task to continue right now."
+
+    def _open_work_setup(self) -> str:
+        from backend.core.user_profile import get_profile
+
+        profile = get_profile()
+        browser = profile.get("preferred_browser") or "chrome"
+        editor = profile.get("preferred_editor") or "vscode"
+        targets = [browser, editor]
+        responses = []
+        for target in targets:
+            target = str(target or "").strip()
+            if not target:
+                continue
+            result = self._dispatch_or_legacy(f"open_app {target}")
+            if result:
+                responses.append(result)
+        self.assistant_state.set_active_task("work_setup")
+        return " ".join(responses) if responses else "Tell me your preferred browser and editor first."
 
     def _sync_agent_state_from_memory(self) -> None:
         self.last_screenshot_path = self._mem.last_screenshot_path
@@ -2054,6 +2384,11 @@ class FridayAgent:
 
             preview = self._code_preview(result.code, result.language)
             response = f"Done - saved to `{result.file_path}`."
+            self.assistant_state.record_artifact(
+                "code",
+                {"path": result.file_path, "language": result.language, "query": query},
+                label=result.file_path,
+            )
             return f"{response}\n\n{preview}" if preview else response
         except Exception:
             logger.exception("_handle_code_file error")

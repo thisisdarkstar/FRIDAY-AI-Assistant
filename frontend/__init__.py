@@ -23,6 +23,50 @@ from backend.utils.voice_phrases import MEDIA_TOGGLE_COMMANDS, voice_phrase_poli
 configure_logging(log_file="friday.log")
 logger = logging.getLogger(__name__)
 
+
+def _agent_response_payload(agent, query: str, envelope: dict) -> dict:
+    payload = {
+        'success': True,
+        'query': query,
+        'response': envelope.get('text', ''),
+        'text': envelope.get('text', ''),
+        'display': envelope.get('display', envelope.get('text', '')),
+        'speech': envelope.get('speech', envelope.get('text', '')),
+        'intent': envelope.get('intent'),
+        'status': envelope.get('status', 'completed'),
+        'pending': envelope.get('pending'),
+        'requires_reply': envelope.get('requires_reply', False),
+        'interaction_type': envelope.get('interaction_type'),
+        'choices': envelope.get('choices') or [],
+        'artifacts': envelope.get('artifacts') or [],
+    }
+    return payload
+
+
+def _ensure_text_agent():
+    from backend.agent.friday_agent import FridayAgent
+
+    if not hasattr(app, '_friday_agent') or app._friday_agent is None:
+        app._friday_agent = FridayAgent()
+    return app._friday_agent
+
+
+def _current_session_agent():
+    text_agent = getattr(app, '_friday_agent', None)
+    for agent in (globals().get('_voice_agent'), text_agent):
+        if agent is not None and getattr(agent, 'has_pending_interaction', lambda: False)():
+            return agent
+    if globals().get('_voice_agent') is not None:
+        return globals()['_voice_agent']
+    return _ensure_text_agent()
+
+
+def _agent_for_command():
+    for agent in (globals().get('_voice_agent'), getattr(app, '_friday_agent', None)):
+        if agent is not None and getattr(agent, 'has_pending_interaction', lambda: False)():
+            return agent
+    return _ensure_text_agent()
+
 # Create Flask app
 app = Flask(__name__,
     template_folder='templates',
@@ -314,6 +358,8 @@ def execute_command():
 
         logger.info("Command request confirmed=%s query=%r", confirmed, query[:200])
 
+        agent = _agent_for_command()
+
         from backend.utils.voice_normalization import is_tts_interrupt
 
         if is_tts_interrupt(query, source="text"):
@@ -321,52 +367,46 @@ def execute_command():
 
             tts_status = get_status()
             if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
-                from backend.agent.friday_agent import FridayAgent
-                if not hasattr(app, '_friday_agent'):
-                    app._friday_agent = FridayAgent()
-
-                response = app._friday_agent.process(query)
-                return jsonify({
-                    'success': True,
-                    'query': query,
-                    'response': response
-                })
+                envelope = agent.process_envelope(query, source="text")
+                return jsonify(_agent_response_payload(agent, query, envelope))
 
             stop_current()
             return jsonify({
                 'success': True,
                 'query': query,
                 'response': 'Stopping speech.',
+                'text': 'Stopping speech.',
+                'display': 'Stopping speech.',
+                'speech': '',
+                'intent': 'tts_interrupt',
+                'status': 'completed',
+                'pending': None,
+                'requires_reply': False,
+                'interaction_type': None,
+                'choices': [],
+                'artifacts': [],
                 'interrupted_tts': True,
             })
-        
-        # Import and use FRIDAY agent
-        from backend.agent.friday_agent import FridayAgent
-        
-        # Create agent if not exists
-        if not hasattr(app, '_friday_agent'):
-            app._friday_agent = FridayAgent()
-        
+
         # Handle confirmed execution
         if confirmed:
             # Re-route and execute with confirmed flag
             from backend.utils.intent_router import route_simple_intents
             routes = route_simple_intents(query, source="text")
             if routes:
-                response = app._friday_agent.dispatcher.dispatch(
+                response = agent.dispatcher.dispatch(
                     routes[0].canonical_action, 
                     confirmed=True
                 )
+                intent = routes[0].category
             else:
                 response = "Could not resolve command"
+                intent = "confirmed_unresolved"
+            envelope = agent.build_response_envelope(query, response or "", intent)
         else:
-            response = app._friday_agent.process(query)
-        
-        return jsonify({
-            'success': True,
-            'query': query,
-            'response': response
-        })
+            envelope = agent.process_envelope(query, source="text")
+
+        return jsonify(_agent_response_payload(agent, query, envelope))
     except Exception as e:
         logger.exception("Command error")
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -625,7 +665,13 @@ def process_voice_command():
 
             tts_status = get_status()
             if not (tts_status.get('playing') or tts_status.get('barge_in_active')):
+                pending_agent_reply = bool(
+                    _voice_agent is not None
+                    and getattr(_voice_agent, "has_pending_interaction", lambda: False)()
+                )
                 if normalized_query in MEDIA_TOGGLE_COMMANDS:
+                    pass
+                elif pending_agent_reply:
                     pass
                 else:
                     return jsonify({
@@ -633,6 +679,8 @@ def process_voice_command():
                         'ignored': True,
                         'reason': 'tts_not_active',
                         'normalized': normalized_query,
+                        'pending': _voice_agent.pending_interaction_snapshot() if _voice_agent is not None else None,
+                        'choices': [],
                     })
             else:
                 stop_current()
@@ -643,6 +691,16 @@ def process_voice_command():
                     'success': True,
                     'query': normalized_query,
                     'response': 'Stopping speech.',
+                    'text': 'Stopping speech.',
+                    'display': 'Stopping speech.',
+                    'speech': '',
+                    'intent': 'tts_interrupt',
+                    'status': 'completed',
+                    'pending': None,
+                    'requires_reply': False,
+                    'interaction_type': None,
+                    'choices': [],
+                    'artifacts': [],
                     'interrupted_tts': True,
                 })
 
@@ -674,6 +732,8 @@ def process_voice_command():
                 'ignored': True,
                 'reason': analysis.ignore_reason,
                 'normalized': analysis.normalized_text,
+                'pending': _voice_agent.pending_interaction_snapshot() if _voice_agent is not None else None,
+                'choices': [],
             })
         
         if _voice_agent is None:
@@ -682,7 +742,9 @@ def process_voice_command():
         # Process the command
         logger.info("Processing voice command: %r", (analysis.normalized_text or "")[:200])
         
-        response = _voice_agent.process(analysis.normalized_text)
+        envelope = _voice_agent.process_envelope(analysis.normalized_text, source="voice")
+        response = envelope.get('text', '')
+        speech_text = envelope.get('speech') or response
         
         with _voice_lock:
             _voice_state['transcription'] = analysis.normalized_text
@@ -692,18 +754,14 @@ def process_voice_command():
         # Skip when the agent already triggered TTS internally (e.g. speak_full())
         # to avoid overwriting _last_full_response and double-queueing audio.
         _NO_SPEAK_RESPONSES = {"Reading the full response.", "There is no previous response to read."}
-        if response not in _NO_SPEAK_RESPONSES:
+        if speech_text and response not in _NO_SPEAK_RESPONSES:
             try:
                 from backend.core.tts import speak
-                speak(response)
+                speak(speech_text)
             except Exception as e:
                 logger.warning("TTS failed: %s", e, exc_info=True)
-        
-        return jsonify({
-            'success': True,
-            'query': analysis.normalized_text,
-            'response': response
-        })
+
+        return jsonify(_agent_response_payload(_voice_agent, analysis.normalized_text, envelope))
         
     except Exception as e:
         logger.exception("Voice process error")
@@ -806,6 +864,7 @@ def normalize_voice_text():
         confirmation_response = None
         confirmation_pending = False
         pending_interaction = False
+        pending_snapshot = None
         if mode == "command":
             _init_voice_agent()
             confirmation_pending = bool(
@@ -828,6 +887,8 @@ def normalize_voice_text():
                     confirmation_response = "affirmative"
                 elif parsed_confirmation is False:
                     confirmation_response = "negative"
+            if _voice_agent is not None and hasattr(_voice_agent, "pending_interaction_snapshot"):
+                pending_snapshot = _voice_agent.pending_interaction_snapshot()
 
         should_ignore = analysis.should_ignore
         ignore_reason = analysis.ignore_reason
@@ -846,6 +907,8 @@ def normalize_voice_text():
             'probable_tts_echo': is_probable_tts_echo(text, tts_reference_text, source='voice'),
             'confirmation_pending': confirmation_pending or pending_interaction,
             'pending_interaction': pending_interaction,
+            'pending': pending_snapshot,
+            'choices': (pending_snapshot or {}).get('choices', []),
             'confirmation_response': confirmation_response,
         })
     except Exception as e:
@@ -858,6 +921,75 @@ def get_voice_status():
     """Get voice status"""
     with _voice_lock:
         return jsonify(_voice_state)
+
+
+@app.route('/api/session/state', methods=['GET'])
+def get_session_state():
+    """Return current voice/listening, pending dialog, and local assistant state."""
+    try:
+        from backend.core.assistant_state import get_assistant_state
+
+        agent = _current_session_agent()
+        pending = (
+            agent.pending_interaction_snapshot()
+            if agent is not None and hasattr(agent, 'pending_interaction_snapshot')
+            else None
+        )
+        with _voice_lock:
+            voice_state = dict(_voice_state)
+        return jsonify({
+            'success': True,
+            'voice': voice_state,
+            'pending': pending,
+            'requires_reply': bool(pending),
+            'choices': (pending or {}).get('choices', []),
+            'assistant_state': get_assistant_state().snapshot(),
+        })
+    except Exception as e:
+        logger.exception("Session state error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/session/clear-pending', methods=['POST'])
+def clear_pending_session():
+    """Clear pending confirmations or choices for text and voice agents."""
+    try:
+        cleared = False
+        for agent in (globals().get('_voice_agent'), getattr(app, '_friday_agent', None)):
+            if agent is not None and hasattr(agent, 'clear_pending_interaction'):
+                agent.clear_pending_interaction()
+                cleared = True
+        return jsonify({'success': True, 'cleared': cleared})
+    except Exception as e:
+        logger.exception("Clear pending session error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/history', methods=['GET'])
+def get_command_history():
+    """Return backend-backed command history."""
+    try:
+        from backend.core.session_memory import get_session_memory
+
+        limit = int(request.args.get('limit', 50))
+        history = get_session_memory().recent_interactions(limit=limit)
+        return jsonify({'success': True, 'history': history})
+    except Exception as e:
+        logger.exception("History API error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/artifacts', methods=['GET'])
+def get_artifacts():
+    """Return recent searches, downloads, screenshots, and generated files."""
+    try:
+        from backend.core.assistant_state import get_assistant_state
+
+        artifacts = get_assistant_state().snapshot().get('artifacts', [])
+        return jsonify({'success': True, 'artifacts': artifacts})
+    except Exception as e:
+        logger.exception("Artifacts API error")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 # ---------------------------------------------------------------------------

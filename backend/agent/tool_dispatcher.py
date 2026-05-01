@@ -20,7 +20,6 @@ import logging
 import re
 import shlex
 import time
-import functools
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
 from backend.tools.registry import get_registry, Tool, register_all_tools, ToolResult
@@ -33,34 +32,6 @@ logger = logging.getLogger(__name__)
 MAX_RETRY_ATTEMPTS = 3
 RETRY_DELAY_BASE = 0.5
 
-
-def with_retry(max_attempts: int = MAX_RETRY_ATTEMPTS, delay: float = RETRY_DELAY_BASE):
-    """Retry decorator for tool execution with exponential backoff."""
-    def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            last_error = None
-            for attempt in range(max_attempts):
-                try:
-                    return func(*args, **kwargs)
-                except Exception as e:
-                    last_error = e
-                    if attempt < max_attempts - 1:
-                        wait_time = delay * (2 ** attempt)
-                        logger.warning(
-                            "[ToolDispatcher] Retry %d/%d for %s after %.1fs: %s",
-                            attempt + 1, max_attempts, func.__name__, wait_time, e
-                        )
-                        time.sleep(wait_time)
-                    else:
-                        logger.error(
-                            "[ToolDispatcher] All %d attempts failed for %s: %s",
-                            max_attempts, func.__name__, last_error,
-                            exc_info=True,
-                        )
-            raise last_error
-        return wrapper
-    return decorator
 
 class ToolDispatcher:
     """
@@ -137,7 +108,6 @@ class ToolDispatcher:
         logger.warning("[ToolDispatcher] No tool found for: %s", action_line)
         return None
 
-    @with_retry(max_attempts=MAX_RETRY_ATTEMPTS, delay=RETRY_DELAY_BASE)
     def _execute_tool(self, tool: Tool, args_str: str, **kwargs) -> str:
         """
         Parse arguments and run the tool through the standard pipeline.
@@ -163,7 +133,15 @@ class ToolDispatcher:
         # Remove confirmation flag from tool inputs
         final_args.pop("confirmed", None)
 
-        result = tool.execute(**final_args)
+        attempts = MAX_RETRY_ATTEMPTS if getattr(tool, "retryable", False) else 1
+        result: ToolResult | None = None
+        for attempt in range(1, attempts + 1):
+            result = tool.execute(**final_args)
+            if result.success or attempt >= attempts:
+                break
+            time.sleep(RETRY_DELAY_BASE * (2 ** (attempt - 1)))
+        if result is None:
+            result = ToolResult(success=False, error="Tool did not return a result")
         duration_ms = (time.perf_counter() - started_at) * 1000
         output_preview = (result.output or "")[:200].replace("\n", "\\n")
         error_preview = (result.error or "")[:200].replace("\n", "\\n") if result.error else None

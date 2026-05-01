@@ -273,12 +273,14 @@ document.addEventListener('DOMContentLoaded', () => {
     initEventListeners();
     startSystemPolling();
     
-    // Load history and screenshots
+    // Load backend-backed daily context
     loadHistory();
+    loadArtifacts();
     loadScreenshots();
     
     // Clear history button
     document.getElementById('clearHistory')?.addEventListener('click', clearHistory);
+    document.getElementById('refreshArtifacts')?.addEventListener('click', loadArtifacts);
     
     loadVoiceCatalog();
     loadSettings();  // Load LLM settings
@@ -897,15 +899,16 @@ async function processVoiceCommand(text) {
                 return;
             }
             if (data.interrupted_tts) {
-                showResponse(data.response || 'Stopping speech...');
+                applyResponseEnvelope(data);
                 flashVoiceStatus('Speech stopped.');
                 return;
             }
-            showResponse(data.response);
-            addToHistory(text, data.response);
+            const responseText = applyResponseEnvelope(data);
+            addToHistory(text, responseText);
+            loadArtifacts();
             
             // Handle FRIDAY_SLEEP - restart listening for trigger word
-            if (data.response && data.response.includes('FRIDAY_SLEEP')) {
+            if (responseText && responseText.includes('FRIDAY_SLEEP')) {
                 flashVoiceStatus('FRIDAY going to sleep...');
                 // Stop listening
                 if (recognition) {
@@ -1552,34 +1555,9 @@ async function processCommand(text) {
         const data = await res.json();
         
         if (data.success) {
-            const response = data.response;
-            
-            // Check for confirmation required
-            if (response && response.startsWith('CONFIRMATION_REQUIRED:')) {
-                const toolName = response.replace('CONFIRMATION_REQUIRED:', '').replace(':', '').trim();
-                const confirmed = confirm(`Are you sure you want to ${toolName}?`);
-                
-                if (confirmed) {
-                    showResponse('Confirmed. Executing...');
-                    // Re-send with confirmed flag
-                    const confirmRes = await fetch(`${CONFIG.apiBase}/command`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ query: text, confirmed: true })
-                    });
-                    const confirmData = await confirmRes.json();
-                    showResponse(confirmData.response || confirmData.error || 'Done');
-                    addToHistory(text, confirmData.response || confirmData.error);
-                    return;
-                } else {
-                    showResponse('Cancelled');
-                    addToHistory(text, 'Cancelled');
-                    return;
-                }
-            }
-            
-            showResponse(response);
+            const response = applyResponseEnvelope(data);
             addToHistory(text, response);
+            loadArtifacts();
         } else {
             showResponse(data.error || 'Failed');
             addToHistory(text, data.error || 'Failed');
@@ -1595,6 +1573,46 @@ function showResponse(text) {
     if (responseEl) responseEl.textContent = text;
 }
 
+function envelopeDisplayText(data) {
+    return data?.display || data?.response || data?.text || '';
+}
+
+function applyResponseEnvelope(data) {
+    const text = envelopeDisplayText(data);
+    showResponse(text);
+    renderPendingChoices(data);
+    if (Array.isArray(data?.artifacts) && data.artifacts.length > 0) {
+        renderArtifacts(data.artifacts);
+    }
+    return text;
+}
+
+function renderPendingChoices(data = {}) {
+    const container = document.getElementById('pendingChoices');
+    if (!container) return;
+
+    const pending = data.pending || null;
+    const choices = data.choices || pending?.choices || [];
+    if (!(data.requires_reply || pending) || choices.length === 0) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+    }
+
+    container.innerHTML = choices.map((choice) => `
+        <button class="choice-btn" type="button" data-choice="${escapeHtml(choice.label || choice.id || '')}">
+            ${escapeHtml(choice.label || choice.id || 'Choose')}
+        </button>
+    `).join('');
+    container.style.display = 'flex';
+    container.querySelectorAll('.choice-btn').forEach((button) => {
+        button.addEventListener('click', () => {
+            const choiceText = button.getAttribute('data-choice') || button.textContent || '';
+            processCommand(choiceText.trim());
+        });
+    });
+}
+
 function addToHistory(query, response) {
     let history = JSON.parse(localStorage.getItem('friday_history') || '[]');
     history.unshift({ query, response, time: Date.now() });
@@ -1603,7 +1621,21 @@ function addToHistory(query, response) {
     renderHistory();
 }
 
-function loadHistory() {
+async function loadHistory() {
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/history?limit=${CONFIG.maxHistoryItems}`);
+        const data = await res.json();
+        if (data.success && Array.isArray(data.history)) {
+            renderHistory(data.history.map((item) => ({
+                query: item.user || item.query || '',
+                response: item.assistant || item.response || '',
+                time: item.timestamp ? Date.parse(item.timestamp) : Date.now()
+            })).reverse());
+            return;
+        }
+    } catch (err) {
+        console.warn('[History] Falling back to local history:', err);
+    }
     renderHistory();
 }
 
@@ -1613,10 +1645,17 @@ function clearHistory() {
     renderHistory();
 }
 
-function renderHistory() {
-    const history = JSON.parse(localStorage.getItem('friday_history') || '[]');
+function renderHistory(history = null) {
+    if (!history) {
+        history = JSON.parse(localStorage.getItem('friday_history') || '[]');
+    }
     const container = document.getElementById('historyList');
     if (!container) return;
+
+    if (!history.length) {
+        container.innerHTML = '<p class="empty-history">No commands yet</p>';
+        return;
+    }
     
     container.innerHTML = history.map(item => `
         <div class="history-item">
@@ -1624,6 +1663,44 @@ function renderHistory() {
             <div class="history-response">${escapeHtml(item.response)}</div>
         </div>
     `).join('');
+}
+
+async function loadArtifacts() {
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/artifacts`);
+        const data = await res.json();
+        if (data.success) {
+            renderArtifacts(data.artifacts || []);
+        }
+    } catch (err) {
+        console.warn('[Artifacts] Load error:', err);
+    }
+}
+
+function renderArtifacts(artifacts = []) {
+    const container = document.getElementById('artifactsList');
+    if (!container) return;
+    if (!artifacts.length) {
+        container.innerHTML = '<p class="empty-artifacts">No artifacts yet</p>';
+        return;
+    }
+
+    container.innerHTML = artifacts.slice(0, 8).map((artifact) => {
+        const data = artifact.data || {};
+        const label = artifact.label || data.path || data.query || data.url || artifact.kind || 'artifact';
+        const meta = data.path || data.query || data.count ? [
+            data.path ? `Path: ${data.path}` : '',
+            data.query ? `Query: ${data.query}` : '',
+            data.count ? `${data.count} result${data.count === 1 ? '' : 's'}` : ''
+        ].filter(Boolean).join(' | ') : '';
+        return `
+            <div class="artifact-item">
+                <div class="artifact-kind">${escapeHtml(artifact.kind || 'item')}</div>
+                <div class="artifact-label">${escapeHtml(label)}</div>
+                ${meta ? `<div class="artifact-meta">${escapeHtml(meta)}</div>` : ''}
+            </div>
+        `;
+    }).join('');
 }
 
 function escapeHtml(text) {
