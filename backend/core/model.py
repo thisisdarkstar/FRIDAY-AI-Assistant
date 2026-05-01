@@ -82,27 +82,51 @@ class ClassificationDetail:
 # CONFIGURATION
 # =============================================================================
 
-CONFIG = {
-    "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
-    "endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),
-    "api_key": os.getenv("LLM_API_KEY", "lm-studio"),
-    "chat_log_path": Path(os.getenv("CHAT_LOG_PATH", "backend/logs/ChatLog.json")),
-    "log_enabled": True,
-    "request_timeout": 30.0,
-    "max_retries": 3,
-    "retry_delay": 1.0,
-}
+def _build_config() -> dict:
+    return {
+        "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
+        "endpoint": os.getenv("LLM_ENDPOINT", os.getenv("OPENAI_API_BASE", "http://localhost:1234/v1")),
+        "api_key": os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", "lm-studio")),
+        "chat_log_path": Path(os.getenv("CHAT_LOG_PATH", "backend/logs/ChatLog.json")),
+        "log_enabled": True,
+        "request_timeout": 30.0,
+        "max_retries": 3,
+        "retry_delay": 1.0,
+    }
+
+
+CONFIG = _build_config()
 
 
 # =============================================================================
 # OPENAI CLIENT INITIALIZATION
 # =============================================================================
 
-client = OpenAI(
-    base_url=CONFIG["endpoint"],
-    api_key=CONFIG["api_key"],
-    timeout=CONFIG["request_timeout"],
-)
+def _build_client() -> OpenAI:
+    return OpenAI(
+        base_url=CONFIG["endpoint"],
+        api_key=CONFIG["api_key"],
+        timeout=CONFIG["request_timeout"],
+    )
+
+
+client = _build_client()
+
+
+def reload_model_config(env_path: str | Path | None = None) -> None:
+    """Reload classifier settings and rebuild its cached OpenAI client."""
+    global CONFIG, client
+    if env_path:
+        load_dotenv(env_path, override=True)
+    else:
+        load_dotenv(override=True)
+    CONFIG = _build_config()
+    client = _build_client()
+    logger.info(
+        "Model classifier config reloaded model=%s endpoint=%s",
+        CONFIG["model_name"],
+        CONFIG["endpoint"],
+    )
 
 
 # =============================================================================

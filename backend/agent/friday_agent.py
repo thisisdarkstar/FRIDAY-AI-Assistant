@@ -153,6 +153,7 @@ class FridayAgent:
         
         # Pending confirmation for voice confirmation
         self._pending_confirmation = None
+        self._pending_code_destination = None
     
     def _init_components(self):
         """Initialize all components lazily."""
@@ -191,6 +192,47 @@ class FridayAgent:
     def has_pending_confirmation(self) -> bool:
         return bool(self._pending_confirmation)
 
+    def has_pending_code_destination(self) -> bool:
+        return bool(self._pending_code_destination)
+
+    def has_pending_interaction(self) -> bool:
+        return bool(self._pending_confirmation or self._pending_code_destination)
+
+    @classmethod
+    def parse_code_destination_response(cls, text: str) -> Optional[str]:
+        """Return paste/file/cancel for a pending code destination choice."""
+        normalized = cls._normalize_confirmation_text(text)
+        if not normalized:
+            return None
+
+        if normalized in _CONFIRMATION_NEGATIVE or normalized in {
+            "cancel", "cancel it", "stop", "stop it", "nevermind", "never mind",
+        }:
+            return "cancel"
+
+        if normalized in {"save", "save it", "save file", "create", "create it", "write file"}:
+            return "file"
+
+        if re.search(
+            r"\b(?:create|make|write|save|put|store)\s+(?:it\s+|the\s+code\s+)?"
+            r"(?:in|into|to|as)?\s*(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:script\s+)?file\b|"
+            r"\b(?:create|make|write|save)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?file\b|"
+            r"\b(?:file|script file|code file|save file|create file|write file)\b",
+            normalized,
+        ):
+            return "file"
+
+        if re.search(
+            r"\b(?:paste|type|insert|write|put)\s+(?:it\s+|the\s+code\s+)?"
+            r"(?:here|at\s+(?:the\s+)?cursor|in\s+(?:this\s+)?editor|into\s+(?:this\s+)?editor)\b|"
+            r"\b(?:paste here|type here|insert here|write here|here|cursor|editor|current editor|"
+            r"at cursor|at the cursor|in editor|into editor|this window|current window)\b",
+            normalized,
+        ):
+            return "paste"
+
+        return None
+
     def _describe_confirmation_action(self, tool_name: str, args: str = "") -> str:
         target = (args or "").strip()
         label_template = _CONFIRMATION_TOOL_LABELS.get(tool_name, tool_name.replace("_", " "))
@@ -208,6 +250,16 @@ class FridayAgent:
 
     def _confirmation_cancelled_response(self) -> str:
         return "Cancelled. I won't do that."
+
+    def _code_destination_prompt(self, query: str) -> str:
+        self._pending_code_destination = query.strip()
+        return (
+            "Should I paste the code here, or create a script file? "
+            'Say "paste here" or "create file".'
+        )
+
+    def _code_destination_cancelled_response(self) -> str:
+        return "Cancelled. I won't write that code."
 
     def _handle_confirmation_required(self, raw_result: str, pending_action: str) -> str:
         payload = raw_result[len("CONFIRMATION_REQUIRED:"):].strip()
@@ -316,6 +368,40 @@ class FridayAgent:
             response = "I still need a clear yes or no before I do that."
             if return_intent:
                 return response, "confirmation_pending"
+            return response
+
+        if hasattr(self, '_pending_code_destination') and self._pending_code_destination:
+            destination = self.parse_code_destination_response(user_input)
+
+            if destination == "paste":
+                pending_query = self._pending_code_destination
+                self._pending_code_destination = None
+                response = self._handle_code_paste(pending_query)
+                self._remember_interaction(user_input, response, "code_paste_confirmed")
+                if return_intent:
+                    return response, "code_paste_confirmed"
+                return response
+
+            if destination == "file":
+                pending_query = self._pending_code_destination
+                self._pending_code_destination = None
+                response = self._handle_code_file(pending_query)
+                self._remember_interaction(user_input, response, "code_file_confirmed")
+                if return_intent:
+                    return response, "code_file_confirmed"
+                return response
+
+            if destination == "cancel":
+                self._pending_code_destination = None
+                response = self._code_destination_cancelled_response()
+                self._remember_interaction(user_input, response, "code_cancelled")
+                if return_intent:
+                    return response, "code_cancelled"
+                return response
+
+            response = 'Please say "paste here" or "create file" for that code.'
+            if return_intent:
+                return response, "code_destination_pending"
             return response
         
         try:
@@ -445,6 +531,9 @@ class FridayAgent:
         if action == "search more_results":
             return self._show_more_results()
 
+        if action.startswith("code "):
+            return self._handle_code(action[len("code "):].strip())
+
         try:
             if confirmed:
                 result = self.dispatcher.dispatch(action, confirmed=True)
@@ -483,6 +572,9 @@ class FridayAgent:
 
         if action.startswith("automation "):
             return self._handle_automation(action[len("automation "):].strip())
+
+        if action.startswith("content "):
+            return self._handle_content(action[len("content "):].strip())
 
         if action.startswith("screenshot "):
             return self._handle_screenshot(action)
@@ -1670,10 +1762,18 @@ class FridayAgent:
         return self._summarize_download_candidates(result.get("candidates", []), for_speech=for_speech)
     
     def _generate_for_typing(self, prompt: str) -> str:
-        """Generate text to be typed: augment with wiki context when the prompt is research-based."""
+        """Generate polished prose to paste/type into the active app."""
         from backend.core.llm import chat_completion
         from backend.tools.search import wikipedia_search
 
+        prompt = re.sub(
+            r"\s+(?:(?:and|then)\s+)*(?:type|paste|insert|put|write)\s+"
+            r"(?:(?:it|that|this|the\s+(?:draft|text|content|email|application))\s+)?"
+            r"(?:here|in\s+(?:this|the)\s+\w+|into\s+(?:this|the)\s+\w+|on\s+(?:this|the)\s+\w+)\s*$",
+            "",
+            prompt,
+            flags=re.IGNORECASE,
+        ).strip()
         p = prompt.lower()
         context = ""
 
@@ -1702,10 +1802,14 @@ class FridayAgent:
             {
                 "role": "system",
                 "content": (
-                    "You are a writing assistant. The user wants you to generate text they will type "
-                    "into their computer. Return ONLY the final text — no preamble, no explanation, "
-                    "no 'Here is your email:' prefix. No markdown unless the user explicitly asks for it. "
-                    "Be concise and natural."
+                    "You are a practical writing assistant for computer automation. Generate polished "
+                    "text that can be pasted directly into the active field. Return ONLY the final text: "
+                    "no preamble, no explanation, no markdown fences, and no labels like 'Here is'. "
+                    "For emails, include a subject line only when the user asks for one or when it is "
+                    "clearly useful; otherwise write the body. For applications, letters, notices, and "
+                    "formal requests, use a clean professional format with greeting, short paragraphs, "
+                    "and closing. If key personal details are missing, use tasteful placeholders like "
+                    "[Your Name] instead of inventing facts."
                 ),
             },
             {
@@ -1714,7 +1818,21 @@ class FridayAgent:
             },
         ]
         result = chat_completion(messages=messages, temperature=0.7, max_tokens=1500, stream=False)
-        return (result or "").strip()
+        cleaned = (result or "").strip()
+        if cleaned.lower().startswith("error:"):
+            logger.warning("Writing generation failed: %s", cleaned[:200])
+            return ""
+        return cleaned
+
+    def _handle_content(self, action: str) -> str:
+        """Generate written content for display in FRIDAY instead of typing it."""
+        prompt = re.sub(r"^generate\s+", "", action.strip(), flags=re.IGNORECASE).strip()
+        if not prompt:
+            return "What would you like me to write?"
+        generated = self._generate_for_typing(prompt)
+        if not generated:
+            return "Could not generate the draft — the LLM returned an empty response."
+        return generated
 
     def _handle_automation(self, action: str) -> str:
         """Handle keyboard hotkeys and GUI automation (click, type, scroll, find-click)."""
@@ -1763,7 +1881,8 @@ class FridayAgent:
             result = type_via_clipboard(generated)
             if result.get("success"):
                 preview = generated[:60].replace("\n", " ")
-                return f"Generated and typed ({len(generated)} chars): {preview}{'...' if len(generated) > 60 else ''}"
+                restored = " Clipboard restored." if result.get("clipboard_restored") else ""
+                return f"Generated and typed ({len(generated)} chars): {preview}{'...' if len(generated) > 60 else ''}.{restored}"
             return f"Generated text but paste failed: {result.get('error')}"
 
         # mouse click / double-click / right-click / move — with optional x y coords
@@ -1830,12 +1949,67 @@ class FridayAgent:
             "Supported: type <text>, click, double click, right click, "
             "click on <element>, scroll up/down, press ctrl+c, etc."
         )
+
+    @staticmethod
+    def _code_request_prefers_paste(query: str) -> bool:
+        q = (query or "").lower()
+        return bool(re.search(
+            r"\b(?:here|at\s+(?:the\s+)?cursor|where\s+(?:the\s+)?cursor\s+is)\b|"
+            r"\b(?:type|paste|insert|put|write)\s+"
+            r"(?:(?:it|that|this|the\s+(?:code|script|function|program))\s+)?"
+            r"(?:here|at\s+(?:the\s+)?cursor|in\s+(?:this|the|current)\s+editor|"
+            r"into\s+(?:this|the|current)\s+editor)\b|"
+            r"\b(?:in|into|on)\s+(?:this|the|current)\s+"
+            r"(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email)\b",
+            q,
+        ))
+
+    @staticmethod
+    def _code_request_prefers_file(query: str) -> bool:
+        q = (query or "").lower()
+        extension = r"\.(?:py|js|ts|jsx|tsx|java|cpp|c|cs|html|css|ps1|bat|cmd|sh|sql)\b"
+        return bool(re.search(
+            r"\b(?:save|saved|saving)\b|"
+            r"\b(?:write|create|make|generate|build|put|store)\s+"
+            r"(?:it\s+|the\s+code\s+)?(?:to|into|in|as)\s+"
+            r"(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:script\s+|code\s+)?file\b|"
+            r"\b(?:create|make|write|generate|build)\s+"
+            r"(?:a\s+|an\s+|the\s+)?(?:new\s+)?"
+            r"(?:(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql)\s+)?"
+            r"(?:script\s+|code\s+)?file\b|"
+            r"\b(?:script|code|program|module|class|function)\s+file\b|"
+            r"\b(?:to|into|in|as|called|named)\s+[\w.-]+" + extension,
+            q,
+        ))
+
+    @staticmethod
+    def _clean_code_paste_prompt(query: str) -> str:
+        return re.sub(
+            r"\s+(?:(?:and|then)\s+)*(?:type|paste|insert|put|write)\s+"
+            r"(?:(?:it|that|this|the\s+(?:code|script|function|program))\s+)?"
+            r"(?:here|in\s+(?:this|the)\s+\w+|into\s+(?:this|the)\s+\w+|on\s+(?:this|the)\s+\w+)\s*$",
+            "",
+            query,
+            flags=re.IGNORECASE,
+        ).strip()
+
+    @staticmethod
+    def _code_preview(code: str, language: str) -> str:
+        lines = (code or "").splitlines()
+        preview = "\n".join(lines[:12])
+        if len(lines) > 12:
+            preview += f"\n... ({len(lines) - 12} more lines)"
+        return f"```{language}\n{preview}\n```" if preview else ""
     
     def _handle_code(self, query: str) -> str:
-        """Handle code generation using the hybrid CodingAgent (plan / build modes)."""
+        """Handle code generation using the hybrid CodingAgent."""
         try:
             from backend.core.coding_agent import get_coding_agent
             agent = get_coding_agent()
+
+            if query.lower().startswith("paste "):
+                return self._handle_code_paste(query[len("paste "):].strip(), agent)
+
             mode = agent.detect_mode(query)
 
             if mode == "plan":
@@ -1848,28 +2022,71 @@ class FridayAgent:
                     return result.markdown + footer
                 return f"Could not generate plan: {result.error}"
 
-            # build mode
-            result = agent.build(query)
-            if result.success:
-                parts = [f"Done — saved to `{result.file_path}`."]
-                if result.attempts > 1:
-                    parts.append(f"(Fixed on attempt {result.attempts}.)")
-                if result.output:
-                    parts.append(f"\nOutput:\n```\n{result.output.strip()}\n```")
-                lines = result.code.splitlines()
-                preview = "\n".join(lines[:12])
-                if len(lines) > 12:
-                    preview += f"\n... ({len(lines) - 12} more lines)"
-                parts.append(f"\n```{result.language}\n{preview}\n```")
-                return "\n".join(parts)
+            if self._code_request_prefers_file(query):
+                return self._handle_code_file(query, agent)
 
-            return (
-                f"Build failed after {result.attempts} attempt(s). "
-                f"Error: {result.error}"
-            )
+            if self._code_request_prefers_paste(query):
+                return self._handle_code_paste(query, agent)
+
+            return self._code_destination_prompt(query)
         except Exception:
             logger.exception("_handle_code error")
             return self._handle_chat(query)
+
+    def _handle_code_file(self, query: str, agent=None) -> str:
+        """Generate code and save it to a file without executing it."""
+        try:
+            if agent is None:
+                from backend.core.coding_agent import get_coding_agent
+                agent = get_coding_agent()
+
+            if hasattr(agent, "save_generated_code"):
+                result = agent.save_generated_code(query)
+            else:
+                result = agent.generate_code(query)
+                if result.success:
+                    result.file_path = agent._save_code(result.code, query, result.language)
+
+            if not result.success:
+                return f"Could not create the code file: {result.error or 'unknown error'}"
+            if not result.file_path:
+                return "Generated the code, but could not save it to a file."
+
+            preview = self._code_preview(result.code, result.language)
+            response = f"Done - saved to `{result.file_path}`."
+            return f"{response}\n\n{preview}" if preview else response
+        except Exception:
+            logger.exception("_handle_code_file error")
+            return "Could not create the code file."
+
+    def _handle_code_paste(self, query: str, agent=None) -> str:
+        """Generate code and paste it at the cursor without executing or saving."""
+        try:
+            from backend.tools.automation import type_via_clipboard
+
+            if agent is None:
+                from backend.core.coding_agent import get_coding_agent
+                agent = get_coding_agent()
+
+            prompt = self._clean_code_paste_prompt(query)
+            if not prompt:
+                return "What code would you like me to write here?"
+
+            result = agent.generate_code(prompt)
+            if not result.success:
+                return f"Could not generate paste-ready code: {result.error or 'unknown error'}"
+            code = (result.code or "").strip()
+            if not code:
+                return "Could not generate paste-ready code — the coding model returned an empty response."
+
+            paste_result = type_via_clipboard(code)
+            if paste_result.get("success"):
+                restored = " Clipboard restored." if paste_result.get("clipboard_restored") else ""
+                return f"Generated and pasted {result.language} code ({len(code)} chars).{restored}"
+            return f"Generated code but paste failed: {paste_result.get('error')}"
+        except Exception:
+            logger.exception("_handle_code_paste error")
+            return "Could not generate and paste code."
     
     def _handle_with_llm(self, query: str, source: str = "text") -> str:
         """

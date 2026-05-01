@@ -176,6 +176,8 @@ class TestCodingAgentUnit:
         ("```\ncode here\n```", "code here"),
         ("no fences here", "no fences here"),
         ("```javascript\nconsole.log(1)\n```", "console.log(1)"),
+        ("`python\nprint('hi')\n`", "print('hi')"),
+        ("python\nprint('hi')", "print('hi')"),
     ])
     def test_strip_markdown_fences(self, agent, raw, expected):
         from backend.core.coding_agent import CodingAgent
@@ -215,6 +217,53 @@ class TestCodingAgentUnit:
     def test_lang_ext(self, agent, lang, ext):
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._lang_ext(lang) == ext
+
+    def test_generate_code_does_not_execute_or_save(self, agent, monkeypatch):
+        calls = []
+
+        def fake_llm_call(*, system, user, model, temperature, max_tokens):
+            calls.append(system)
+            if "architect" in system:
+                return "## Plan: Hello\n\n**Type:** Single script\n**Language:** python\n**Dependencies:** none\n\n### Steps\n1. Print hello"
+            return "```python\nprint('hello')\n```"
+
+        monkeypatch.setattr(agent, "_llm_call", fake_llm_call)
+        monkeypatch.setattr(agent, "_execute", lambda code, language: (_ for _ in ()).throw(AssertionError("should not execute")))
+        monkeypatch.setattr(agent, "_save_code", lambda code, query, language, plan_markdown="": (_ for _ in ()).throw(AssertionError("should not save")))
+
+        result = agent.generate_code("write python code here to print hello")
+
+        assert result.success
+        assert result.code == "print('hello')"
+        assert result.file_path == ""
+        assert result.output == ""
+
+    def test_save_generated_code_saves_without_execute(self, agent, monkeypatch):
+        from backend.core.coding_agent import BuildResult
+
+        saved = []
+
+        monkeypatch.setattr(
+            agent,
+            "generate_code",
+            lambda query: BuildResult(
+                success=True,
+                code="print('hello')",
+                language="python",
+            ),
+        )
+        monkeypatch.setattr(agent, "_execute", lambda code, language: (_ for _ in ()).throw(AssertionError("should not execute")))
+        monkeypatch.setattr(
+            agent,
+            "_save_code",
+            lambda code, query, language, plan_markdown="": saved.append((code, query, language)) or "hello.py",
+        )
+
+        result = agent.save_generated_code("create a python script file")
+
+        assert result.success
+        assert result.file_path == "hello.py"
+        assert saved == [("print('hello')", "create a python script file", "python")]
 
 
 # ---------------------------------------------------------------------------

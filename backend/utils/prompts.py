@@ -19,7 +19,7 @@ Categories:
 - automation: keyboard shortcuts AND GUI mouse/input actions
   - hotkey COMBO: safe keyboard shortcuts → `automation hotkey ctrl+c`, `automation hotkey alt+tab`
   - type_text TEXT: type literal text into the focused window → `automation type_text hello world`
-  - type_generate PROMPT: generate content via LLM then type it (emails, essays, topic text) → `automation type_generate an email to my boss`
+  - type_generate PROMPT: generate content via LLM then type/paste it into the focused field (emails, applications, letters, essays, topic text) → `automation type_generate an email to my boss`
   - mouse_click [X Y]: left-click at current or given coordinates → `automation mouse_click` or `automation mouse_click 500 300`
   - mouse_double_click [X Y]: double-click → `automation mouse_double_click`
   - mouse_right_click [X Y]: right-click / context menu → `automation mouse_right_click`
@@ -35,6 +35,8 @@ Categories:
 - download: use the exact canonical form
 - content: requests to write/compose content that FRIDAY displays (not typed) — "write me an email", "compose a message"
 - code: any request to write, create, build, generate, make, or plan a script/program/code/function
+  - paste PROMPT: generate code and paste it into the focused editor/field without executing or saving → `code paste python code to sort a list`
+  - If the user asks for code without a destination, return `code ...`; FRIDAY will ask whether to paste it here or create a file.
 - chat: greetings and social queries ("hello", "how are you", "what's up")
 - capability_query: questions about what FRIDAY can do ("what can you do", "list your features")
 - general: anything conversational not covered by the above (hypotheticals, quoted commands, explanations)
@@ -50,9 +52,12 @@ Search rules:
 
 Automation rules:
 - "type <literal text>" → `automation type_text <text>` (types exactly what was said)
-- "type an email / essay / message / paragraph about X" → `automation type_generate ...` (LLM generates then types)
+- "type an email / application / essay / message / paragraph about X" → `automation type_generate ...` (LLM generates then types)
 - "type about X" → `automation type_generate about X`
-- "write an email to X" (no "type") → `content write an email to X` (FRIDAY composes and shows it)
+- "write/compose/draft an email/application here" or "... and type it here" → `automation type_generate ...`
+- "write an email to X" (no "type/here") → `content generate an email to X` (FRIDAY composes and shows it)
+- "write/type/paste python code/script here to X" → `code paste python code/script to X` (coding agent generates and pastes, no execution)
+- "write/create/generate a python script" with no destination → `code write/create/generate ...` (FRIDAY asks paste here vs create file)
 - bare "click" / "left click" → `automation mouse_click`
 - bare "double click" → `automation mouse_double_click`
 - bare "right click" / "context menu" → `automation mouse_right_click`
@@ -109,7 +114,11 @@ User: "resume" -> automation hotkey space
 User: "type hello world" -> automation type_text hello world
 User: "type an email to my boss about the meeting" -> automation type_generate an email to my boss about the meeting
 User: "type about the history of python" -> automation type_generate about the history of python
-User: "write me an email to john" -> content write me an email to john
+User: "write a leave application here" -> automation type_generate a leave application
+User: "draft an email to john and type it here" -> automation type_generate an email to john
+User: "write me an email to john" -> content generate an email to john
+User: "write python code here to sort a list" -> code paste python code to sort a list
+User: "type a script here that renames pdf files" -> code paste a script that renames pdf files
 User: "click" -> automation mouse_click
 User: "double click" -> automation mouse_double_click
 User: "right click" -> automation mouse_right_click

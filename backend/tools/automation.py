@@ -87,14 +87,28 @@ def press_hotkey(*keys) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def type_via_clipboard(text: str) -> dict:
-    """Copy text to clipboard then paste with Ctrl+V — fast for long/generated content."""
+def type_via_clipboard(text: str, restore_clipboard: bool = True) -> dict:
+    """Paste text through the clipboard, preserving the previous clipboard when possible."""
     try:
         import pyperclip
         import pyautogui
+        previous = None
+        if restore_clipboard:
+            try:
+                previous = pyperclip.paste()
+            except Exception:
+                previous = None
         pyperclip.copy(text)
         pyautogui.hotkey("ctrl", "v")
-        return {"success": True, "action": "type_clipboard", "length": len(text)}
+        if restore_clipboard and previous is not None:
+            time.sleep(0.05)
+            pyperclip.copy(previous)
+        return {
+            "success": True,
+            "action": "type_clipboard",
+            "length": len(text),
+            "clipboard_restored": restore_clipboard and previous is not None,
+        }
     except Exception as e:
         return {"success": False, "error": str(e)}
 

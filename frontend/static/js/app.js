@@ -325,6 +325,7 @@ async function loadSettings() {
 // Fetch models from endpoint and populate both dropdowns
 async function loadModels() {
     const endpointInput = document.getElementById('apiEndpoint');
+    const apiKeyInput = document.getElementById('apiKey');
     const modelSelect = document.getElementById('modelSelect');
     const codingModelSelect = document.getElementById('codingModelSelect');
 
@@ -336,7 +337,11 @@ async function loadModels() {
 
     try {
         const baseUrl = endpointInput.value.replace(/\/$/, '');
-        const modelsRes = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`);
+        const headers = {};
+        if (apiKeyInput?.value) {
+            headers['X-LLM-API-Key'] = apiKeyInput.value;
+        }
+        const modelsRes = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`, { headers });
         const modelsData = await modelsRes.json();
 
         const models = (modelsData.data && modelsData.data.length > 0)
@@ -396,7 +401,7 @@ async function saveSettings() {
             if (currentModelDiv && modelSelect?.value) currentModelDiv.textContent = `Current: ${modelSelect.value}`;
             if (currentCodingModelDiv && codingModelSelect?.value) currentCodingModelDiv.textContent = `Current: ${codingModelSelect.value}`;
             console.log('[JS] Settings saved');
-            alert('Settings saved! Restart required for changes to take effect.');
+            alert(data.runtime_reloaded ? 'Settings saved and applied.' : 'Settings saved.');
         }
     } catch(e) {
         console.error('[JS] Save settings error:', e);

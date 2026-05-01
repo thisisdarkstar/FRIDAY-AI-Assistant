@@ -349,6 +349,73 @@ class CodingAgent:
             language=language,
         )
 
+    def generate_code(self, query: str) -> BuildResult:
+        """Generate code for pasting only; do not execute or save anything."""
+        logger.info("CodingAgent.generate_code: %r", query)
+        language = self._detect_language(query)
+
+        try:
+            plan_resp = self._llm_call(
+                system=_PLAN_SYSTEM,
+                user=_plan_prompt(query),
+                model=self._cfg.plan_model,
+                temperature=0.3,
+                max_tokens=512,
+            )
+        except Exception:
+            plan_resp = query
+
+        try:
+            code = self._llm_call(
+                system=_GENERATE_SYSTEM,
+                user=_generate_prompt(query, plan_resp, language),
+                model=self._cfg.model,
+                temperature=self._cfg.temperature,
+                max_tokens=self._cfg.max_tokens,
+            )
+            code = self._strip_markdown_fences(code)
+        except Exception as exc:
+            logger.error("Code paste generation failed: %s", exc)
+            return BuildResult(success=False, error=str(exc), language=language)
+
+        # Pasting code should never execute it, but a quick Python syntax repair
+        # catches common malformed generations before they reach the editor.
+        syntax_err = self._syntax_check(code, language)
+        if syntax_err:
+            try:
+                fixed = self._llm_call(
+                    system=_FIX_SYSTEM,
+                    user=_fix_prompt(code, syntax_err, 1, language),
+                    model=self._cfg.model,
+                    temperature=0.1,
+                    max_tokens=self._cfg.max_tokens,
+                )
+                fixed = self._strip_markdown_fences(fixed)
+                if not self._syntax_check(fixed, language):
+                    code = fixed
+                    syntax_err = None
+            except Exception as exc:
+                logger.warning("Code paste syntax repair failed: %s", exc)
+
+        return BuildResult(
+            success=syntax_err is None,
+            code=code,
+            error=syntax_err or "",
+            attempts=1,
+            language=language,
+        )
+
+    def save_generated_code(self, query: str) -> BuildResult:
+        """Generate code and save it without executing it."""
+        logger.info("CodingAgent.save_generated_code: %r", query)
+        result = self.generate_code(query)
+        if not result.success:
+            return result
+
+        file_path = self._save_code(result.code, query, result.language)
+        result.file_path = file_path
+        return result
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -467,8 +534,14 @@ class CodingAgent:
     @staticmethod
     def _strip_markdown_fences(text: str) -> str:
         """Remove ```python / ``` wrapping that LLMs often add."""
-        text = re.sub(r"^```[a-zA-Z]*\n?", "", text.strip())
+        text = text.strip()
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
         text = re.sub(r"\n?```$", "", text.strip())
+        if text.startswith("`") and text.endswith("`"):
+            text = text.strip("`").strip()
+        first_line, _, rest = text.partition("\n")
+        if first_line.strip().lower() in _SUPPORTED_LANGUAGES and rest:
+            text = rest
         return text.strip()
 
     @staticmethod
@@ -515,3 +588,9 @@ def get_coding_agent() -> CodingAgent:
         from backend.config.coding_config import get_coding_config
         _agent = CodingAgent(get_coding_config())
     return _agent
+
+
+def reset_coding_agent() -> None:
+    """Discard the cached coding agent so it picks up refreshed settings."""
+    global _agent
+    _agent = None

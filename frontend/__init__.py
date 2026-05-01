@@ -646,13 +646,21 @@ def process_voice_command():
                     'interrupted_tts': True,
                 })
 
-        # Initialize agent before noise filtering so short confirmation replies
-        # ("yes", "no", "don't do it") can reach a pending confirmation.
+        # Initialize agent before noise filtering so short replies
+        # ("yes", "no", "file", "paste here") can reach pending interactions.
         _init_voice_agent()
 
         has_pending_confirmation = bool(
             _voice_agent is not None
             and getattr(_voice_agent, "has_pending_confirmation", lambda: False)()
+        )
+        has_pending_interaction = bool(
+            _voice_agent is not None
+            and getattr(
+                _voice_agent,
+                "has_pending_interaction",
+                getattr(_voice_agent, "has_pending_confirmation", lambda: False),
+            )()
         )
         confirmation_reply = None
         if has_pending_confirmation and _voice_agent is not None:
@@ -660,7 +668,7 @@ def process_voice_command():
                 analysis.normalized_text or query
             )
 
-        if analysis.should_ignore and confirmation_reply is None:
+        if analysis.should_ignore and confirmation_reply is None and not has_pending_interaction:
             return jsonify({
                 'success': True,
                 'ignored': True,
@@ -797,11 +805,20 @@ def normalize_voice_text():
         analysis = analyze_transcript(text, mode=mode, sensitivity=sensitivity)
         confirmation_response = None
         confirmation_pending = False
+        pending_interaction = False
         if mode == "command":
             _init_voice_agent()
             confirmation_pending = bool(
                 _voice_agent is not None
                 and getattr(_voice_agent, "has_pending_confirmation", lambda: False)()
+            )
+            pending_interaction = bool(
+                _voice_agent is not None
+                and getattr(
+                    _voice_agent,
+                    "has_pending_interaction",
+                    getattr(_voice_agent, "has_pending_confirmation", lambda: False),
+                )()
             )
             if confirmation_pending and _voice_agent is not None:
                 parsed_confirmation = _voice_agent.parse_confirmation_response(
@@ -814,7 +831,7 @@ def normalize_voice_text():
 
         should_ignore = analysis.should_ignore
         ignore_reason = analysis.ignore_reason
-        if confirmation_response is not None:
+        if confirmation_response is not None or pending_interaction:
             should_ignore = False
             ignore_reason = None
 
@@ -827,7 +844,8 @@ def normalize_voice_text():
             'wake_word_detected': analysis.wake_word_detected,
             'interrupt_detected': is_tts_interrupt(analysis.normalized_text or text, source='voice'),
             'probable_tts_echo': is_probable_tts_echo(text, tts_reference_text, source='voice'),
-            'confirmation_pending': confirmation_pending,
+            'confirmation_pending': confirmation_pending or pending_interaction,
+            'pending_interaction': pending_interaction,
             'confirmation_response': confirmation_response,
         })
     except Exception as e:
@@ -858,7 +876,10 @@ def get_models():
         if not base_url:
             base_url = os.getenv('LLM_ENDPOINT', os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1')).rstrip('/')
 
-        api_key = os.getenv('LLM_API_KEY', os.getenv('OPENAI_API_KEY', ''))
+        api_key = (
+            request.headers.get('X-LLM-API-Key')
+            or os.getenv('LLM_API_KEY', os.getenv('OPENAI_API_KEY', ''))
+        )
         headers = {'Authorization': f'Bearer {api_key}'} if api_key else {}
 
         resp = _req.get(f'{base_url}/models', headers=headers, timeout=10)
@@ -872,6 +893,44 @@ def get_models():
 # ---------------------------------------------------------------------------
 # Settings API
 # ---------------------------------------------------------------------------
+
+def _refresh_runtime_llm_settings(env_path: str) -> None:
+    """Refresh cached LLM config/clients after settings are saved."""
+    global _voice_agent
+
+    try:
+        from backend.config.llm_config import reload_llm_config
+        reload_llm_config(env_path)
+    except Exception:
+        logger.warning("Could not reload LLM config", exc_info=True)
+
+    try:
+        from backend.config.coding_config import reload_coding_config
+        reload_coding_config(env_path)
+    except Exception:
+        logger.warning("Could not reload coding config", exc_info=True)
+
+    try:
+        from backend.core.llm import reset_llm_client
+        reset_llm_client()
+    except Exception:
+        logger.warning("Could not reset LLM client", exc_info=True)
+
+    try:
+        from backend.core import model as model_module
+        model_module.reload_model_config(env_path)
+    except Exception:
+        logger.warning("Could not reload model classifier config", exc_info=True)
+
+    try:
+        from backend.core.coding_agent import reset_coding_agent
+        reset_coding_agent()
+    except Exception:
+        logger.warning("Could not reset coding agent", exc_info=True)
+
+    if hasattr(app, '_friday_agent'):
+        delattr(app, '_friday_agent')
+    _voice_agent = None
 
 @app.route('/api/settings', methods=['GET'])
 def get_settings():
@@ -942,8 +1001,9 @@ def update_settings():
 
         # Reload for current session
         load_dotenv(env_path, override=True)
+        _refresh_runtime_llm_settings(env_path)
 
-        return jsonify({'success': True})
+        return jsonify({'success': True, 'runtime_reloaded': True})
     except Exception as e:
         logger.exception("Update settings error")
         return jsonify({'error': str(e)}), 500

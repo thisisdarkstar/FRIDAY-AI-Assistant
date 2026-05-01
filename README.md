@@ -115,7 +115,10 @@ The codebase uses separate environment controls for wake-word STT and command ST
 - Clipboard read/write/history and file copy/paste helpers
 - Full GUI automation via `pyautogui`:
   - `type <text>` — types literal text into the focused window
-  - `type <email/essay/paragraph> about <topic>` — generates content via LLM (with optional Wikipedia context) then pastes it via clipboard for speed and Unicode support
+  - `type <email/application/essay/paragraph> about <topic>` — generates content via LLM (with optional Wikipedia context) then pastes it via clipboard for speed and Unicode support
+  - `write/compose/draft <email/application/letter> here` — generates polished prose and inserts it into the focused field
+  - `write/type/paste <python code/script/function> here` — generates code with the coding model and inserts it into the focused editor without executing or saving
+  - Ambiguous code requests like `write a python script` ask whether to paste at the cursor or create a script file; the file branch saves code without running it
   - `click` / `double click` / `right click` — at current cursor or given `x y` coordinates
   - `click on <element>` — takes a screenshot, OCR-scans it with pytesseract, and clicks the matched text; `double click on` and `right click on` variants also supported
   - `scroll up [N]` / `scroll down [N]` — scroll the focused window N steps (default 3)
@@ -389,7 +392,7 @@ Useful focused checks after routing or logging changes:
 
 - Check the microphone device and `MIC_DEVICE_INDEX`
 - Try smaller CPU-friendly models for wake and command STT
-- Confirm `faster-whisper`, `sounddevice`, and `pyaudio` installed correctly
+- Confirm `faster-whisper` and `sounddevice` installed correctly
 - In `-u` app-window mode, Chrome/Edge Web Speech can end without a backend crash; the frontend now restarts it with exponential backoff and logs `stt_*` client events through `/api/client-log`
 - If app-window STT still appears stuck, toggle the voice panel or reload the app window, then check `backend/logs/friday.log` for `Client event=stt_error`, `stt_end`, or `stt_watchdog_stale`
 - The browser STT runs in `en-IN` (Indian English) locale; if commands are being misheard, check `backend/utils/voice_normalization.py` — common mishear corrections are defined in `VOICE_ONLY_CORRECTIONS`

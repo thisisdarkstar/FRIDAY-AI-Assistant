@@ -192,3 +192,112 @@ def test_friday_agent_keeps_only_matching_hardware_action(monkeypatch) -> None:
     assert response == "dispatch:system adjust_volume 100"
     assert intent == "system adjust_volume 100"
     assert dispatched == ["system adjust_volume 100"]
+
+
+def test_ambiguous_code_request_asks_destination(monkeypatch) -> None:
+    agent = FridayAgent()
+
+    class FakeCodingAgent:
+        def detect_mode(self, query):
+            return "build"
+
+    monkeypatch.setattr("backend.core.coding_agent.get_coding_agent", lambda: FakeCodingAgent())
+
+    response = agent._handle_code("write a python script to sort files")
+
+    assert "paste" in response.lower()
+    assert "create file" in response.lower()
+    assert agent.has_pending_code_destination()
+
+
+def test_explicit_code_paste_destination_skips_prompt(monkeypatch) -> None:
+    agent = FridayAgent()
+    calls = []
+
+    class FakeCodingAgent:
+        def detect_mode(self, query):
+            return "build"
+
+    monkeypatch.setattr("backend.core.coding_agent.get_coding_agent", lambda: FakeCodingAgent())
+    monkeypatch.setattr(
+        agent,
+        "_handle_code_paste",
+        lambda query, coding_agent=None: calls.append(query) or "pasted",
+    )
+
+    response = agent._handle_code("write python code here to print hello")
+
+    assert response == "pasted"
+    assert calls == ["write python code here to print hello"]
+    assert not agent.has_pending_code_destination()
+
+
+def test_explicit_code_file_destination_skips_prompt(monkeypatch) -> None:
+    agent = FridayAgent()
+    calls = []
+
+    class FakeCodingAgent:
+        def detect_mode(self, query):
+            return "build"
+
+    monkeypatch.setattr("backend.core.coding_agent.get_coding_agent", lambda: FakeCodingAgent())
+    monkeypatch.setattr(
+        agent,
+        "_handle_code_file",
+        lambda query, coding_agent=None: calls.append(query) or "saved",
+    )
+
+    response = agent._handle_code("create a python script file to rename pdfs")
+
+    assert response == "saved"
+    assert calls == ["create a python script file to rename pdfs"]
+    assert not agent.has_pending_code_destination()
+
+
+def test_pending_code_destination_paste(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._pending_code_destination = "write python code to print hello"
+    calls = []
+
+    monkeypatch.setattr(
+        agent,
+        "_handle_code_paste",
+        lambda query: calls.append(query) or "pasted",
+    )
+
+    response, intent = agent.process("paste here", return_intent=True)
+
+    assert response == "pasted"
+    assert intent == "code_paste_confirmed"
+    assert calls == ["write python code to print hello"]
+    assert not agent.has_pending_interaction()
+
+
+def test_pending_code_destination_file(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._pending_code_destination = "write python code to print hello"
+    calls = []
+
+    monkeypatch.setattr(
+        agent,
+        "_handle_code_file",
+        lambda query: calls.append(query) or "saved",
+    )
+
+    response, intent = agent.process("create file", return_intent=True)
+
+    assert response == "saved"
+    assert intent == "code_file_confirmed"
+    assert calls == ["write python code to print hello"]
+    assert not agent.has_pending_interaction()
+
+
+def test_pending_code_destination_cancel() -> None:
+    agent = FridayAgent()
+    agent._pending_code_destination = "write python code to print hello"
+
+    response, intent = agent.process("cancel it", return_intent=True)
+
+    assert intent == "code_cancelled"
+    assert "cancelled" in response.lower()
+    assert not agent.has_pending_interaction()

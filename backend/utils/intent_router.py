@@ -1385,12 +1385,15 @@ _GENERATE_CONTENT_WORDS = frozenset({
     "story", "stories", "draft", "response", "reply", "introduction",
     "conclusion", "description", "explanation", "overview", "post", "caption",
     "tweet", "bio", "speech", "proposal", "announcement", "poem", "verse",
-    "review", "cover", "document", "text", "content",
+    "review", "cover", "document", "text", "content", "application",
+    "applications", "notice", "notices", "invitation", "invitations",
+    "resignation", "complaint", "apology", "request",
 })
 
 # Prepositions / connectors after which a topic follows
 _GENERATE_TOPIC_PREPS = frozenset({
     "about", "regarding", "on", "for", "explaining", "describing", "concerning",
+    "to",
 })
 
 
@@ -1400,6 +1403,8 @@ def _is_type_generate_request(text: str) -> bool:
     tokens = t.split()
     if not tokens:
         return False
+    if tokens[0] == "me" and len(tokens) > 1:
+        tokens = tokens[1:]
 
     # "about something" — always generative
     if tokens[0] == "about":
@@ -1431,6 +1436,173 @@ def _is_type_generate_request(text: str) -> bool:
         return True
 
     return False
+
+
+_CODE_GENERATION_HINT_RE = re.compile(
+    r"\b(?:code|script|program|function|class|module|package|library|api|"
+    r"website|(?:web|desktop|mobile)\s+(?:app|application)|react|node(?:\.js)?|flask|django)\b|"
+    r"\b(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql)\s+"
+    r"(?:code|script|program|function|class|module|app|application|tool|api)\b|"
+    r"\b(?:code|script|program|function|class|module|app|application|tool|api)\s+"
+    r"(?:in|using|with)\s+(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql)\b",
+    re.IGNORECASE,
+)
+_CODE_PASTE_HINT_RE = re.compile(
+    r"\b(?:code|script|program|function|class|module|package|library|api|"
+    r"react|node(?:\.js)?|flask|django|"
+    r"(?:web|desktop|mobile)\s+(?:app|application)|website)\b",
+    re.IGNORECASE,
+)
+_CODE_LANGUAGE_START_RE = re.compile(
+    r"^(?:a\s+|an\s+|the\s+)?"
+    r"(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql)\b",
+    re.IGNORECASE,
+)
+_PROSE_APPLICATION_RE = re.compile(
+    r"\b(?:job|leave|college|school|university|formal|sick|medical|resignation|loan|bank|admission)\s+application\b|"
+    r"\bapplication\s+(?:for|to)\s+(?:a\s+|an\s+|the\s+)?"
+    r"(?:job|leave|college|school|university|admission|loan|bank|manager|principal|teacher)\b",
+    re.IGNORECASE,
+)
+_DESTINATION_PHRASE = (
+    r"here|"
+    r"in\s+(?:this|the)\s+(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email|file)|"
+    r"into\s+(?:this|the)\s+(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email|file)|"
+    r"on\s+(?:this|the)\s+(?:window|page|screen|document|app|application|file)"
+)
+_CODE_AND_TYPE_RE = re.compile(
+    r"^(?:please\s+)?(?:write|type|paste|insert|put|generate|create)\s+(?:me\s+)?"
+    r"(?P<prompt>.+?)\s+(?:(?:and|then)\s+)*(?:type|paste|insert|put|write)\s+"
+    r"(?:(?:it|that|this|the\s+(?:code|script|program|function))\s+)?"
+    r"(?P<destination>" + _DESTINATION_PHRASE + r")$",
+    re.IGNORECASE,
+)
+_CODE_PASTE_RE = re.compile(
+    r"^(?:please\s+)?(?:write|type|paste|insert|put|generate|create)\s+(?:me\s+)?"
+    r"(?P<before>.+?)\s+(?P<destination>" + _DESTINATION_PHRASE + r")"
+    r"(?:\s+(?P<after>.+))?$",
+    re.IGNORECASE,
+)
+_WRITE_AND_TYPE_RE = re.compile(
+    r"^(?:please\s+)?(?:write|compose|draft|prepare|generate)\s+(?:me\s+)?(?P<prompt>.+?)\s+"
+    r"(?:(?:and|then)\s+)*(?:type|paste|insert|put|write)\s+"
+    r"(?:(?:it|that|this|the\s+(?:draft|text|content|email|application))\s+)?"
+    r"(?P<destination>here|in\s+(?:this|the)\s+(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email)|"
+    r"into\s+(?:this|the)\s+(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email)|"
+    r"on\s+(?:this|the)\s+(?:window|page|screen|document|app|application))$",
+    re.IGNORECASE,
+)
+_WRITE_HERE_RE = re.compile(
+    r"^(?:please\s+)?(?:write|compose|draft|prepare|generate)\s+(?:me\s+)?(?P<prompt>.+?)\s+"
+    r"(?P<destination>here|in\s+(?:this|the)\s+(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email)|"
+    r"into\s+(?:this|the)\s+(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email)|"
+    r"on\s+(?:this|the)\s+(?:window|page|screen|document|app|application))$",
+    re.IGNORECASE,
+)
+_WRITE_DEST_MIDDLE_RE = re.compile(
+    r"^(?:please\s+)?(?:write|compose|draft|prepare|generate)\s+(?:me\s+)?"
+    r"(?P<before>.+?)\s+(?P<destination>" + _DESTINATION_PHRASE + r")"
+    r"(?:\s+(?P<after>.+))?$",
+    re.IGNORECASE,
+)
+_CONTENT_WRITE_RE = re.compile(
+    r"^(?:please\s+)?(?:write|compose|draft|prepare)\s+(?:me\s+)?(?P<prompt>.+)$",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_code_paste_prompt(prompt: str) -> bool:
+    if _PROSE_APPLICATION_RE.search(prompt):
+        return False
+    return bool(_CODE_PASTE_HINT_RE.search(prompt) or _CODE_LANGUAGE_START_RE.search(prompt))
+
+
+def _route_code_paste_command(text: str) -> SimpleIntentRoute | None:
+    match = _CODE_AND_TYPE_RE.match(text)
+    if match:
+        prompt = _collapse_whitespace(match.group("prompt"))
+        if prompt and _looks_like_code_paste_prompt(prompt):
+            return _make_route(
+                category="code",
+                canonical_action=f"code paste {prompt}",
+                target=prompt,
+                normalized_text=text,
+                matched_rule="code_paste",
+            )
+
+    match = _CODE_PASTE_RE.match(text)
+    if not match:
+        return None
+
+    before = _collapse_whitespace(match.group("before"))
+    after = _collapse_whitespace(match.group("after") or "")
+    prompt = _collapse_whitespace(f"{before} {after}".strip())
+    prompt = re.sub(r"^(?:the\s+)?(?:code|script)\s*$", "code", prompt, flags=re.IGNORECASE).strip()
+
+    if not prompt or not _looks_like_code_paste_prompt(prompt):
+        return None
+
+    return _make_route(
+        category="code",
+        canonical_action=f"code paste {prompt}",
+        target=prompt,
+        normalized_text=text,
+        matched_rule="code_paste",
+    )
+
+
+def _is_generated_writing_prompt(prompt: str) -> bool:
+    """True for prose/document drafting, false for software/code generation."""
+    p = prompt.lower().strip()
+    if not p:
+        return False
+    if _CODE_GENERATION_HINT_RE.search(p):
+        return False
+    return _is_type_generate_request(p)
+
+
+def _route_generated_write_command(text: str) -> SimpleIntentRoute | None:
+    for pattern in (_WRITE_AND_TYPE_RE, _WRITE_HERE_RE):
+        match = pattern.match(text)
+        if not match:
+            continue
+        prompt = _collapse_whitespace(match.group("prompt"))
+        if _is_generated_writing_prompt(prompt):
+            return _make_route(
+                category="automation",
+                canonical_action=f"automation type_generate {prompt}",
+                target=prompt,
+                normalized_text=text,
+                matched_rule="gui_write_generate",
+            )
+
+    match = _WRITE_DEST_MIDDLE_RE.match(text)
+    if match:
+        before = _collapse_whitespace(match.group("before"))
+        after = _collapse_whitespace(match.group("after") or "")
+        prompt = _collapse_whitespace(f"{before} {after}".strip())
+        if _is_generated_writing_prompt(prompt):
+            return _make_route(
+                category="automation",
+                canonical_action=f"automation type_generate {prompt}",
+                target=prompt,
+                normalized_text=text,
+                matched_rule="gui_write_generate",
+            )
+
+    match = _CONTENT_WRITE_RE.match(text)
+    if match:
+        prompt = _collapse_whitespace(match.group("prompt"))
+        if _is_generated_writing_prompt(prompt):
+            return _make_route(
+                category="content",
+                canonical_action=f"content generate {prompt}",
+                target=prompt,
+                normalized_text=text,
+                matched_rule="content_generate",
+            )
+
+    return None
 _GUI_COORD_RE = re.compile(
     r"^(?P<action>double[\s\-]click|right[\s\-]click|click|move\s+(?:mouse\s+)?(?:to\s+)?)"
     r"\s+at\s+(?P<x>\d+)[,\s]+(?P<y>\d+)$",
@@ -1454,6 +1626,14 @@ _GUI_CLICK_EXACT = frozenset({
 
 
 def _route_gui_input_command(text: str) -> SimpleIntentRoute | None:
+    code_paste = _route_code_paste_command(text)
+    if code_paste:
+        return code_paste
+
+    generated_write = _route_generated_write_command(text)
+    if generated_write:
+        return generated_write
+
     # type text (literal) OR type <generative prompt>
     m = _GUI_TYPE_RE.match(text)
     if m:
@@ -1838,6 +2018,18 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
     combined_screenshot = _route_screenshot_command(normalized)
     if combined_screenshot and combined_screenshot.matched_rule == "take_and_open_screenshot":
         return [combined_screenshot]
+
+    # Keep "write python code and type it here" style requests together so they
+    # use the coding agent and paste into the focused editor.
+    code_paste = _route_code_paste_command(normalized)
+    if code_paste:
+        return [code_paste]
+
+    # Keep "write an email and type it here" together; otherwise the generic
+    # command splitter would separate the draft request from its destination.
+    generated_write = _route_generated_write_command(normalized)
+    if generated_write and generated_write.matched_rule == "gui_write_generate":
+        return [generated_write]
 
     segments = [part.strip() for part in COMMAND_SPLIT_RE.split(normalized) if part.strip()]
     if len(segments) > 1:

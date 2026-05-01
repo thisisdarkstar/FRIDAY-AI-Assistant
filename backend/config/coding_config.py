@@ -227,3 +227,17 @@ def get_coding_config() -> CodingConfig:
     if _config is None:
         _config = CodingConfig()
     return _config
+
+
+def reload_coding_config(env_path: str | Path | None = None) -> CodingConfig:
+    """Reload environment values and rebuild the coding config singleton."""
+    global _config
+    if env_path:
+        load_dotenv(env_path, override=True)
+    else:
+        for _p in [_project_root / "backend" / ".env", _project_root / ".env"]:
+            if _p.exists():
+                load_dotenv(_p, override=True)
+                break
+    _config = CodingConfig()
+    return _config

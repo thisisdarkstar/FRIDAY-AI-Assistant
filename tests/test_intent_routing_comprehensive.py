@@ -1866,6 +1866,13 @@ class TestGUIAutomation:
         "type a professional apology message",
         "type an essay about artificial intelligence",
         "type a message to the team",
+        "type a leave application for tomorrow",
+        "type a job application for python developer",
+        "write a leave application here",
+        "compose an email to my manager in this window",
+        "draft an application for college and type it here",
+        "write me an apology email and paste it here",
+        "write a job application here for python developer",
     ])
     def test_type_generate(self, text):
         actions = _routes(text)
@@ -1873,16 +1880,42 @@ class TestGUIAutomation:
             f"Input {text!r}: expected type_generate route, got {actions}"
         )
 
+    @pytest.mark.parametrize("text", [
+        "write an email to my boss",
+        "compose a message to the team",
+        "draft a formal application for leave",
+    ])
+    def test_write_content_without_destination_is_displayed(self, text):
+        actions = _routes(text)
+        assert any("content generate" in a for a in actions), (
+            f"Input {text!r}: expected content generation route, got {actions}"
+        )
+
     # type_generate must NOT fire for pure literal phrases
     @pytest.mark.parametrize("text", [
         "type hello",
         "type hi there",
         "type my password",
+        "write a python script here",
     ])
     def test_type_literal_not_generate(self, text):
         actions = _routes(text)
         assert not any("type_generate" in a for a in actions), (
             f"Input {text!r}: should be type_text, not type_generate; got {actions}"
+        )
+
+    @pytest.mark.parametrize("text,expected_fragment", [
+        ("write python code here to sort a list", "code paste python code to sort a list"),
+        ("type a script here that renames pdf files", "code paste a script that renames pdf files"),
+        ("paste javascript code in this editor for a button click", "code paste javascript code for a button click"),
+        ("write a python script here", "code paste a python script"),
+        ("write python code and type it here", "code paste python code"),
+        ("generate react code and insert it into this editor", "code paste react code"),
+    ])
+    def test_code_paste_destination(self, text, expected_fragment):
+        actions = _routes(text)
+        assert any(expected_fragment in a for a in actions), (
+            f"Input {text!r}: expected code paste route containing {expected_fragment!r}, got {actions}"
         )
 
     # ── bare click / double-click / right-click ──
