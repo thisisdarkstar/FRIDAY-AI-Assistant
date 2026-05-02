@@ -139,15 +139,27 @@ def run_web_dashboard():
     import subprocess
     import threading
     import time
+    from backend.utils.audio_ducking import ensure_windows_audio_ducking_disabled
+
+    ducking_status = ensure_windows_audio_ducking_disabled()
+    if ducking_status.get("changed"):
+        print("Disabled Windows communications audio ducking for this user.")
+    elif not ducking_status.get("success"):
+        print(f"Could not update Windows audio ducking setting: {ducking_status.get('error')}")
     
     # Try to open Chrome in app mode (like desktop_gui does)
     chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
     edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+    browser_flags = [
+        "--app=http://localhost:5173",
+        "--new-window",
+        "--disable-features=WebRtcAllowInputVolumeAdjustment",
+    ]
     
     if os.path.exists(chrome_path):
-        browser_cmd = [chrome_path, "--app=http://localhost:5173", "--new-window"]
+        browser_cmd = [chrome_path, *browser_flags]
     elif os.path.exists(edge_path):
-        browser_cmd = [edge_path, "--app=http://localhost:5173", "--new-window"]
+        browser_cmd = [edge_path, *browser_flags]
     else:
         import webbrowser
         webbrowser.open_new('http://localhost:5173')

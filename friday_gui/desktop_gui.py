@@ -33,6 +33,14 @@ def main():
     print("FRIDAY AI - DESKTOP MODE")
     print("="*50)
     print("\nType 'stop' or 'exit' to quit\n")
+
+    from backend.utils.audio_ducking import ensure_windows_audio_ducking_disabled
+
+    ducking_status = ensure_windows_audio_ducking_disabled()
+    if ducking_status.get("changed"):
+        print("Disabled Windows communications audio ducking for this user.")
+    elif not ducking_status.get("success"):
+        print(f"Could not update Windows audio ducking setting: {ducking_status.get('error')}")
     
     # Start Flask
     print("Starting server...")
@@ -60,7 +68,11 @@ def main():
         print("Trying Edge instead...")
         edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
         if os.path.exists(edge_path):
-            chrome_cmd = [edge_path, "--app=http://localhost:5173"]
+            chrome_cmd = [
+                edge_path,
+                "--app=http://localhost:5173",
+                "--disable-features=WebRtcAllowInputVolumeAdjustment",
+            ]
         else:
             print("No browser found. Please open http://localhost:5173 manually.")
             return
@@ -68,7 +80,8 @@ def main():
         chrome_cmd = [
             CHROME_PATH,
             "--app=http://localhost:5173",
-            "--new-window"
+            "--new-window",
+            "--disable-features=WebRtcAllowInputVolumeAdjustment",
         ]
     
     print("Opening FRIDAY in desktop mode...\n")

@@ -141,6 +141,9 @@ class AppLauncher:
         "sticky note": "StickyNotes",
         "sticky": "StickyNotes",
         "sticky notes app": "StickyNotes",
+        
+        # Game store
+        "epic games": "epic"
     }
     
     def __init__(self):

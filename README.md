@@ -122,7 +122,7 @@ The codebase uses separate environment controls for wake-word STT and command ST
   - `click` / `double click` / `right click` — at current cursor or given `x y` coordinates
   - `click on <element>` — takes a screenshot, OCR-scans it with pytesseract, and clicks the matched text; `double click on` and `right click on` variants also supported
   - `scroll up [N]` / `scroll down [N]` — scroll the focused window N steps (default 3)
-  - Safe keyboard hotkeys: `ctrl+c/v/x/z/y/a/f/s/n/t/w`, `ctrl+shift+t/esc`, `alt+tab`, `win+l/d`, `win+shift+s`
+  - Safe keyboard hotkeys and keys: `ctrl+c/v/x/z/y/a/f/s/n/t/w`, `ctrl+shift+t/esc`, `alt+tab`, `win+l/d`, `win+shift+s`, `space`, `enter`, `backspace`, `tab`, `shift+tab`, `esc`, `delete`, arrows, `home/end`, `page up/down`
 - Select-and-delete UI file flows
 
 ### Coding agent
@@ -163,7 +163,7 @@ Logging environment variables:
 - A working microphone for voice mode
 - LM Studio or another OpenAI-compatible local endpoint if you want local LLM inference
 - Optional: Piper executable for local-first TTS
-- Optional: Tesseract OCR binary for `click on <element>` automation — download from the [UB-Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki) and add to PATH; the `pytesseract` Python wrapper is already in `requirements.txt`
+- Optional: Tesseract OCR binary for `click on <element>` automation — download from the [UB-Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki). If Windows refuses to extend `PATH` because it is too long, set `TESSERACT_CMD` in `.env` instead; the `pytesseract` Python wrapper is already in `requirements.txt`.
 
 ### Installation
 
@@ -271,89 +271,94 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 ## Project structure
 
 ```text
-python_ai_agent/
-├── 📁 backend
-│   ├── 📁 agent
-│   │   ├── 🐍 __init__.py
-│   │   ├── 🐍 friday_agent.py
-│   │   └── 🐍 tool_dispatcher.py
-│   ├── 📁 config
-│   │   ├── 🐍 __init__.py
-│   │   ├── 🐍 coding_config.py
-│   │   └── 🐍 llm_config.py
-│   ├── 📁 core
-│   │   ├── 🐍 __init__.py
-│   │   ├── 🐍 chatbot.py
-│   │   ├── 🐍 coding_agent.py
-│   │   ├── 🐍 llm.py
-│   │   ├── 🐍 model.py
-│   │   ├── 🐍 session_memory.py
-│   │   ├── 🐍 stt.py
-│   │   ├── 🐍 tts.py
-│   │   ├── 🐍 user_profile.py
-│   │   └── 🐍 voice_runtime.py
-│   ├── 📁 tools
-│   │   ├── 📁 custom
-│   │   ├── 📁 search
-│   │   ├── 🐍 __init__.py
-│   │   ├── 🐍 apps.py
-│   │   ├── 🐍 automation.py
-│   │   ├── 🐍 clipboard.py
-│   │   ├── 🐍 code.py
-│   │   ├── 🐍 downloader.py
-│   │   ├── 🐍 files.py
-│   │   ├── 🐍 registry.py
-│   │   ├── 🐍 reminders.py
-│   │   ├── 🐍 screenshot.py
-│   │   ├── 🐍 search.py
-│   │   ├── 🐍 system.py
-│   │   └── 🐍 window.py
-│   ├── 📁 utils
-│   │   ├── 📁 voice_trigger
-│   │   │   ├── 🐍 __init__.py
-│   │   │   └── 🐍 listen.py
-│   │   ├── 🐍 __init__.py
-│   │   ├── 🐍 friday_logging.py
-│   │   ├── 🐍 intent_router.py
-│   │   ├── 🐍 notify.py
-│   │   ├── 🐍 prompts.py
-│   │   ├── 🐍 voice_normalization.py
-│   │   ├── 🐍 voice_phrases.py
-│   │   └── 🐍 voices.py
-│   ├── ⚙️ .env.example
-│   └── 🐍 __init__.py
-├── 📁 data
-├── 📁 friday_gui
-│   └── 🐍 desktop_gui.py
-├── 📁 frontend
-│   ├── 📁 api
-│   ├── 📁 static
-│   │   ├── 📁 css
-│   │   │   └── 🎨 style.css
-│   │   └── 📁 js
-│   │       └── 📄 app.js
-│   ├── 📁 templates
-│   │   └── 🌐 index.html
-│   └── 🐍 __init__.py
-├── 📁 tests
-│   ├── 🐍 __init__.py
-│   ├── 🐍 test_clipboard_tools.py
-│   ├── 🐍 test_coding_agent.py
-│   ├── 🐍 test_downloader_tools.py
-│   ├── 🐍 test_friday_agent_brain_alignment.py
-│   ├── 🐍 test_intent_routing_comprehensive.py
-│   ├── 🐍 test_search_tools.py
-│   ├── 🐍 test_stt_runtime.py
-│   ├── 🐍 test_tool_dispatcher_memory.py
-│   ├── 🐍 test_tts_utilities.py
-│   ├── 🐍 test_voice_api.py
-│   ├── 🐍 test_voice_normalization.py
-│   └── 🐍 test_voice_runtime.py
-├── ⚙️ .gitignore
-├── ⚙️ .pyre_configuration
-├── 📝 README.md
-├── 🐍 main.py
-└── 📄 requirements.txt
+Friday-Assistant/
+├── backend
+│   ├── agent
+│   │   ├── __init__.py
+│   │   ├── friday_agent.py
+│   │   └── tool_dispatcher.py
+│   ├── config
+│   │   ├── __init__.py
+│   │   ├── coding_config.py
+│   │   └── llm_config.py
+│   ├── core
+│   │   ├── __init__.py
+│   │   ├── assistant_state.py
+│   │   ├── chatbot.py
+│   │   ├── coding_agent.py
+│   │   ├── interaction_session.py
+│   │   ├── llm.py
+│   │   ├── model.py
+│   │   ├── session_memory.py
+│   │   ├── stt.py
+│   │   ├── tts.py
+│   │   ├── user_profile.py
+│   │   └── voice_runtime.py
+│   ├── tools
+│   │   ├── __init__.py
+│   │   ├── apps.py
+│   │   ├── automation.py
+│   │   ├── clipboard.py
+│   │   ├── code.py
+│   │   ├── downloader.py
+│   │   ├── files.py
+│   │   ├── registry.py
+│   │   ├── reminders.py
+│   │   ├── screenshot.py
+│   │   ├── search.py
+│   │   ├── system.py
+│   │   └── window.py
+│   ├── utils
+│   │   ├── voice_trigger
+│   │   │   ├── __init__.py
+│   │   │   └── listen.py
+│   │   ├── __init__.py
+│   │   ├── audio_ducking.py
+│   │   ├── friday_logging.py
+│   │   ├── intent_router.py
+│   │   ├── notify.py
+│   │   ├── prompts.py
+│   │   ├── voice_normalization.py
+│   │   ├── voice_phrases.py
+│   │   └── voices.py
+│   ├── .env.example
+│   └── __init__.py
+├── data
+├── friday_gui
+│   └── desktop_gui.py
+├── frontend
+│   ├── static
+│   │   ├── css
+│   │   │   └── style.css
+│   │   └── js
+│   │       └── app.js
+│   ├── templates
+│   │   └── index.html
+│   └── __init__.py
+├── tests
+│   ├── __init__.py
+│   ├── test_assistant_state.py
+│   ├── test_audio_ducking.py
+│   ├── test_clipboard_tools.py
+│   ├── test_coding_agent.py
+│   ├── test_downloader_tools.py
+│   ├── test_friday_agent_brain_alignment.py
+│   ├── test_frontend_audio_constraints.py
+│   ├── test_intent_routing_comprehensive.py
+│   ├── test_interaction_session.py
+│   ├── test_search_tools.py
+│   ├── test_stt_runtime.py
+│   ├── test_tesseract_config.py
+│   ├── test_tool_dispatcher_memory.py
+│   ├── test_tts_utilities.py
+│   ├── test_voice_api.py
+│   ├── test_voice_normalization.py
+│   └── test_voice_runtime.py
+├── .gitignore
+├── .pyre_configuration
+├── README.md
+├── main.py
+└── requirements.txt
 ```
 
 ## Tests
@@ -402,7 +407,9 @@ Useful focused checks after routing or logging changes:
 
 - The browser client suppresses TTS echo via a rolling spoken-text buffer and extended post-TTS ignore windows
 - If the assistant still picks up its own voice, the `ignoreResultsUntil` windows in `app.js` can be lengthened (`stopTtsPlayback`, `resetRecognitionAfterTtsStop`)
-- Acoustic echo cancellation is primed via `getUserMedia` before STT starts; ensure the browser has microphone permission
+- Browser mic capture uses non-ducking constraints; FRIDAY filters TTS echo in software instead of asking Chrome/Windows to suppress local audio
+- App-window startup sets the current user's Windows Communications setting to "Do nothing" so opening the mic does not lower Spotify/YouTube/system audio. Set `FRIDAY_DISABLE_WINDOWS_AUDIO_DUCKING=0` to opt out.
+- Extra browser `getUserMedia` mic streams for energy barge-in are disabled by default (`CONFIG.enableEnergyBargeIn = false`) because WebRTC-style capture can trigger ducking.
 
 ### TTS is silent
 

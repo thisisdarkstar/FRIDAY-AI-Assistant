@@ -9,7 +9,9 @@ const CONFIG = {
     refreshInterval: 2000,
     voiceSensitivity: 5,
     maxHistoryItems: 50,
-    voicePollingInterval: 500
+    voicePollingInterval: 500,
+    primeMicCapture: false,
+    enableEnergyBargeIn: false
 };
 
 // ==================== State ====================
@@ -63,6 +65,13 @@ const STT_RESTART_BASE_MS = 300;
 const STT_RESTART_MAX_MS = 3000;
 const STT_WATCHDOG_INTERVAL_MS = 5000;
 const STT_STALE_MS = 10000;
+const NON_DUCKING_MIC_CONSTRAINTS = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    suppressLocalAudioPlayback: false,
+    channelCount: 1,
+};
 
 const DEFAULT_TTS_INTERRUPT_PHRASES = [
     'stop',
@@ -853,14 +862,18 @@ function toggleFridayVoice() {
             return;
         }
 
-        // Prime Chrome's audio stack with echo-cancellation constraints before
-        // SpeechRecognition starts — this hints the OS/browser to use AEC so
-        // TTS output from speakers doesn't feed back into the microphone.
-        _primeEchoCancellation().finally(() => {});
+        if (CONFIG.primeMicCapture) {
+            // Optional mic priming. Disabled by default because opening an
+            // additional browser mic stream can trigger Windows communications
+            // ducking even when audio-processing constraints are off.
+            _primeNonDuckingMicCapture().finally(() => {});
+        }
 
         try {
             recognition.start();
-            startInterruptSpeechMonitor();
+            if (CONFIG.enableEnergyBargeIn) {
+                startInterruptSpeechMonitor();
+            }
             statusDot?.classList.add('listening');
             statusText.textContent = 'Say "Friday" to activate...';
             drawIdleVoiceWave();
@@ -903,6 +916,7 @@ async function processVoiceCommand(text) {
                 flashVoiceStatus('Speech stopped.');
                 return;
             }
+            noteBackendSpeechForEchoSuppression(data);
             const responseText = applyResponseEnvelope(data);
             addToHistory(text, responseText);
             loadArtifacts();
@@ -948,11 +962,11 @@ function _accumulateTtsEchoText(text) {
     }, 5000);
 }
 
-async function _primeEchoCancellation() {
+async function _primeNonDuckingMicCapture() {
     if (!navigator.mediaDevices?.getUserMedia) return;
     try {
         const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            audio: NON_DUCKING_MIC_CONSTRAINTS
         });
         stream.getTracks().forEach(t => t.stop());
     } catch (_) { /* permission denied or not supported — silently skip */ }
@@ -1187,12 +1201,7 @@ async function ensureInterruptMicMonitor() {
 
     try {
         const stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-                channelCount: 1,
-            }
+            audio: NON_DUCKING_MIC_CONSTRAINTS
         });
 
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1585,6 +1594,13 @@ function applyResponseEnvelope(data) {
         renderArtifacts(data.artifacts);
     }
     return text;
+}
+
+function noteBackendSpeechForEchoSuppression(data = {}) {
+    const spokenText = data.speech || '';
+    if (spokenText) {
+        _accumulateTtsEchoText(spokenText);
+    }
 }
 
 function renderPendingChoices(data = {}) {

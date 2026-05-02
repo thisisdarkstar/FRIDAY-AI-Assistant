@@ -1205,6 +1205,92 @@ _SAFE_HOTKEY_MAP: dict[str, str] = {
     "space key": "space",
     "press spacebar": "space",
     "press space key": "space",
+    "backspace": "backspace",
+    "backspace key": "backspace",
+    "press backspace": "backspace",
+    "press backspace key": "backspace",
+    "hit backspace": "backspace",
+    "tab key": "tab",
+    "press tab": "tab",
+    "press tab key": "tab",
+    "hit tab": "tab",
+    "hit tab key": "tab",
+    "shift tab": "shift+tab",
+    "press shift tab": "shift+tab",
+    "press shift+tab": "shift+tab",
+    "escape": "esc",
+    "escape key": "esc",
+    "esc": "esc",
+    "esc key": "esc",
+    "press escape": "esc",
+    "press escape key": "esc",
+    "press esc": "esc",
+    "hit escape": "esc",
+    "hit esc": "esc",
+    "delete key": "delete",
+    "del key": "delete",
+    "press delete": "delete",
+    "press delete key": "delete",
+    "press del": "delete",
+    "hit delete": "delete",
+    "enter": "enter",
+    "enter key": "enter",
+    "press enter": "enter",
+    "press enter key": "enter",
+    "hit enter": "enter",
+    "hit enter key": "enter",
+    "return key": "enter",
+    "press return": "enter",
+    "press return key": "enter",
+    "hit return": "enter",
+    "up arrow": "up",
+    "arrow up": "up",
+    "up key": "up",
+    "press up": "up",
+    "press up arrow": "up",
+    "press arrow up": "up",
+    "down arrow": "down",
+    "arrow down": "down",
+    "down key": "down",
+    "press down": "down",
+    "press down arrow": "down",
+    "press arrow down": "down",
+    "left arrow": "left",
+    "arrow left": "left",
+    "left key": "left",
+    "press left": "left",
+    "press left arrow": "left",
+    "press arrow left": "left",
+    "right arrow": "right",
+    "arrow right": "right",
+    "right key": "right",
+    "press right": "right",
+    "press right arrow": "right",
+    "press arrow right": "right",
+    "home key": "home",
+    "press home": "home",
+    "press home key": "home",
+    "end key": "end",
+    "press end": "end",
+    "press end key": "end",
+    "page up": "pageup",
+    "pageup": "pageup",
+    "pg up": "pageup",
+    "pgup": "pageup",
+    "page up key": "pageup",
+    "press page up": "pageup",
+    "press pageup": "pageup",
+    "press pg up": "pageup",
+    "press pgup": "pageup",
+    "page down": "pagedown",
+    "pagedown": "pagedown",
+    "pg down": "pagedown",
+    "pgdown": "pagedown",
+    "page down key": "pagedown",
+    "press page down": "pagedown",
+    "press pagedown": "pagedown",
+    "press pg down": "pagedown",
+    "press pgdown": "pagedown",
     "play pause": "space",
     "play or pause": "space",
     "toggle play pause": "space",
@@ -1233,7 +1319,10 @@ _HOTKEY_SPOKEN_RE = re.compile(
     r"|alt\s*\+?\s*(?:f\d{1,2}|tab|[a-z])"
     r"|win(?:dows)?\s*\+?\s*[a-z\d]"
     r"|ctrl\s*\+?\s*shift\s*\+?\s*esc"
-    r"|space"
+    r"|shift\s*\+?\s*tab"
+    r"|space|backspace|tab|enter|return|esc(?:ape)?|delete|del|home|end"
+    r"|page\s*up|page\s*down|pg\s*up|pg\s*down|pageup|pagedown|pgup|pgdown"
+    r"|(?:arrow\s+)?(?:up|down|left|right)(?:\s+arrow)?"
     r")$",
     re.IGNORECASE,
 )
@@ -1241,8 +1330,10 @@ _HOTKEY_SPOKEN_RE = re.compile(
 _ALLOWED_SPOKEN_HOTKEY_COMBOS = frozenset({
     "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
     "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
-    "ctrl+shift+t", "ctrl+shift+esc",
-    "alt+tab", "win+l", "win+d", "win+shift+s", "space",
+    "ctrl+shift+t", "ctrl+shift+esc", "shift+tab",
+    "alt+tab", "win+l", "win+d", "win+shift+s",
+    "space", "enter", "backspace", "tab", "esc", "delete",
+    "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
 })
 _HOTKEY_COMBO_VALUES = frozenset(_SAFE_HOTKEY_MAP.values()) | _ALLOWED_SPOKEN_HOTKEY_COMBOS
 
@@ -1728,15 +1819,39 @@ def _route_gui_input_command(text: str) -> SimpleIntentRoute | None:
 
 def _normalise_combo(raw: str) -> str:
     """e.g. 'ctrl  +  c' → 'ctrl+c', 'win l' → 'win+l'"""
-    return re.sub(r"\s*\+\s*|\s+", "+", raw.strip().lower())
+    combo = re.sub(r"\s*\+\s*|\s+", "+", raw.strip().lower())
+    aliases = {
+        "return": "enter",
+        "escape": "esc",
+        "delete": "delete",
+        "del": "delete",
+        "page+up": "pageup",
+        "pg+up": "pageup",
+        "page+down": "pagedown",
+        "pg+down": "pagedown",
+        "arrow+up": "up",
+        "up+arrow": "up",
+        "arrow+down": "down",
+        "down+arrow": "down",
+        "arrow+left": "left",
+        "left+arrow": "left",
+        "arrow+right": "right",
+        "right+arrow": "right",
+    }
+    return aliases.get(combo, combo)
 
 
 def _route_automation_command(text: str) -> SimpleIntentRoute | None:
+    safe_single_keys = {
+        "delete", "enter", "backspace", "tab", "esc",
+        "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+    }
+
     def _make_hotkey_route(hotkey: str) -> SimpleIntentRoute:
-        if hotkey == "delete":
+        if hotkey in safe_single_keys:
             return _make_route(
                 category="automation",
-                canonical_action="automation press_key delete",
+                canonical_action=f"automation press_key {hotkey}",
                 normalized_text=text,
                 matched_rule="safe_key",
             )

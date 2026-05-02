@@ -3,9 +3,29 @@ Automation Tools - Mouse and keyboard control
 """
 
 import logging
+import os
 import time
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def _configure_tesseract_binary(pytesseract_module) -> str | None:
+    """Point pytesseract at a configured binary without requiring PATH edits."""
+    configured = (
+        os.getenv("TESSERACT_CMD", "").strip()
+        or os.getenv("PYTESSERACT_TESSERACT_CMD", "").strip()
+    )
+    if not configured:
+        tesseract_path = os.getenv("TESSERACT_PATH", "").strip()
+        if tesseract_path:
+            path = Path(tesseract_path)
+            configured = str(path / "tesseract.exe") if path.is_dir() else str(path)
+
+    if configured:
+        pytesseract_module.pytesseract.tesseract_cmd = configured
+        return configured
+    return None
 
 
 def mouse_click(x: int = None, y: int = None) -> dict:
@@ -130,6 +150,7 @@ def find_and_click(text: str, double_click: bool = False, right_click: bool = Fa
     try:
         import pyautogui
         import pytesseract
+        _configure_tesseract_binary(pytesseract)
         data = pytesseract.image_to_data(
             pyautogui.screenshot(), output_type=pytesseract.Output.DICT
         )
