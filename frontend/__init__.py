@@ -8,6 +8,7 @@ import threading
 import json
 import logging
 import time
+from pathlib import Path
 from flask import Flask, render_template, jsonify, request, g
 from flask_cors import CORS
 
@@ -66,6 +67,13 @@ def _agent_for_command():
         if agent is not None and getattr(agent, 'has_pending_interaction', lambda: False)():
             return agent
     return _ensure_text_agent()
+
+
+def _settings_env_path() -> str:
+    configured = os.getenv("FRIDAY_ENV_PATH")
+    if configured:
+        return configured
+    return str(Path(__file__).resolve().parent.parent / ".env")
 
 # Create Flask app
 app = Flask(__name__,
@@ -652,6 +660,7 @@ def process_voice_command():
         data = request.get_json() or {}
         query = data.get('transcription', '').strip()
         sensitivity = int(data.get('sensitivity', 5))
+        voice = (data.get('voice') or '').strip() or None
         
         if not query:
             return jsonify({'success': False, 'error': 'No transcription'}), 400
@@ -741,25 +750,28 @@ def process_voice_command():
         
         # Process the command
         logger.info("Processing voice command: %r", (analysis.normalized_text or "")[:200])
-        
-        envelope = _voice_agent.process_envelope(analysis.normalized_text, source="voice")
-        response = envelope.get('text', '')
-        speech_text = envelope.get('speech') or response
-        
-        with _voice_lock:
-            _voice_state['transcription'] = analysis.normalized_text
-            _voice_state['response'] = response
-        
-        # Try to speak the response.
-        # Skip when the agent already triggered TTS internally (e.g. speak_full())
-        # to avoid overwriting _last_full_response and double-queueing audio.
-        _NO_SPEAK_RESPONSES = {"Reading the full response.", "There is no previous response to read."}
-        if speech_text and response not in _NO_SPEAK_RESPONSES:
-            try:
-                from backend.core.tts import speak
-                speak(speech_text)
-            except Exception as e:
-                logger.warning("TTS failed: %s", e, exc_info=True)
+
+        from backend.core.tts import voice_context
+
+        with voice_context(voice):
+            envelope = _voice_agent.process_envelope(analysis.normalized_text, source="voice")
+            response = envelope.get('text', '')
+            speech_text = envelope.get('speech') or response
+
+            with _voice_lock:
+                _voice_state['transcription'] = analysis.normalized_text
+                _voice_state['response'] = response
+
+            # Try to speak the response.
+            # Skip when the agent already triggered TTS internally (e.g. speak_full())
+            # to avoid overwriting _last_full_response and double-queueing audio.
+            _NO_SPEAK_RESPONSES = {"Reading the full response.", "There is no previous response to read."}
+            if speech_text and response not in _NO_SPEAK_RESPONSES:
+                try:
+                    from backend.core.tts import speak
+                    speak(speech_text, voice=voice)
+                except Exception as e:
+                    logger.warning("TTS failed: %s", e, exc_info=True)
 
         return jsonify(_agent_response_payload(_voice_agent, analysis.normalized_text, envelope))
         
@@ -923,6 +935,21 @@ def get_voice_status():
         return jsonify(_voice_state)
 
 
+def _canonical_voice_state(pending: dict | None = None) -> str:
+    with _voice_lock:
+        listening = bool(_voice_state.get('listening'))
+    if pending:
+        return "pending-reply"
+    try:
+        from backend.core.tts import get_status
+        tts = get_status()
+        if tts.get('playing') or tts.get('barge_in_active'):
+            return "speaking"
+    except Exception:
+        pass
+    return "command-listening" if listening else "idle"
+
+
 @app.route('/api/session/state', methods=['GET'])
 def get_session_state():
     """Return current voice/listening, pending dialog, and local assistant state."""
@@ -937,16 +964,91 @@ def get_session_state():
         )
         with _voice_lock:
             voice_state = dict(_voice_state)
+        canonical_state = _canonical_voice_state(pending)
+        assistant_snapshot = get_assistant_state().snapshot()
         return jsonify({
             'success': True,
             'voice': voice_state,
+            'voice_state': canonical_state,
             'pending': pending,
             'requires_reply': bool(pending),
             'choices': (pending or {}).get('choices', []),
-            'assistant_state': get_assistant_state().snapshot(),
+            'last_action': assistant_snapshot.get('last_action') or {},
+            'assistant_state': assistant_snapshot,
         })
     except Exception as e:
         logger.exception("Session state error")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/health', methods=['GET'])
+def get_health():
+    """Return local diagnostics for the app-window dashboard."""
+    try:
+        from dotenv import load_dotenv
+        from backend.config import get_llm_config
+        from backend.core.tts import get_voices
+        from backend.tools.automation import resolve_tesseract_command
+        from backend.utils.audio_ducking import get_windows_audio_ducking_status
+        import requests
+        import shutil
+
+        env_path = _settings_env_path()
+        load_dotenv(env_path, override=True)
+
+        llm = get_llm_config()
+        llm_info = {
+            'provider': llm.provider,
+            'model': llm.model,
+            'endpoint': llm.endpoint,
+            'reachable': False,
+        }
+        if llm.endpoint:
+            try:
+                headers = {'Authorization': f'Bearer {llm.api_key}'} if llm.api_key else {}
+                response = requests.get(f"{llm.endpoint.rstrip('/')}/models", headers=headers, timeout=1.5)
+                llm_info['reachable'] = response.status_code < 500
+                llm_info['status_code'] = response.status_code
+            except Exception as exc:
+                llm_info['error'] = str(exc)
+
+        try:
+            tts_info = get_voices()
+            tts_info['available'] = bool(tts_info.get('voices'))
+        except Exception as exc:
+            tts_info = {'available': False, 'error': str(exc)}
+
+        configured_tesseract = resolve_tesseract_command()
+        detected_tesseract = configured_tesseract or shutil.which('tesseract')
+        tesseract_info = {
+            'configured_path': configured_tesseract or '',
+            'detected_path': detected_tesseract or '',
+            'available': bool(detected_tesseract and Path(detected_tesseract).exists()) if detected_tesseract else False,
+        }
+
+        agent = None
+        for candidate in (globals().get('_voice_agent'), getattr(app, '_friday_agent', None)):
+            if candidate is not None:
+                agent = candidate
+                if getattr(candidate, 'has_pending_interaction', lambda: False)():
+                    break
+        pending = (
+            agent.pending_interaction_snapshot()
+            if agent is not None and hasattr(agent, 'pending_interaction_snapshot')
+            else None
+        )
+
+        return jsonify({
+            'success': True,
+            'voice_state': _canonical_voice_state(pending),
+            'llm': llm_info,
+            'tts': tts_info,
+            'tesseract': tesseract_info,
+            'audio_ducking': get_windows_audio_ducking_status(),
+            'pending': pending,
+        })
+    except Exception as e:
+        logger.exception("Health error")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
@@ -1068,19 +1170,29 @@ def _refresh_runtime_llm_settings(env_path: str) -> None:
 def get_settings():
     """Get current settings"""
     try:
-        import os
         from dotenv import load_dotenv
-        load_dotenv(override=True)
+        from backend.utils.env_file import mask_secret, read_env_values
+
+        env_path = _settings_env_path()
+        load_dotenv(env_path, override=True)
+        env_values = read_env_values(env_path)
+        api_key = (
+            env_values.get('LLM_API_KEY')
+            or env_values.get('OPENAI_API_KEY')
+            or os.getenv('LLM_API_KEY', os.getenv('OPENAI_API_KEY', ''))
+        )
 
         return jsonify({
-            'api_endpoint': os.getenv('LLM_ENDPOINT', os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1')),
-            'api_key': os.getenv('LLM_API_KEY', os.getenv('OPENAI_API_KEY', '')),
-            'model_name': os.getenv('LLM_MODEL', os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct')),
-            'coding_model': os.getenv('CODING_MODEL', ''),
+            'success': True,
+            'api_endpoint': env_values.get('LLM_ENDPOINT') or os.getenv('LLM_ENDPOINT', os.getenv('OPENAI_API_BASE', 'http://localhost:1234/v1')),
+            'has_api_key': bool(api_key),
+            'api_key_preview': mask_secret(api_key),
+            'model_name': env_values.get('LLM_MODEL') or os.getenv('LLM_MODEL', os.getenv('MODEL_NAME', 'qwen2.5-1.5b-instruct')),
+            'coding_model': env_values.get('CODING_MODEL') or os.getenv('CODING_MODEL', ''),
         })
     except Exception as e:
         logger.exception("Get settings error")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 @app.route('/api/settings', methods=['POST'])
@@ -1088,48 +1200,38 @@ def update_settings():
     """Update LLM settings"""
     try:
         from dotenv import load_dotenv
-        import os
+        from backend.utils.env_file import update_env_values
 
         load_dotenv(override=True)
 
         data = request.get_json() or {}
-        api_endpoint = data.get('api_endpoint', '')
-        api_key = data.get('api_key', '')
-        model_name = data.get('model_name', '')
-        coding_model = data.get('coding_model', '')
+        api_endpoint = (data.get('api_endpoint') or '').strip()
+        api_key = data.get('api_key')
+        api_key = api_key.strip() if isinstance(api_key, str) else ''
+        model_name = (data.get('model_name') or '').strip()
+        coding_model = (data.get('coding_model') or '').strip()
+        clear_api_key = bool(data.get('clear_api_key'))
 
-        # Update .env file
-        env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
-
-        # Read existing env
-        env_vars = {}
-        if os.path.exists(env_path):
-            with open(env_path, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith('#') and '=' in line:
-                        key, val = line.split('=', 1)
-                        env_vars[key] = val
-
-        # Update with new values
+        env_path = _settings_env_path()
+        updates = {}
+        remove_keys: set[str] = set()
         if api_endpoint:
-            env_vars['LLM_ENDPOINT'] = api_endpoint
-            env_vars['OPENAI_API_BASE'] = api_endpoint
-            env_vars['CODING_ENDPOINT'] = api_endpoint
-        if api_key is not None:
-            env_vars['LLM_API_KEY'] = api_key
-            env_vars['OPENAI_API_KEY'] = api_key
-            env_vars['CODING_API_KEY'] = api_key
+            updates['LLM_ENDPOINT'] = api_endpoint
+            updates['OPENAI_API_BASE'] = api_endpoint
+            updates['CODING_ENDPOINT'] = api_endpoint
+        if clear_api_key:
+            remove_keys.update({'LLM_API_KEY', 'OPENAI_API_KEY', 'CODING_API_KEY'})
+        elif api_key:
+            updates['LLM_API_KEY'] = api_key
+            updates['OPENAI_API_KEY'] = api_key
+            updates['CODING_API_KEY'] = api_key
         if model_name:
-            env_vars['LLM_MODEL'] = model_name
-            env_vars['MODEL_NAME'] = model_name
+            updates['LLM_MODEL'] = model_name
+            updates['MODEL_NAME'] = model_name
         if coding_model:
-            env_vars['CODING_MODEL'] = coding_model
+            updates['CODING_MODEL'] = coding_model
 
-        # Write back
-        with open(env_path, 'w') as f:
-            for key, val in env_vars.items():
-                f.write(f"{key}={val}\n")
+        update_env_values(env_path, updates, remove_keys=remove_keys)
 
         # Reload for current session
         load_dotenv(env_path, override=True)
@@ -1138,7 +1240,7 @@ def update_settings():
         return jsonify({'success': True, 'runtime_reloaded': True})
     except Exception as e:
         logger.exception("Update settings error")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 # ---------------------------------------------------------------------------

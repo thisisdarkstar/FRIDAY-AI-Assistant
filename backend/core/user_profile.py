@@ -30,7 +30,16 @@ _lock = threading.Lock()
 _instance: "UserProfile | None" = None
 
 # Keys whose values are injected into the FRIDAY persona prompt
-_PERSONA_KEYS = ("name", "city", "preferred_browser", "preferred_editor", "wake_time", "notes")
+_PERSONA_KEYS = (
+    "name",
+    "city",
+    "preferred_browser",
+    "preferred_editor",
+    "work_apps",
+    "work_urls",
+    "wake_time",
+    "notes",
+)
 
 
 class UserProfile:
@@ -134,6 +143,8 @@ _KEY_ALIASES: dict[str, str] = {
     "city": "city", "location": "city", "my city": "city", "my location": "city",
     "browser": "preferred_browser", "preferred browser": "preferred_browser",
     "editor": "preferred_editor", "code editor": "preferred_editor", "text editor": "preferred_editor",
+    "work apps": "work_apps", "work applications": "work_apps",
+    "work urls": "work_urls", "work websites": "work_urls", "work sites": "work_urls",
     "wake time": "wake_time", "wake up time": "wake_time", "wakeup time": "wake_time",
 }
 

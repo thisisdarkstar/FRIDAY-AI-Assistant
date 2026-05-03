@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 from unittest.mock import MagicMock
+import pytest
+
 from backend.agent.friday_agent import FridayAgent
 from backend.core.model import ClassificationDetail, action_matches_prompt
 
@@ -352,3 +354,75 @@ def test_pending_code_destination_cancel() -> None:
     assert intent == "code_cancelled"
     assert "cancelled" in response.lower()
     assert not agent.has_pending_interaction()
+
+
+def test_pending_compatibility_fields_use_interaction_session():
+    agent = FridayAgent()
+    agent._pending_code_destination = "write python code to print hello"
+
+    assert "_pending_code_destination" not in agent.__dict__
+    assert agent.has_pending_code_destination()
+    assert agent.pending_interaction_snapshot()["type"] == "code_destination"
+
+    agent.clear_pending_interaction()
+    assert not agent.has_pending_interaction()
+
+
+def test_response_envelope_records_pending_shape():
+    agent = FridayAgent()
+    prompt = agent._code_destination_prompt("write a python script")
+
+    envelope = agent.build_response_envelope("write a python script", prompt, "code")
+
+    assert envelope["status"] == "needs_input"
+    assert envelope["requires_reply"] is True
+    assert envelope["interaction_type"] == "code_destination"
+    assert [choice["id"] for choice in envelope["choices"]] == ["paste", "file", "cancel"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "open chrome",
+        "press enter",
+        "take a screenshot",
+        "copy",
+    ],
+)
+def test_normal_deterministic_actions_use_dispatcher_not_legacy(monkeypatch, command):
+    agent = FridayAgent()
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", lambda action, **kwargs: "Dispatched.")
+
+    def fail_legacy(action):
+        raise AssertionError(f"legacy executor used for {action}")
+
+    monkeypatch.setattr(agent, "_execute_action", fail_legacy)
+
+    assert agent.process(command) == "Dispatched."
+
+
+def test_legacy_clipboard_write_accepts_bool_result(monkeypatch):
+    import backend.tools.clipboard as clipboard
+
+    monkeypatch.setattr(clipboard, "write_clipboard", lambda text: True)
+
+    agent = FridayAgent.__new__(FridayAgent)
+    result = agent._handle_clipboard("write hello")
+
+    assert result == "Copied to clipboard: hello"
+
+
+def test_legacy_clipboard_write_reports_dict_error(monkeypatch):
+    import backend.tools.clipboard as clipboard
+
+    monkeypatch.setattr(
+        clipboard,
+        "write_clipboard",
+        lambda text: {"success": False, "error": "clipboard unavailable"},
+    )
+
+    agent = FridayAgent.__new__(FridayAgent)
+    result = agent._handle_clipboard("write hello")
+
+    assert result == "Could not write to clipboard: clipboard unavailable"

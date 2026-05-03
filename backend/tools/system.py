@@ -34,6 +34,38 @@ def _suppress_windows_com_stderr():
             yield
 
 
+@contextmanager
+def _windows_endpoint_volume():
+    """Yield pycaw's endpoint volume interface across pycaw API variants."""
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+
+    device = AudioUtilities.GetSpeakers()
+    endpoint = None
+    volume = getattr(device, "EndpointVolume", None)
+
+    if volume is None:
+        activate = getattr(device, "Activate", None)
+        if not callable(activate):
+            raise AttributeError(
+                "pycaw speaker device exposes neither EndpointVolume nor Activate"
+            )
+
+        from comtypes import CLSCTX_ALL
+
+        endpoint = activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+        query_interface = getattr(endpoint, "QueryInterface", None)
+        volume = (
+            query_interface(IAudioEndpointVolume)
+            if callable(query_interface)
+            else endpoint
+        )
+
+    try:
+        yield volume
+    finally:
+        del volume, endpoint, device
+
+
 class _SystemController:
     """Singleton system controller."""
     
@@ -56,14 +88,8 @@ class _SystemController:
         if IS_WINDOWS:
             try:
                 with _suppress_windows_com_stderr():
-                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                    from comtypes import CLSCTX_ALL
-
-                    device = AudioUtilities.GetSpeakers()
-                    endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                    volume = endpoint.QueryInterface(IAudioEndpointVolume)
-                    level = int(volume.GetMasterVolumeLevelScalar() * 100)
-                    del volume, endpoint, device
+                    with _windows_endpoint_volume() as volume:
+                        level = int(volume.GetMasterVolumeLevelScalar() * 100)
                     return level
             except Exception as e:
                 logger.warning("pycaw get_volume failed: %s", e, exc_info=True)
@@ -88,15 +114,8 @@ class _SystemController:
         if IS_WINDOWS:
             try:
                 with _suppress_windows_com_stderr():
-                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                    from comtypes import CLSCTX_ALL
-
-                    device = AudioUtilities.GetSpeakers()
-                    endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                    volume = endpoint.QueryInterface(IAudioEndpointVolume)
-
-                    volume.SetMasterVolumeLevelScalar(level / 100.0, None)
-                    del volume, endpoint, device
+                    with _windows_endpoint_volume() as volume:
+                        volume.SetMasterVolumeLevelScalar(level / 100.0, None)
 
                     return {"success": True, "volume": level, "message": f"Volume set to {level}%"}
             except Exception as e:
@@ -118,14 +137,8 @@ class _SystemController:
         if IS_WINDOWS:
             try:
                 with _suppress_windows_com_stderr():
-                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                    from comtypes import CLSCTX_ALL
-
-                    device = AudioUtilities.GetSpeakers()
-                    endpoint = device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                    volume = endpoint.QueryInterface(IAudioEndpointVolume)
-                    volume.SetMute(1 if mute else 0, None)
-                    del volume, endpoint, device
+                    with _windows_endpoint_volume() as volume:
+                        volume.SetMute(1 if mute else 0, None)
                     return {"success": True, "muted": mute, "message": "Audio muted" if mute else "Audio unmuted"}
             except Exception as e:
                 logger.exception("Mute operation failed")

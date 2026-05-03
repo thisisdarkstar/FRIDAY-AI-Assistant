@@ -159,6 +159,7 @@ class VoiceApiTests(unittest.TestCase):
             response = self.client.post("/api/voice/process", json={
                 "transcription": "pause",
                 "sensitivity": 6,
+                "voice": "emma",
             })
             self.assertEqual(response.status_code, 200)
             data = response.get_json()
@@ -166,6 +167,7 @@ class VoiceApiTests(unittest.TestCase):
             self.assertEqual(data["query"], "pause")
             self.assertEqual(data["response"], "Pressed SPACE.")
             fake_agent.process_envelope.assert_called_once_with("pause", source="voice")
+            _mock_speak.assert_called_once_with("Pressed SPACE.", voice="emma")
             mock_stop.assert_not_called()
         finally:
             frontend._voice_agent = old_agent

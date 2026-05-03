@@ -484,6 +484,11 @@ function applyVoicePhrasePolicy(policy = null) {
     }
 }
 
+function getSelectedVoiceId() {
+    const voiceSelect = document.getElementById('voiceSelect');
+    return voiceSelect?.value || localStorage.getItem('friday_voice') || 'friday';
+}
+
 // ==================== UI Initialization ====================
 function initUI() {
     const canvas = document.getElementById('voiceCanvas');
@@ -901,7 +906,11 @@ async function processVoiceCommand(text) {
         const res = await fetch(`${CONFIG.apiBase}/voice/process`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ transcription: text, sensitivity: CONFIG.voiceSensitivity })
+            body: JSON.stringify({
+                transcription: text,
+                sensitivity: CONFIG.voiceSensitivity,
+                voice: getSelectedVoiceId()
+            })
         });
         
         const data = await res.json();
@@ -978,9 +987,7 @@ function speakText(text, options = {}) {
 
     _accumulateTtsEchoText(text);
 
-    // Get selected voice from dropdown
-    const voiceSelect = document.getElementById('voiceSelect');
-    const voiceId = voiceSelect ? voiceSelect.value : 'friday';
+    const voiceId = getSelectedVoiceId();
     console.log('[TTS] Using voice:', voiceId);
 
     const estimatedDuration = Math.max(1500, text.length * 80 + 1000);

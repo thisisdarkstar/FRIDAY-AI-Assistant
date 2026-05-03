@@ -133,7 +133,12 @@ class InteractionSession:
             choices=[
                 InteractionChoice("paste", "Paste here", ("here", "type here", "insert here", "cursor"), "Insert at the cursor"),
                 InteractionChoice("file", "Create file", ("file", "save", "save it", "script file", "write file"), "Save a script file"),
-                InteractionChoice("cancel", "Cancel", ("no", "stop", "stop it", "nevermind", "never mind"), "Do nothing"),
+                InteractionChoice(
+                    "cancel",
+                    "Cancel",
+                    ("cancel it", "no", "stop", "stop it", "nevermind", "never mind"),
+                    "Do nothing",
+                ),
             ],
         )
 

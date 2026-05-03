@@ -10,8 +10,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-def _configure_tesseract_binary(pytesseract_module) -> str | None:
-    """Point pytesseract at a configured binary without requiring PATH edits."""
+def resolve_tesseract_command() -> str | None:
+    """Return the configured Tesseract executable path, if any."""
     configured = (
         os.getenv("TESSERACT_CMD", "").strip()
         or os.getenv("PYTESSERACT_TESSERACT_CMD", "").strip()
@@ -21,7 +21,12 @@ def _configure_tesseract_binary(pytesseract_module) -> str | None:
         if tesseract_path:
             path = Path(tesseract_path)
             configured = str(path / "tesseract.exe") if path.is_dir() else str(path)
+    return configured or None
 
+
+def _configure_tesseract_binary(pytesseract_module) -> str | None:
+    """Point pytesseract at a configured binary without requiring PATH edits."""
+    configured = resolve_tesseract_command()
     if configured:
         pytesseract_module.pytesseract.tesseract_cmd = configured
         return configured

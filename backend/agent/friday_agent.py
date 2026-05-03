@@ -4,7 +4,7 @@ Unified Agent for FRIDAY AI
 This module provides the main agent that orchestrates all capabilities:
 - Intent classification
 - Tool execution
-- smolagents integration for complex tasks
+- Guarded local tool orchestration
 - Simple chatbot for general conversation
 """
 
@@ -112,7 +112,7 @@ class FridayAgent:
     Orchestrates all capabilities:
     - Intent classification
     - Direct tool execution
-    - smolagents for complex tasks
+    - Guarded local tool orchestration
     - Simple chatbot for general conversation
     """
     
@@ -155,9 +155,8 @@ class FridayAgent:
         self._init_components()
         self.dispatcher = ToolDispatcher(self)
         
-        # Pending confirmation for voice confirmation
-        self._pending_confirmation = None
-        self._pending_code_destination = None
+        # Pending follow-up questions live in InteractionSession.  Compatibility
+        # properties named _pending_* are kept below for older tests/callers.
     
     def _init_components(self):
         """Initialize all components lazily."""
@@ -194,17 +193,62 @@ class FridayAgent:
         return None
 
     def has_pending_confirmation(self) -> bool:
-        return bool(self._pending_confirmation or self.interactions.has_pending("confirmation"))
+        return self.interactions.has_pending("confirmation")
 
     def has_pending_code_destination(self) -> bool:
-        return bool(self._pending_code_destination or self.interactions.has_pending("code_destination"))
+        return self.interactions.has_pending("code_destination")
 
     def has_pending_interaction(self) -> bool:
-        return bool(
-            self._pending_confirmation
-            or self._pending_code_destination
-            or self.interactions.has_pending()
+        return self.interactions.has_pending()
+
+    @property
+    def _pending_confirmation(self) -> Optional[str]:
+        """Compatibility shim; InteractionSession is the runtime state."""
+        pending = self.interactions.get()
+        if pending and pending.interaction_type == "confirmation":
+            return str(pending.payload.get("action") or "").strip() or None
+        return None
+
+    @_pending_confirmation.setter
+    def _pending_confirmation(self, action: Optional[str]) -> None:
+        if not action:
+            pending = self.interactions.get()
+            if pending and pending.interaction_type == "confirmation":
+                self.interactions.clear()
+            return
+        action_text = str(action).strip()
+        parts = action_text.split(" ", 2)
+        category_prefixes = {"system", "screenshot", "files", "download", "window", "clipboard", "automation"}
+        if len(parts) >= 2 and parts[0] in category_prefixes:
+            tool_name = parts[1]
+            args = parts[2] if len(parts) >= 3 else ""
+        else:
+            tool_name = parts[0] if parts else "that action"
+            args = " ".join(parts[1:])
+        prompt = self._confirmation_prompt(tool_name or "that action", args)
+        self.interactions.set_confirmation(prompt, action_text, tool_name=tool_name, args=args)
+
+    @property
+    def _pending_code_destination(self) -> Optional[str]:
+        """Compatibility shim; InteractionSession is the runtime state."""
+        pending = self.interactions.get()
+        if pending and pending.interaction_type == "code_destination":
+            return str(pending.payload.get("query") or "").strip() or None
+        return None
+
+    @_pending_code_destination.setter
+    def _pending_code_destination(self, query: Optional[str]) -> None:
+        if not query:
+            pending = self.interactions.get()
+            if pending and pending.interaction_type == "code_destination":
+                self.interactions.clear()
+            return
+        query_text = str(query).strip()
+        prompt = (
+            "Should I paste the code here, or create a script file? "
+            'Say "paste here" or "create file".'
         )
+        self.interactions.set_code_destination(prompt, query_text)
 
     @classmethod
     def parse_code_destination_response(cls, text: str) -> Optional[str]:
@@ -264,7 +308,6 @@ class FridayAgent:
             "Should I paste the code here, or create a script file? "
             'Say "paste here" or "create file".'
         )
-        self._pending_code_destination = query.strip()
         self.interactions.set_code_destination(prompt, query.strip())
         return prompt
 
@@ -275,7 +318,6 @@ class FridayAgent:
         payload = raw_result[len("CONFIRMATION_REQUIRED:"):].strip()
         tool_name, _, args = payload.partition(":")
         tool_name = tool_name.strip()
-        self._pending_confirmation = pending_action
         prompt = self._confirmation_prompt(tool_name, args)
         self.interactions.set_confirmation(prompt, pending_action, tool_name=tool_name, args=args)
         return prompt
@@ -301,8 +343,6 @@ class FridayAgent:
             logger.debug("[FridayAgent] Could not commit interaction to memory: %s", exc)
 
     def clear_pending_interaction(self) -> None:
-        self._pending_confirmation = None
-        self._pending_code_destination = None
         self.interactions.clear()
 
     def pending_interaction_snapshot(self) -> Optional[Dict[str, Any]]:
@@ -310,25 +350,6 @@ class FridayAgent:
         if pending and pending.is_expired():
             self.clear_pending_interaction()
             return None
-        if self._pending_confirmation and not self.interactions.has_pending("confirmation"):
-            return {
-                "type": "confirmation",
-                "prompt": "I still need a clear yes or no before I do that.",
-                "choices": [
-                    {"id": "yes", "label": "Yes"},
-                    {"id": "no", "label": "No"},
-                ],
-            }
-        if self._pending_code_destination and not self.interactions.has_pending("code_destination"):
-            return {
-                "type": "code_destination",
-                "prompt": 'Please say "paste here" or "create file" for that code.',
-                "choices": [
-                    {"id": "paste", "label": "Paste here"},
-                    {"id": "file", "label": "Create file"},
-                    {"id": "cancel", "label": "Cancel"},
-                ],
-            }
         return self.interactions.snapshot()
 
     def _handle_pending_session(self, user_input: str, return_intent: bool):
@@ -350,8 +371,6 @@ class FridayAgent:
 
         resolution = self.interactions.resolve(user_input)
         if resolution.expired:
-            self._pending_confirmation = None
-            self._pending_code_destination = None
             response = "That pending request expired. Please ask again."
             if return_intent:
                 return response, "interaction_expired"
@@ -364,7 +383,7 @@ class FridayAgent:
             return response
 
         if pending.interaction_type == "confirmation":
-            action = str(pending.payload.get("action") or self._pending_confirmation or "").strip()
+            action = str(pending.payload.get("action") or "").strip()
             self.clear_pending_interaction()
 
             if resolution.choice_id == "yes":
@@ -383,7 +402,7 @@ class FridayAgent:
             return response
 
         if pending.interaction_type == "code_destination":
-            query = str(pending.payload.get("query") or self._pending_code_destination or "").strip()
+            query = str(pending.payload.get("query") or "").strip()
             self.clear_pending_interaction()
 
             if resolution.choice_id == "paste":
@@ -566,69 +585,7 @@ class FridayAgent:
         pending_result = self._handle_pending_session(user_input, return_intent)
         if pending_result is not None:
             return pending_result
-        
-        # Check for pending confirmation (voice confirmation)
-        if hasattr(self, '_pending_confirmation') and self._pending_confirmation:
-            confirmation = self.parse_confirmation_response(user_input)
 
-            if confirmation is True:
-                pending_action = self._pending_confirmation
-                self._pending_confirmation = None
-                response = self._dispatch_or_legacy(pending_action, confirmed=True)
-                if response is None:
-                    response = self._execute_action(pending_action)
-                self._remember_interaction(user_input, response, "confirmed")
-                if return_intent:
-                    return response, "confirmed"
-                return response
-            
-            if confirmation is False:
-                self._pending_confirmation = None
-                response = self._confirmation_cancelled_response()
-                self._remember_interaction(user_input, response, "cancelled")
-                if return_intent:
-                    return response, "cancelled"
-                return response
-
-            response = "I still need a clear yes or no before I do that."
-            if return_intent:
-                return response, "confirmation_pending"
-            return response
-
-        if hasattr(self, '_pending_code_destination') and self._pending_code_destination:
-            destination = self.parse_code_destination_response(user_input)
-
-            if destination == "paste":
-                pending_query = self._pending_code_destination
-                self._pending_code_destination = None
-                response = self._handle_code_paste(pending_query)
-                self._remember_interaction(user_input, response, "code_paste_confirmed")
-                if return_intent:
-                    return response, "code_paste_confirmed"
-                return response
-
-            if destination == "file":
-                pending_query = self._pending_code_destination
-                self._pending_code_destination = None
-                response = self._handle_code_file(pending_query)
-                self._remember_interaction(user_input, response, "code_file_confirmed")
-                if return_intent:
-                    return response, "code_file_confirmed"
-                return response
-
-            if destination == "cancel":
-                self._pending_code_destination = None
-                response = self._code_destination_cancelled_response()
-                self._remember_interaction(user_input, response, "code_cancelled")
-                if return_intent:
-                    return response, "code_cancelled"
-                return response
-
-            response = 'Please say "paste here" or "create file" for that code.'
-            if return_intent:
-                return response, "code_destination_pending"
-            return response
-        
         try:
             daily_response = self._handle_daily_workflow(user_input)
             if daily_response is not None:
@@ -793,16 +750,36 @@ class FridayAgent:
     def _open_work_setup(self) -> str:
         from backend.core.user_profile import get_profile
 
+        def _as_list(value) -> List[str]:
+            if isinstance(value, list):
+                return [str(item).strip() for item in value if str(item).strip()]
+            if isinstance(value, str):
+                return [part.strip() for part in re.split(r"[,;\n]+", value) if part.strip()]
+            return []
+
         profile = get_profile()
         browser = profile.get("preferred_browser") or "chrome"
         editor = profile.get("preferred_editor") or "vscode"
-        targets = [browser, editor]
+        targets = [
+            browser,
+            editor,
+            *_as_list(profile.get("work_apps")),
+            *_as_list(profile.get("preferred_apps")),
+            *_as_list(profile.get("work_urls")),
+            *_as_list(profile.get("preferred_websites")),
+        ]
         responses = []
+        seen: set[str] = set()
         for target in targets:
             target = str(target or "").strip()
-            if not target:
+            if not target or target.lower() in seen:
                 continue
-            result = self._dispatch_or_legacy(f"open_app {target}")
+            seen.add(target.lower())
+            if re.match(r"^(?:https?://|www\.|[a-z0-9.-]+\.[a-z]{2,})(?:/|$)", target, re.IGNORECASE):
+                url = target if target.startswith(("http://", "https://")) else f"https://{target}"
+                result = self._dispatch_or_legacy(f"open_url {url}")
+            else:
+                result = self._dispatch_or_legacy(f"open_app {target}")
             if result:
                 responses.append(result)
         self.assistant_state.set_active_task("work_setup")
@@ -851,6 +828,23 @@ class FridayAgent:
 
         if action.startswith("reminder "):
             return self._handle_reminder(action[len("reminder "):].strip())
+
+        if action.startswith("bing search "):
+            return self._handle_search_request(
+                action[len("bing search "):].strip(),
+                provider="bing",
+                kind="web",
+            )
+
+        if action.startswith("google search "):
+            return self._handle_search_request(
+                action[len("google search "):].strip(),
+                provider="auto",
+                kind="web",
+            )
+
+        if action.startswith("youtube search "):
+            return self._handle_youtube(action[len("youtube search "):].strip())
 
         if action in {"system get_date", "system get_day"}:
             return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
@@ -2551,7 +2545,8 @@ If uncertain what to do, ask for clarification or respond conversationally.
         return self._handle_chat(query)
     
     def _execute_action(self, action_line: str) -> str:
-        """Execute a single action and return result."""
+        """Quarantined legacy fallback for action strings not yet in dispatcher."""
+        logger.warning("[FridayAgent] Legacy executor fallback used for action=%r", action_line)
         action_lower = action_line.lower()
 
         if action_line.startswith("screenshot "):

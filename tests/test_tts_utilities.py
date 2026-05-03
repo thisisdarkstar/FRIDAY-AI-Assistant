@@ -14,6 +14,7 @@ from backend.core.tts import (
     prepare_text_for_tts,
     resolve_provider_order,
     speak,
+    voice_context,
 )
 from backend.utils.voices import get_voice_profile
 
@@ -26,6 +27,15 @@ class TTSUtilityTests(unittest.TestCase):
         self.assertNotIn("`code`", cleaned)
         self.assertIn("Title", cleaned)
         self.assertIn("Normal text", cleaned)
+
+    def test_speak_uses_request_voice_context(self):
+        request = SpeechRequest(text="hello", voice_id="emma", provider_preference=None)
+
+        with mock.patch("backend.core.tts._speech_manager.enqueue", return_value=[request]) as enqueue:
+            with voice_context("emma"):
+                speak("hello")
+
+        enqueue.assert_called_once_with("hello", "emma", provider=None)
 
     @mock.patch("backend.core.tts.PiperProvider.is_available", return_value=True)
     @mock.patch.dict(os.environ, {"TTS_PROVIDER": "piper", "TTS_ENABLE_EDGE_FALLBACK": "0"}, clear=False)

@@ -330,6 +330,12 @@ body {
     flex-shrink: 0;
 }
 
+.health-summary {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
 .status-label {
     display: flex;
     align-items: center;
@@ -936,6 +942,18 @@ body {
     color: var(--text-secondary);
     font-size: 12px;
     margin-bottom: 6px;
+}
+
+.setting-item .checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    margin-bottom: 0;
+}
+
+.setting-item .checkbox-label input {
+    width: auto;
 }
 
 .setting-input {

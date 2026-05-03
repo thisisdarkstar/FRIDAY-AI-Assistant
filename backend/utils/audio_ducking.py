@@ -64,3 +64,30 @@ def ensure_windows_audio_ducking_disabled() -> dict[str, Any]:
     except Exception as exc:
         logger.warning("Could not disable Windows audio ducking: %s", exc, exc_info=True)
         return {"success": False, "error": str(exc)}
+
+
+def get_windows_audio_ducking_status() -> dict[str, Any]:
+    """Read the current Windows communications ducking setting without writing."""
+    if not _env_flag("FRIDAY_DISABLE_WINDOWS_AUDIO_DUCKING", default=True):
+        return {"success": True, "skipped": True, "reason": "disabled_by_env", "configured": False}
+
+    if os.name != "nt":
+        return {"success": True, "skipped": True, "reason": "not_windows", "configured": True}
+
+    try:
+        import winreg  # type: ignore
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _AUDIO_REGISTRY_PATH) as key:
+            try:
+                current, _value_type = winreg.QueryValueEx(key, _DUCKING_VALUE_NAME)
+            except FileNotFoundError:
+                current = None
+        return {
+            "success": True,
+            "current": current,
+            "desired": _DUCKING_DO_NOTHING,
+            "configured": current == _DUCKING_DO_NOTHING,
+        }
+    except Exception as exc:
+        logger.warning("Could not read Windows audio ducking status: %s", exc, exc_info=True)
+        return {"success": False, "error": str(exc), "configured": False}

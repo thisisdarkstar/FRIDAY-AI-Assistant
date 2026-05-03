@@ -1,7 +1,6 @@
 import logging
 import os
 import sys
-import subprocess
 import threading
 import random
 import re
@@ -48,11 +47,6 @@ warnings.filterwarnings("ignore", message=".*Win32.*")
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-AUTHORISED_USERS = {"Boss"}
-
 _GREETINGS = {
     "Boss": [
         "Welcome, Boss. All systems online.",
@@ -74,42 +68,6 @@ def _greeting_for(name: str) -> str:
     return random.choice(_GREETINGS.get(name, [f"Hello {name}."]))
 
 
-# ---------------------------------------------------------------------------
-# Face auth via isolated subprocess  (crash-safe)
-# ---------------------------------------------------------------------------
-_AUTH_RUNNER = os.path.join(
-    _project_root,
-    "backend", "utils", "face_recognition", "face_auth_runner.py"
-)
-
-def _face_auth_subprocess(timeout: int = 15) -> str | None:
-    """
-    Run face auth in a fully isolated subprocess so any dlib/CUDA/TF crash
-    cannot kill the Friday process.
-
-    Returns the identified name (e.g. "Boss") or None.
-    """
-    try:
-        result = subprocess.run(
-            [sys.executable, _AUTH_RUNNER],
-            timeout=timeout,
-            capture_output=True,
-            text=True,
-        )
-        name = result.stdout.strip()
-        if result.returncode != 0:
-            logger.warning("[Auth] subprocess exit code %d: %s",
-                           result.returncode, result.stderr.strip()[:200])
-        return name if name else None
-    except subprocess.TimeoutExpired:
-        logger.warning("[Auth] Face auth subprocess timed out.")
-        print("⏱  Face auth timed out.", flush=True)
-        return None
-    except Exception:
-        logger.exception("[Auth] Subprocess error")
-        return None
-
-
 def _is_stop_command(text: str) -> bool:
     try:
         from backend.utils.voice_normalization import is_tts_interrupt
@@ -125,9 +83,6 @@ def _is_stop_command(text: str) -> bool:
 
 def run_web_dashboard():
     """Run the FRIDAY web dashboard"""
-    import os
-    os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
-    
     print("\n" + "="*50)
     print("FRIDAY AI - WEB DASHBOARD")
     print("="*50)
@@ -135,36 +90,16 @@ def run_web_dashboard():
     print("Opening http://localhost:5173 in your browser...")
     print("Press Ctrl+C to stop\n")
     
-    import os
-    import subprocess
     import threading
     import time
-    from backend.utils.audio_ducking import ensure_windows_audio_ducking_disabled
+    from backend.utils.app_window import open_app_window, prepare_app_window_environment
 
-    ducking_status = ensure_windows_audio_ducking_disabled()
+    ducking_status = prepare_app_window_environment()
     if ducking_status.get("changed"):
         print("Disabled Windows communications audio ducking for this user.")
     elif not ducking_status.get("success"):
         print(f"Could not update Windows audio ducking setting: {ducking_status.get('error')}")
-    
-    # Try to open Chrome in app mode (like desktop_gui does)
-    chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-    edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-    browser_flags = [
-        "--app=http://localhost:5173",
-        "--new-window",
-        "--disable-features=WebRtcAllowInputVolumeAdjustment",
-    ]
-    
-    if os.path.exists(chrome_path):
-        browser_cmd = [chrome_path, *browser_flags]
-    elif os.path.exists(edge_path):
-        browser_cmd = [edge_path, *browser_flags]
-    else:
-        import webbrowser
-        webbrowser.open_new('http://localhost:5173')
-        browser_cmd = None
-    
+
     # Start Flask server
     def start_server():
         from frontend import create_app
@@ -178,12 +113,7 @@ def run_web_dashboard():
     flask_thread.start()
     time.sleep(2)
     
-    # Open browser
-    if browser_cmd:
-        subprocess.Popen(browser_cmd)
-    else:
-        import webbrowser
-        webbrowser.open_new('http://localhost:5173')
+    open_app_window('http://localhost:5173', new_window=True)
     
     print("FRIDAY is now open! Press Ctrl+C to stop.\n")
     

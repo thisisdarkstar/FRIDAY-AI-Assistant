@@ -173,6 +173,12 @@ python -m venv pyenv
 pip install -r requirements.txt
 ```
 
+For tests and development tooling:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
 ### LLM configuration
 
 The main assistant reads configuration from `.env`, preferring `backend/.env` first if present.
@@ -256,6 +262,7 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 - `POST /api/voice/process`
 - `POST /api/voice/normalize`
 - `GET /api/voice/status`
+- `GET /api/health`
 - `POST /api/client-log`
 - `POST /api/tts`
 - `POST /api/tts/stop`
@@ -267,6 +274,8 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 
 - `GET /api/settings`
 - `POST /api/settings`
+
+`GET /api/settings` returns `has_api_key` and `api_key_preview`, not the raw key. Posting a blank API key keeps the saved value; send `clear_api_key: true` to remove it.
 
 ## Project structure
 

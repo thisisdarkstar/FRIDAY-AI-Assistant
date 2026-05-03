@@ -98,6 +98,15 @@
                         </div>
                     </div>
 
+                    <!-- Assistant Health -->
+                    <div class="status-item">
+                        <div class="status-label">
+                            <span class="status-icon">✅</span>
+                            <span>Assistant</span>
+                        </div>
+                        <div class="health-summary" id="healthSummary">Checking...</div>
+                    </div>
+
                     <!-- CPU -->
                     <div class="status-item">
                         <div class="status-label">
@@ -261,6 +270,10 @@
                 <div class="setting-item">
                     <label>API Key</label>
                     <input type="password" id="apiKey" class="setting-input" placeholder="sk-... (leave blank for local)">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="clearApiKey">
+                        <span>Clear saved API key</span>
+                    </label>
                 </div>
                 <div class="setting-item">
                     <label>Brain Model</label>

@@ -5,6 +5,8 @@ Local-first TTS with Piper primary and optional Edge fallback.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import logging
@@ -927,6 +929,18 @@ class SpeechManager:
 
 _speech_manager = SpeechManager()
 _last_full_response: str = ""
+_request_voice_id: ContextVar[str | None] = ContextVar("tts_request_voice_id", default=None)
+
+
+@contextmanager
+def voice_context(voice: str | None):
+    """Make backend-internal TTS calls inherit the selected request voice."""
+    selected = (voice or "").strip() or None
+    token = _request_voice_id.set(selected)
+    try:
+        yield selected
+    finally:
+        _request_voice_id.reset(token)
 
 
 def speak(
@@ -950,7 +964,8 @@ def speak(
 
     # Legacy compatibility: older call sites still pass gender rather than a voice id.
     _ = gender
-    requests = _speech_manager.enqueue(prepared, voice, provider=provider)
+    effective_voice = voice or _request_voice_id.get()
+    requests = _speech_manager.enqueue(prepared, effective_voice, provider=provider)
     if block:
         for request in requests:
             request.done_event.wait()

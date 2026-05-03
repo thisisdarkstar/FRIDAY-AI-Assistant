@@ -7,7 +7,6 @@
 # torch==2.4.1+cu121
 # torchvision==0.19.1+cu121
 # torchaudio==2.4.1+cu121
-smolagents[litellm]==1.24.0
 faster-whisper==1.2.1
 numpy>=1.21.0,<1.25.0
 sounddevice>=0.4.6,<0.6.0
@@ -34,4 +33,3 @@ pyperclip
 flask>=3.0.0
 flask-cors>=4.0.0
 win10toast>=0.9
-pytest
