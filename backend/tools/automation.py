@@ -138,7 +138,7 @@ def type_via_clipboard(text: str, restore_clipboard: bool = True) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def mouse_scroll(direction: str = "down", clicks: int = 3) -> dict:
+def mouse_scroll(direction: str = "down", clicks: int = 500) -> dict:
     """Scroll mouse wheel. direction='up'|'down', clicks=number of scroll steps."""
     try:
         import pyautogui
