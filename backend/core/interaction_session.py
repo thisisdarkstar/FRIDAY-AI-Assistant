@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import re
 import threading
-from typing import Any, Optional
+from typing import Any
 from uuid import uuid4
 
 from backend.utils.voice_phrases import (
@@ -88,7 +88,7 @@ class InteractionResolution:
 
 
 class InteractionSession:
-    """Thread-safe singleton-style manager for one active pending interaction."""
+    """Thread-safe manager for one active pending interaction."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -188,21 +188,3 @@ class InteractionSession:
 
         return InteractionResolution(matched=False, prompt=pending.prompt)
 
-
-_session: InteractionSession | None = None
-_session_lock = threading.Lock()
-
-
-def get_interaction_session() -> InteractionSession:
-    global _session
-    if _session is None:
-        with _session_lock:
-            if _session is None:
-                _session = InteractionSession()
-    return _session
-
-
-def reset_interaction_session() -> None:
-    global _session
-    with _session_lock:
-        _session = InteractionSession()

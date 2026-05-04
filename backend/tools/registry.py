@@ -4,11 +4,13 @@ Tool Registry - Central registration for all tools
 
 import logging
 import inspect
-from typing import Dict, Any, Callable, List, Optional
+from typing import Dict, Any, Callable, List, Optional, Type
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import BaseModel, Field
+
+from backend.utils.response_formatting import clean_action_label
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,108 @@ class ToolResult(BaseModel):
         return self.output or "Action completed."
 
 
+class EmptyArgs(BaseModel):
+    """Explicit schema for tools that take no user-supplied arguments."""
+
+
+class DelayArgs(BaseModel):
+    delay: int = Field(0, ge=0, description="Delay in seconds before running the action")
+
+
+class FilePathArgs(BaseModel):
+    file_path: str = Field(..., min_length=1, description="Target file path")
+
+
+class WriteFileArgs(FilePathArgs):
+    content: str = Field(..., description="Text content to write")
+    encoding: str = Field("utf-8", min_length=1, description="Text encoding")
+
+
+class DeleteFileArgs(FilePathArgs):
+    recursive: bool = Field(False, description="Allow recursive directory deletion")
+
+
+class ScreenshotDeleteArgs(BaseModel):
+    filename: Optional[str] = Field(None, description="Screenshot filename; defaults to latest")
+
+
+class PressKeyArgs(BaseModel):
+    key: str = Field(..., min_length=1, description="Keyboard key to press")
+
+
+class PressHotkeyArgs(BaseModel):
+    keys: List[str] = Field(..., min_length=1, description="Keyboard shortcut keys")
+
+
+class OcrClickArgs(BaseModel):
+    text: str = Field(..., min_length=1, description="Visible screen text to click")
+    double_click: bool = Field(False, description="Double click instead of single click")
+    right_click: bool = Field(False, description="Right click instead of single click")
+
+
+class CloseAppArgs(BaseModel):
+    app_name: str = Field(..., min_length=1, description="Application name to close")
+
+
+class CloseWindowArgs(BaseModel):
+    title: Optional[str] = Field(None, description="Window title; defaults to active window")
+
+
+class DownloadFileArgs(BaseModel):
+    url: str = Field(..., min_length=1, description="HTTP or HTTPS URL to download")
+    save_path: Optional[str] = Field(None, description="Destination directory")
+    filename: Optional[str] = Field(None, description="Optional output filename")
+    expected_kind: Optional[str] = Field(None, description="Expected content kind, such as file or image")
+    allowed_extensions: Optional[List[str]] = Field(None, description="Allowed file extensions")
+    source_query: Optional[str] = Field(None, description="Query that produced this download")
+
+
+class DownloadFromQueryArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Download search query")
+    content_kind: str = Field("file", min_length=1, description="Content kind, such as file or image")
+    file_ext: Optional[str] = Field(None, description="Requested file extension")
+    auto_download: bool = Field(False, description="Download the top result immediately")
+    max_results: int = Field(5, ge=1, le=10, description="Maximum candidates to return")
+    provider: str = Field("auto", min_length=1, description="Search provider")
+
+
+class DownloadFromCacheArgs(BaseModel):
+    index: int = Field(..., ge=1, description="One-based candidate index")
+
+
+def _model_fields(schema_model: Type[BaseModel]) -> Dict[str, Any]:
+    fields = getattr(schema_model, "model_fields", None)
+    if fields is not None:
+        return fields
+    return getattr(schema_model, "__fields__", {})
+
+
+def _model_json_schema(schema_model: Type[BaseModel]) -> Dict[str, Any]:
+    if hasattr(schema_model, "model_json_schema"):
+        return schema_model.model_json_schema()
+    return schema_model.schema()
+
+
+def _parameters_from_schema(schema_model: Type[BaseModel]) -> Dict[str, Any]:
+    json_schema = _model_json_schema(schema_model)
+    properties = json_schema.get("properties", {})
+    required = set(json_schema.get("required", []))
+    parameters: Dict[str, Any] = {}
+
+    for name, field in _model_fields(schema_model).items():
+        prop = properties.get(name, {})
+        parameters[name] = {
+            "type": prop.get("type") or prop.get("anyOf") or prop.get("allOf") or "string",
+            "required": name in required,
+        }
+        if prop.get("description"):
+            parameters[name]["description"] = prop["description"]
+        if "default" in prop:
+            parameters[name]["default"] = prop["default"]
+
+    return parameters
+
+
 @dataclass
 class Tool:
     """Represents a single tool."""
@@ -36,9 +140,10 @@ class Tool:
     category: str = "general"
     requires_confirmation: bool = False
     retryable: bool = False
+    arg_schema: Optional[Type[BaseModel]] = None
 
     def schema(self) -> Dict[str, Any]:
-        return {
+        schema = {
             "name": self.name,
             "description": self.description,
             "category": self.category,
@@ -46,6 +151,22 @@ class Tool:
             "requires_confirmation": self.requires_confirmation,
             "retryable": self.retryable,
         }
+        if self.arg_schema is not None:
+            schema["arg_schema"] = self.arg_schema.__name__
+            schema["json_schema"] = _model_json_schema(self.arg_schema)
+        return schema
+
+    def validate_args(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Validate and coerce arguments through the optional Pydantic schema."""
+        if self.arg_schema is None:
+            return dict(kwargs)
+
+        if hasattr(self.arg_schema, "model_validate"):
+            model = self.arg_schema.model_validate(kwargs)
+            return model.model_dump(exclude_none=True)
+
+        model = self.arg_schema.parse_obj(kwargs)
+        return model.dict(exclude_none=True)
     
     def execute(self, **kwargs) -> ToolResult:
         """Execute the tool function and wrap the result in ToolResult."""
@@ -80,7 +201,10 @@ class Tool:
                     success=result.get("success", True),
                     output=result.get("message") or result.get("output") or "",
                     data=result,
-                    error=result.get("error")
+                    error=result.get("error"),
+                    needs_confirmation=bool(
+                        result.get("needs_confirmation") or result.get("requires_confirmation")
+                    ),
                 )
             
             # Convert string results
@@ -133,6 +257,27 @@ class Tool:
         if name == "lock_pc": return "PC locked."
         if name == "sleep_pc": return "Putting the PC to sleep."
         if name == "take_screenshot": return "Screenshot taken."
+
+        # GUI automation
+        if name == "mouse_click": return "Clicked."
+        if name == "mouse_double_click": return "Double-clicked."
+        if name == "mouse_right_click": return "Right-clicked."
+        if name == "mouse_move": return "Moved the mouse."
+        if name == "type_text": return "Typed the text."
+        if name == "press_key":
+            key = clean_action_label(kwargs.get("key") or "the key")
+            return f"Pressed {key}."
+        if name == "press_hotkey": return "Pressed the shortcut."
+        if name == "mouse_scroll":
+            direction = clean_action_label(kwargs.get("direction") or "down")
+            return f"Scrolled {direction}."
+        if name == "find_and_click":
+            target = clean_action_label(kwargs.get("text") or "that")
+            if kwargs.get("double_click"):
+                return f"Double-clicked on {target}."
+            if kwargs.get("right_click"):
+                return f"Right-clicked on {target}."
+            return f"Clicked on {target}."
         
         # Fallback
         return "Success."
@@ -159,9 +304,12 @@ class ToolRegistry:
         parameters: Optional[Dict[str, Any]] = None,
         requires_confirmation: bool = False,
         retryable: bool = False,
+        arg_schema: Optional[Type[BaseModel]] = None,
     ) -> None:
         # Auto-extract parameters if not provided
-        if parameters is None:
+        if parameters is None and arg_schema is not None:
+            parameters = _parameters_from_schema(arg_schema)
+        elif parameters is None:
             import inspect
             sig = inspect.signature(function)
             parameters = {}
@@ -181,6 +329,7 @@ class ToolRegistry:
             parameters=parameters or {},
             requires_confirmation=requires_confirmation,
             retryable=retryable,
+            arg_schema=arg_schema,
         )
         old_tool = self._tools.get(name)
         if old_tool and old_tool.category in self._categories:
@@ -235,8 +384,22 @@ def register_all_tools():
     registry.register("decrease_brightness", system.decrease_brightness, "Decrease brightness", "system")
     registry.register("mute_audio", system.mute_audio, "Mute audio", "system")
     registry.register("unmute_audio", system.unmute_audio, "Unmute audio", "system")
-    registry.register("shutdown_pc", system.shutdown_pc, "Shutdown the computer", "system", requires_confirmation=True)
-    registry.register("restart_pc", system.restart_pc, "Restart the computer", "system", requires_confirmation=True)
+    registry.register(
+        "shutdown_pc",
+        system.shutdown_pc,
+        "Shutdown the computer",
+        "system",
+        requires_confirmation=True,
+        arg_schema=DelayArgs,
+    )
+    registry.register(
+        "restart_pc",
+        system.restart_pc,
+        "Restart the computer",
+        "system",
+        requires_confirmation=True,
+        arg_schema=DelayArgs,
+    )
     registry.register("lock_pc", system.lock_pc, "Lock the screen", "system")
     registry.register("sleep_pc", system.sleep_pc, "Put computer to sleep", "system")
     registry.register("hibernate_pc", system.hibernate_pc, "Hibernate the computer", "system")
@@ -247,7 +410,7 @@ def register_all_tools():
     # App tools
     from backend.tools import apps
     registry.register("open_app", apps.open_app, "Open an application", "apps")
-    registry.register("close_app", apps.close_app, "Close an application", "apps")
+    registry.register("close_app", apps.close_app, "Close an application", "apps", arg_schema=CloseAppArgs)
     registry.register("open_url", apps.open_url, "Open URL in browser", "apps")
     registry.register("list_installed_apps", apps.list_installed_apps, "List all installed apps", "apps")
     
@@ -255,7 +418,7 @@ def register_all_tools():
     from backend.tools import window
     registry.register("minimize_window", window.minimize_window, "Minimize window", "window")
     registry.register("maximize_window", window.maximize_window, "Maximize window", "window")
-    registry.register("close_window", window.close_window, "Close window", "window")
+    registry.register("close_window", window.close_window, "Close window", "window", arg_schema=CloseWindowArgs)
     registry.register("move_window", window.move_window, "Move window", "window")
     registry.register("resize_window", window.resize_window, "Resize window", "window")
     registry.register("list_windows", window.list_windows, "List all windows", "window")
@@ -285,8 +448,22 @@ def register_all_tools():
     registry.register("take_region_screenshot", screenshot.take_region_screenshot, "Take region screenshot", "screenshot")
     registry.register("take_and_open_screenshot", screenshot.take_and_open_screenshot, "Take screenshot and open it", "screenshot")
     registry.register("open_latest_screenshot", screenshot.open_screenshot, "Open the latest screenshot", "screenshot")
-    registry.register("delete_screenshot", screenshot.delete_screenshot, "Delete the latest screenshot", "screenshot", requires_confirmation=True)
-    registry.register("delete_all_screenshots", screenshot.delete_all_screenshots, "Delete all screenshots", "screenshot", requires_confirmation=True)
+    registry.register(
+        "delete_screenshot",
+        screenshot.delete_screenshot,
+        "Delete the latest screenshot",
+        "screenshot",
+        requires_confirmation=True,
+        arg_schema=ScreenshotDeleteArgs,
+    )
+    registry.register(
+        "delete_all_screenshots",
+        screenshot.delete_all_screenshots,
+        "Delete all screenshots",
+        "screenshot",
+        requires_confirmation=True,
+        arg_schema=EmptyArgs,
+    )
     registry.register("list_screenshots", screenshot.list_screenshots, "List all screenshots", "screenshot")
     registry.register("take_picture", screenshot.take_picture, "Open camera", "screenshot")
     
@@ -297,29 +474,48 @@ def register_all_tools():
     registry.register("mouse_right_click", automation.mouse_right_click, "Right click", "automation")
     registry.register("mouse_move", automation.mouse_move, "Move mouse", "automation")
     registry.register("type_text", automation.type_text, "Type text", "automation")
-    registry.register("press_key", automation.press_key, "Press key", "automation")
-    registry.register("press_hotkey", automation.press_hotkey, "Press hotkey", "automation")
+    registry.register("press_key", automation.press_key, "Press key", "automation", arg_schema=PressKeyArgs)
+    registry.register("press_hotkey", automation.press_hotkey, "Press hotkey", "automation", arg_schema=PressHotkeyArgs)
     registry.register("mouse_scroll", automation.mouse_scroll, "Scroll mouse wheel", "automation")
-    registry.register("find_and_click", automation.find_and_click, "OCR find text and click it", "automation")
+    registry.register("find_and_click", automation.find_and_click, "OCR find text and click it", "automation", arg_schema=OcrClickArgs)
     
     # Files
     from backend.tools import files
     registry.register("read_file", files.read_file, "Read file", "files")
-    registry.register("write_file", files.write_file, "Write file", "files")
-    registry.register("delete_file", files.delete_file, "Delete file", "files", requires_confirmation=True)
+    registry.register("write_file", files.write_file, "Write file", "files", arg_schema=WriteFileArgs)
+    registry.register(
+        "delete_file",
+        files.delete_file,
+        "Delete file",
+        "files",
+        requires_confirmation=True,
+        arg_schema=DeleteFileArgs,
+    )
     registry.register("list_directory", files.list_directory, "List directory", "files")
     registry.register("create_directory", files.create_directory, "Create directory", "files")
     registry.register("file_exists", files.file_exists, "Check if file exists", "files")
     
     # Download
     from backend.tools import downloader
-    registry.register("download_file", downloader.download_file, "Download file from URL", "download")
+    registry.register("download_file", downloader.download_file, "Download file from URL", "download", arg_schema=DownloadFileArgs)
     registry.register("find_download_candidates", downloader.find_download_candidates, "Find downloadable files or images from a query", "download")
     registry.register("download_candidate", downloader.download_candidate, "Download a previously resolved candidate", "download")
-    registry.register("download_from_query", downloader.download_from_query, "Search for a downloadable asset and optionally download it", "download")
+    registry.register(
+        "download_from_query",
+        downloader.download_from_query,
+        "Search for a downloadable asset and optionally download it",
+        "download",
+        arg_schema=DownloadFromQueryArgs,
+    )
     registry.register("download_youtube", downloader.download_youtube, "Download YouTube video", "download")
     registry.register("get_download_path", downloader.get_download_path, "Get download path", "download")
-    registry.register("download_from_cache", downloader.download_from_cache, "Download specific result from cache (index 1-10)", "download")
+    registry.register(
+        "download_from_cache",
+        downloader.download_from_cache,
+        "Download specific result from cache (index 1-10)",
+        "download",
+        arg_schema=DownloadFromCacheArgs,
+    )
     
     # Search
     from backend.tools import (

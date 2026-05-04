@@ -182,6 +182,28 @@ def cancel_reminder(reminder_id: str) -> bool:
         return len(reminders) < before
 
 
+def cancel_all_reminders(include_fired: bool = False) -> int:
+    """Cancel pending reminders. Returns the number of reminders removed."""
+    with _store_lock:
+        reminders = _load()
+        if include_fired:
+            removed = len(reminders)
+            remaining: list[dict[str, Any]] = []
+            remove_ids = {str(r.get("id")) for r in reminders if r.get("id")}
+        else:
+            remove_ids = {str(r.get("id")) for r in reminders if r.get("id") and not r.get("fired")}
+            remaining = [r for r in reminders if r.get("fired")]
+            removed = len(reminders) - len(remaining)
+
+        for reminder_id in remove_ids:
+            timer = _active_timers.pop(reminder_id, None)
+            if timer:
+                timer.cancel()
+
+        _save(remaining)
+        return removed
+
+
 def restore_on_startup() -> int:
     """Re-arm any pending reminders that survived a restart. Returns count re-armed."""
     reminders = list_reminders(include_fired=False)

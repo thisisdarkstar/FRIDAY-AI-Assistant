@@ -17,12 +17,16 @@ Solution:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import re
 import shlex
 import time
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from backend.tools.registry import get_registry, Tool, register_all_tools, ToolResult
+from backend.utils.response_formatting import clean_action_label, friendly_error_response, is_network_error
 
 if TYPE_CHECKING:
     from backend.agent.friday_agent import FridayAgent
@@ -133,6 +137,34 @@ class ToolDispatcher:
         # Remove confirmation flag from tool inputs
         final_args.pop("confirmed", None)
 
+        try:
+            final_args = tool.validate_args(final_args)
+        except ValidationError as exc:
+            logger.warning(
+                "[ToolDispatcher] Argument validation failed name=%s category=%s errors=%s",
+                tool.name,
+                tool.category,
+                exc.errors(),
+            )
+            return self._format_validation_error(tool, final_args, exc)
+        except Exception as exc:
+            logger.warning(
+                "[ToolDispatcher] Argument validation failed name=%s category=%s error=%s",
+                tool.name,
+                tool.category,
+                exc,
+            )
+            return self._format_validation_error(tool, final_args, exc)
+
+        if self._requires_runtime_confirmation(tool, final_args) and not kwargs.get("confirmed"):
+            logger.info(
+                "[ToolDispatcher] Runtime confirmation required name=%s category=%s args=%s",
+                tool.name,
+                tool.category,
+                args_str,
+            )
+            return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
+
         attempts = MAX_RETRY_ATTEMPTS if getattr(tool, "retryable", False) else 1
         result: ToolResult | None = None
         for attempt in range(1, attempts + 1):
@@ -167,7 +199,7 @@ class ToolDispatcher:
             return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
 
         self._remember_artifacts(tool, final_args, result)
-        return str(result)
+        return self._format_result(tool, final_args, result)
 
     def _parse_args(self, tool: Tool, args_str: str) -> Dict[str, Any]:
         """
@@ -188,10 +220,14 @@ class ToolDispatcher:
         if "=" in args_str:
             try:
                 parsed_keywords: Dict[str, Any] = {}
+                param_names = set(params)
                 for part in shlex.split(args_str):
                     if "=" not in part:
                         continue
                     key, value = part.split("=", 1)
+                    if key not in param_names:
+                        parsed_keywords = {}
+                        break
                     parsed_keywords[key] = self._coerce_scalar(value)
                 if parsed_keywords:
                     return parsed_keywords
@@ -201,7 +237,16 @@ class ToolDispatcher:
         # Heuristic 2: tools that primarily consume natural-language payloads should
         # keep the full trailing string as the first argument, even when optional
         # parameters exist after it.
-        if len(params) == 1 or first_param in {"query", "app_name", "text", "result_ref", "url", "filename", "index"}:
+        if len(params) == 1 or first_param in {
+            "query",
+            "app_name",
+            "text",
+            "result_ref",
+            "url",
+            "filename",
+            "index",
+            "file_path",
+        }:
             if tool.name == "press_hotkey":
                 return {first_param: self._split_hotkey(raw_value)}
             return {first_param: raw_value}
@@ -228,10 +273,53 @@ class ToolDispatcher:
             return int(value)
         if value.replace(".", "", 1).isdigit():
             return float(value)
+        if value.strip().lower() in {"true", "false"}:
+            return value.strip().lower() == "true"
         return value
 
     def _split_hotkey(self, raw_value: str) -> list[str]:
         return [part for part in re.split(r"\s*\+\s*", raw_value.lower()) if part]
+
+    def _format_validation_error(self, tool: Tool, final_args: Dict[str, Any], exc: Exception) -> str:
+        action_label = self._failure_action_label(tool, final_args)
+        if isinstance(exc, ValidationError):
+            errors = exc.errors()
+            if errors:
+                first_error = errors[0]
+                location = ".".join(str(part) for part in first_error.get("loc", ()) if part)
+                message = first_error.get("msg", "invalid value")
+                detail = f"{location}: {message}" if location else message
+                return f"Could not {action_label}: invalid arguments ({detail})"
+        return f"Could not {action_label}: invalid arguments ({exc})"
+
+    def _requires_runtime_confirmation(self, tool: Tool, final_args: Dict[str, Any]) -> bool:
+        """Require confirmation for high-risk tool invocations based on parsed args."""
+        if tool.category != "automation":
+            if tool.category == "files" and tool.name == "write_file":
+                return self._would_overwrite_file(final_args)
+            return False
+
+        if tool.name == "press_key":
+            key = str(final_args.get("key") or "").strip().lower()
+            return key in {"delete", "del"}
+
+        if tool.name == "press_hotkey":
+            keys = final_args.get("keys") or ()
+            if not isinstance(keys, (list, tuple)):
+                keys = [keys]
+            combo = "+".join(str(key).strip().lower() for key in keys if str(key).strip())
+            return combo in {"ctrl+x"}
+
+        return False
+
+    def _would_overwrite_file(self, final_args: Dict[str, Any]) -> bool:
+        raw_path = str(final_args.get("file_path") or "").strip()
+        if not raw_path:
+            return False
+        try:
+            return Path(raw_path).expanduser().exists()
+        except Exception:
+            return False
 
     def _remember_artifacts(self, tool: Tool, final_args: Dict[str, Any], result: ToolResult) -> None:
         if not result.success:
@@ -272,4 +360,51 @@ class ToolDispatcher:
             if download_path:
                 mem.last_downloaded_path = download_path
 
-    # Removed _format_result as it's now handled by ToolResult.__str__
+    def _format_result(self, tool: Tool, final_args: Dict[str, Any], result: ToolResult) -> str:
+        """Format a ToolResult for FRIDAY's user-facing response path."""
+        if result.success:
+            return result.output or "Done."
+
+        error = result.error or result.output or "Unknown error"
+        context = self._failure_context(tool)
+        if is_network_error(error):
+            return friendly_error_response(error, context=context)
+
+        action_label = self._failure_action_label(tool, final_args)
+        return f"Could not {action_label}: {error}"
+
+    def _failure_context(self, tool: Tool) -> str:
+        if tool.category == "search":
+            return "search"
+        if tool.category == "download":
+            return "download"
+        return "action"
+
+    def _failure_action_label(self, tool: Tool, final_args: Dict[str, Any]) -> str:
+        if tool.name == "open_app":
+            target = clean_action_label(final_args.get("app_name") or final_args.get("app"))
+            return f"open {target}" if target else "open that app"
+        if tool.name == "close_app":
+            target = clean_action_label(final_args.get("app_name") or final_args.get("app"))
+            return f"close {target}" if target else "close that app"
+        if tool.name == "open_url":
+            return "open that website"
+        if tool.name == "delete_file":
+            return "delete that file"
+        if tool.name == "find_and_click":
+            target = clean_action_label(final_args.get("text"))
+            return f"click on {target}" if target else "click that item"
+        if tool.name in {"mouse_click", "mouse_double_click", "mouse_right_click"}:
+            return "click"
+        if tool.name == "mouse_move":
+            return "move the mouse"
+        if tool.name == "type_text":
+            return "type the text"
+        if tool.name == "download_file":
+            return "download that file"
+        if tool.category == "download":
+            return "download that"
+        if tool.category == "search":
+            return "search right now"
+        description = clean_action_label(tool.description).lower()
+        return description or tool.name.replace("_", " ")

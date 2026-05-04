@@ -879,6 +879,7 @@ def _route_search_command(text: str) -> SimpleIntentRoute | None:
         if words & _IMAGE_WORDS and explicit_image_request:
             for word in _IMAGE_WORDS:
                 query = re.sub(rf"\b{word}\b", "", query, flags=re.IGNORECASE).strip()
+            query = re.sub(r"^(?:of|for|the)\s+", "", query, flags=re.IGNORECASE).strip()
             return _make_route(category="search", canonical_action=f"search image_search {query}", target=query, normalized_text=text, matched_rule="image_search")
         
         if words & _FILE_EXTS:
@@ -1939,13 +1940,13 @@ _REMINDER_LIST_RE = re.compile(
     re.IGNORECASE,
 )
 _REMINDER_CANCEL_RE = re.compile(
-    r"^(?:cancel|delete|remove|clear)\s+(?:(?:my\s+)?(?:reminder|alarm|timer)\s+)?(?P<ref>.+)$",
+    r"^(?:cancel|delete|remove|clear)\s+(?:(?:my\s+)?(?:reminders?|alarms?|timers?)\s+)?(?P<ref>.+)$",
     re.IGNORECASE,
 )
 # Unambiguous cancel: requires "reminder/alarm/timer" explicitly so "cancel search"
 # doesn't bypass the negation guard in route_simple_intents.
 _REMINDER_CANCEL_UNAMBIGUOUS_RE = re.compile(
-    r"^(?:cancel|delete|remove|clear)\s+(?:(?:a|my|the|all)\s+)?(?:reminder|alarm|timer)\b",
+    r"^(?:cancel|delete|remove|clear)\s+(?:(?:a|my|the|all)\s+)?(?:reminders?|alarms?|timers?)\b",
     re.IGNORECASE,
 )
 
@@ -2014,7 +2015,37 @@ _URL_RE = re.compile(
 # Words that should never be treated as URLs (extracted targets from 'open X')
 _URL_EXCLUDE = {"explorer", "files", "file explorer", "file manager", "my files", "the files"}
 _OPEN_APP_FALSE_TARGETS = frozenset({"your mind"})
-_CLOSE_APP_FALSE_TARGETS = frozenset({"call", "enough"})
+_CLOSE_APP_FALSE_TARGETS = frozenset({"call", "enough", "it", "that", "this"})
+_QUERY_CONTINUATION_PREFIXES = (
+    "search search ",
+    "search image_search ",
+    "search file_search ",
+    "search bing_search ",
+    "search youtube_search ",
+    "download download_from_query ",
+)
+
+_OPEN_RECENT_DOWNLOAD_RE = re.compile(
+    r"open\s+(?:"
+    r"it|that|this|"
+    r"(?:that|this|the)\s+file|"
+    r"(?:the\s+)?downloaded(?:\s+file)?|"
+    r"(?:the\s+)?last\s+download|"
+    r"(?:the\s+)?last\s+downloaded\s+file"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _route_contextual_reference_command(text: str) -> SimpleIntentRoute | None:
+    if _OPEN_RECENT_DOWNLOAD_RE.fullmatch(text):
+        return _make_route(
+            category="open",
+            canonical_action="open downloaded",
+            normalized_text=text,
+            matched_rule="open_recent_download_reference",
+        )
+    return None
 
 
 def _route_open_close_command(text: str) -> SimpleIntentRoute | None:
@@ -2065,6 +2096,29 @@ def _route_open_close_command(text: str) -> SimpleIntentRoute | None:
     return None
 
 
+def _append_query_continuation(route: SimpleIntentRoute, addition: str) -> SimpleIntentRoute | None:
+    """Extend a search/download query when a split segment is just more query text."""
+    extra = _collapse_whitespace(addition)
+    if not extra:
+        return None
+
+    for prefix in _QUERY_CONTINUATION_PREFIXES:
+        if route.canonical_action.startswith(prefix):
+            query = route.canonical_action[len(prefix):].strip()
+            if not query:
+                return None
+            merged_query = _collapse_whitespace(f"{query} and {extra}")
+            return _make_route(
+                category=route.category,
+                canonical_action=f"{prefix}{merged_query}",
+                target=merged_query,
+                normalized_text=_collapse_whitespace(f"{route.normalized_text} and {extra}"),
+                matched_rule=f"{route.matched_rule}_continued",
+            )
+
+    return None
+
+
 def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -> SimpleIntentRoute | None:
     normalized = normalize_intent_text(text, source=source)
     if not normalized:
@@ -2084,6 +2138,7 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
         _route_weather_command,
         _route_reminder_command,
         _route_system_info_command,
+        _route_contextual_reference_command,
         _route_system_command,
         _route_download_command,
         _route_search_result_command,
@@ -2267,6 +2322,12 @@ def _route_multi_segment(segments: list[str], source: str) -> list[SimpleIntentR
             continue
 
         if continuation_action:
+            if routes and continuation_category in {"search", "download"}:
+                continued_query = _append_query_continuation(routes[-1], cleaned)
+                if continued_query:
+                    routes[-1] = continued_query
+                    continue
+
             target = _normalize_target(cleaned)
             if target and target not in IGNORED_TARGETS:
                 routes.append(

@@ -1482,6 +1482,34 @@ class TestMultiIntent:
         assert _any_contains(actions, "search search cats")
         assert _any_contains(actions, "search open_search_result 1")
 
+    def test_search_query_keeps_and_inside_plain_query(self):
+        actions = _routes("search for cats and dogs")
+        assert actions == ["search search cats and dogs"]
+
+    def test_search_query_keeps_and_then_allows_followup_command(self):
+        actions = _routes("search for cats and dogs then open the first result")
+        assert _any_contains(actions, "search search cats and dogs")
+        assert _any_contains(actions, "search open_search_result 1")
+
+    def test_image_search_query_keeps_and_inside_subject(self):
+        actions = _routes("find images of cats and dogs")
+        assert actions == ["search image_search cats and dogs"]
+
+    def test_download_query_keeps_and_inside_plain_query(self):
+        actions = _routes("download python and flask cheatsheet pdf")
+        assert actions == ["download download_from_query python and flask cheatsheet pdf"]
+
+    @pytest.mark.parametrize("text", [
+        "open it",
+        "open that",
+        "open the file",
+        "open downloaded",
+        "open last download",
+    ])
+    def test_contextual_open_reference_uses_last_download(self, text):
+        actions = _routes(text)
+        assert actions == ["open downloaded"]
+
     def test_previous_time_stt_typo_and_close_tab_chain(self):
         actions = _routes("go to previous time and close the tab")
         assert _any_contains(actions, "window switch_browser_tab previous")
@@ -1492,6 +1520,9 @@ class TestMultiIntent:
         actions = _routes("open chrome and don't close notepad")
         assert _any_contains(actions, "open_app chrome")
         assert not _any_contains(actions, "close_app notepad")
+
+    def test_vague_close_reference_does_not_become_app_name(self):
+        assert_no_route("close it")
 
     def test_screenshot_and_minimize(self):
         actions = _routes("take a screenshot then minimize the window")
@@ -1860,6 +1891,8 @@ class TestReminders:
         ("delete reminder meeting",      "meeting"),
         ("remove reminder take medicine","take medicine"),
         ("cancel my alarm",              "alarm"),
+        ("cancel all reminders",         "all reminders"),
+        ("clear all timers",             "all timers"),
     ])
     def test_cancel_reminder(self, text, ref_fragment):
         actions = _routes(text)

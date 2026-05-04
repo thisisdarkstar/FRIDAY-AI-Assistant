@@ -239,7 +239,7 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 - `GET|POST /api/volume`
 - `GET|POST /api/brightness`
 - `POST /api/command`
-- `GET /api/action/<action>`
+- `POST /api/action/<action>`
 
 ### Screenshot endpoints
 
@@ -322,7 +322,9 @@ Friday-Assistant/
 │   │   │   ├── __init__.py
 │   │   │   └── listen.py
 │   │   ├── __init__.py
+│   │   ├── app_window.py
 │   │   ├── audio_ducking.py
+│   │   ├── env_file.py
 │   │   ├── friday_logging.py
 │   │   ├── intent_router.py
 │   │   ├── notify.py
@@ -346,18 +348,14 @@ Friday-Assistant/
 │   └── __init__.py
 ├── tests
 │   ├── __init__.py
-│   ├── test_assistant_state.py
-│   ├── test_audio_ducking.py
-│   ├── test_clipboard_tools.py
 │   ├── test_coding_agent.py
+│   ├── test_config_api.py
+│   ├── test_core_state.py
 │   ├── test_downloader_tools.py
 │   ├── test_friday_agent_brain_alignment.py
-│   ├── test_frontend_audio_constraints.py
 │   ├── test_intent_routing_comprehensive.py
-│   ├── test_interaction_session.py
+│   ├── test_runtime_environment.py
 │   ├── test_search_tools.py
-│   ├── test_stt_runtime.py
-│   ├── test_tesseract_config.py
 │   ├── test_tool_dispatcher_memory.py
 │   ├── test_tts_utilities.py
 │   ├── test_voice_api.py
@@ -367,6 +365,7 @@ Friday-Assistant/
 ├── .pyre_configuration
 ├── README.md
 ├── main.py
+├── requirements-dev.txt
 └── requirements.txt
 ```
 

@@ -14,6 +14,20 @@ const CONFIG = {
     enableEnergyBargeIn: false
 };
 
+const DASHBOARD_WRITE_TOKEN = document.querySelector('meta[name="friday-write-token"]')?.content || '';
+
+function apiWriteHeaders(extra = {}) {
+    const headers = { ...extra };
+    if (DASHBOARD_WRITE_TOKEN) {
+        headers['X-Friday-Write-Token'] = DASHBOARD_WRITE_TOKEN;
+    }
+    return headers;
+}
+
+function apiJsonHeaders(extra = {}) {
+    return apiWriteHeaders({ 'Content-Type': 'application/json', ...extra });
+}
+
 // ==================== State ====================
 let state = {
     isListening: false,
@@ -28,6 +42,7 @@ let state = {
     voicePollingInterval: null,
     listeningForCommand: false,  // Track command listening mode
     pendingCommandTranscript: null, // command heard while TTS was playing — execute after TTS ends
+    pendingCommandQueuedAt: 0,
     wakeAckSuppressUntil: 0,
     wakeAckReferenceText: '',
     ttsState: {
@@ -44,6 +59,11 @@ let state = {
     pendingTtsSpeechFlush: false,
     recognitionResetPending: false,
     ignoreResultsUntil: 0,
+    voiceVisual: {
+        activity: 0,
+        lastActivityAt: 0,
+        finalPulseUntil: 0,
+    },
 };
 
 let recognition = null;
@@ -56,15 +76,21 @@ let _sttWatchdogTimer = null;
 let _sttRestartTimer = null;
 let _sttRestartAttempts = 0;
 let _sttLastActivityAt = Date.now();
+let _resetPendingSince = 0;
+let _commandFinalTranscriptBuffer = '';
+let _commandFinalFlushTimer = null;
 
 // Rolling buffer of recently spoken TTS text — used for echo suppression across chunks.
 let _ttsSpokenBuffer = '';
 let _ttsSpokenBufferClearTimer = null;
 
-const STT_RESTART_BASE_MS = 300;
-const STT_RESTART_MAX_MS = 3000;
-const STT_WATCHDOG_INTERVAL_MS = 5000;
-const STT_STALE_MS = 10000;
+const STT_RESTART_BASE_MS = 200;
+const STT_RESTART_MAX_MS = 2000;
+const STT_WATCHDOG_INTERVAL_MS = 2000;
+const STT_STALE_MS = 5000;
+const STT_RESET_PENDING_MAX_MS = 2500;
+const COMMAND_FINAL_FLUSH_MS = 700;
+const STT_VISUAL_DECAY_MS = 720;
 const NON_DUCKING_MIC_CONSTRAINTS = {
     echoCancellation: false,
     noiseSuppression: false,
@@ -176,7 +202,7 @@ async function logClientEvent(level, event, details = {}) {
     try {
         await fetch(`${CONFIG.apiBase}/client-log`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({ level, event, details })
         });
     } catch (_) {
@@ -221,10 +247,11 @@ function scheduleRecognitionRestart(reason, options = {}) {
             // Mark as intentional abort so onerror('aborted') doesn't schedule a
             // competing restart and double-increment _sttRestartAttempts.
             state.recognitionResetPending = true;
+            _resetPendingSince = Date.now();
             try {
                 oldRecognition.abort();
             } catch (_) {
-                try { oldRecognition.stop(); } catch (_ignored) {}
+                try { oldRecognition.stop(); } catch (_ignored) { }
             }
         }
 
@@ -255,8 +282,19 @@ function scheduleRecognitionRestart(reason, options = {}) {
 function startSttWatchdog() {
     if (_sttWatchdogTimer) return;
     _sttWatchdogTimer = setInterval(() => {
-        if (!isVoiceModeActive() || !recognition || state.recognitionResetPending) {
-            return;
+        if (!isVoiceModeActive() || !recognition) return;
+
+        // Fail-safe: if the reset-pending flag has been on too long, the abort
+        // didn't trigger any handler that cleared it. Force-clear and proceed.
+        if (state.recognitionResetPending) {
+            const pendingAge = _resetPendingSince ? Date.now() - _resetPendingSince : 0;
+            if (pendingAge > STT_RESET_PENDING_MAX_MS) {
+                logClientEvent('warning', 'stt_reset_pending_stuck_cleared', { pending_age_ms: pendingAge });
+                state.recognitionResetPending = false;
+                _resetPendingSince = 0;
+            } else {
+                return;
+            }
         }
 
         const ageMs = Date.now() - _sttLastActivityAt;
@@ -280,17 +318,18 @@ document.addEventListener('DOMContentLoaded', () => {
     console.log('[JS] DOM loaded, initializing...');
     initUI();
     initEventListeners();
+    initActivityTabs();
     startSystemPolling();
-    
+
     // Load backend-backed daily context
     loadHistory();
     loadArtifacts();
     loadScreenshots();
-    
+
     // Clear history button
     document.getElementById('clearHistory')?.addEventListener('click', clearHistory);
     document.getElementById('refreshArtifacts')?.addEventListener('click', loadArtifacts);
-    
+
     loadVoiceCatalog();
     loadSettings();  // Load LLM settings
     startTtsStatusPolling();  // Always poll so Stop button shows for text commands too
@@ -328,7 +367,7 @@ async function loadSettings() {
         if (codingModelSelect && data.coding_model) codingModelSelect.value = data.coding_model;
 
         console.log('[JS] Settings loaded:', data);
-    } catch(e) {
+    } catch (e) {
         console.error('[JS] Load settings error:', e);
     }
 }
@@ -378,7 +417,7 @@ async function loadModels() {
             modelSelect.appendChild(makOpt());
             codingModelSelect.appendChild(makOpt());
         });
-    } catch(e) {
+    } catch (e) {
         console.log('[JS] Could not fetch models:', e);
         const errOption = '<option value="">Enter URL and click refresh</option>';
         modelSelect.innerHTML = errOption;
@@ -398,7 +437,7 @@ async function saveSettings() {
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({
                 api_endpoint: endpointInput?.value || '',
                 api_key: apiKeyInput?.value || '',
@@ -414,7 +453,7 @@ async function saveSettings() {
             console.log('[JS] Settings saved');
             alert(data.runtime_reloaded ? 'Settings saved and applied.' : 'Settings saved.');
         }
-    } catch(e) {
+    } catch (e) {
         console.error('[JS] Save settings error:', e);
     }
 }
@@ -499,9 +538,19 @@ function initUI() {
 }
 
 function resizeCanvas(canvas) {
-    const rect = canvas.parentElement.getBoundingClientRect();
-    canvas.width = rect.width;
-    canvas.height = 100;
+    const parent = canvas.parentElement;
+    const rect = parent.getBoundingClientRect();
+    const styles = window.getComputedStyle(parent);
+    const paddingX = parseFloat(styles.paddingLeft || '0') + parseFloat(styles.paddingRight || '0');
+    const paddingY = parseFloat(styles.paddingTop || '0') + parseFloat(styles.paddingBottom || '0');
+    const width = Math.max(220, Math.floor(rect.width - paddingX));
+    const height = Math.max(160, Math.floor(rect.height - paddingY));
+    const dpr = window.devicePixelRatio || 1;
+
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
 }
 
 // ==================== Event Listeners ====================
@@ -519,30 +568,30 @@ function initEventListeners() {
     // Voice section click
     const voiceSection = document.querySelector('.voice-section');
     if (voiceSection) {
-        voiceSection.addEventListener('click', function() {
+        voiceSection.addEventListener('click', function () {
             console.log('Voice section clicked');
             toggleFridayVoice();
         });
     }
-    
+
     // Settings button event
     document.getElementById('settingsBtn')?.addEventListener('click', () => {
         document.getElementById('settingsModal')?.classList.add('active');
     });
-    
+
     // Close settings
     document.getElementById('closeSettings')?.addEventListener('click', () => {
         document.getElementById('settingsModal')?.classList.remove('active');
     });
-    
+
     // Save LLM settings
     document.getElementById('saveLlmSettings')?.addEventListener('click', saveSettings);
-    
+
     // Refresh models button
     document.getElementById('refreshModels')?.addEventListener('click', () => {
         loadModels();
     });
-    
+
     // Update sensitivity display
     document.getElementById('voiceSensitivity')?.addEventListener('input', (e) => {
         const val = document.getElementById('sensitivityValue');
@@ -553,20 +602,24 @@ function initEventListeners() {
     commandInput?.addEventListener('keypress', (e) => {
         if (e.key === 'Enter') sendCommand();
     });
-    
+
     // Send button
     document.getElementById('sendBtn')?.addEventListener('click', sendCommand);
-    
+
     // Quick action buttons
     document.querySelectorAll('.action-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
             const action = btn.dataset.action;
             console.log('Quick action:', action);
             try {
-                const res = await fetch(`/api/action/${action}`);
+                const res = await fetch(`/api/action/${action}`, {
+                    method: 'POST',
+                    headers: apiJsonHeaders(),
+                    body: JSON.stringify({})
+                });
                 const data = await res.json();
                 if (data.success) {
-                    showResponse(`Action ${action} completed`);
+                    showResponse(data.response || `Action ${action} completed`);
                 } else {
                     showResponse(`Action ${action} failed: ${data.error}`);
                 }
@@ -575,16 +628,223 @@ function initEventListeners() {
             }
         });
     });
-    
+
     // Volume slider
     const volumeSlider = document.getElementById('volumeSlider');
     volumeSlider?.addEventListener('input', debounce(() => setVolume(volumeSlider.value), 200));
     volumeSlider?.addEventListener('change', () => setVolume(volumeSlider.value, true));
-    
+
     // Brightness slider
     const brightnessSlider = document.getElementById('brightnessSlider');
     brightnessSlider?.addEventListener('input', debounce(() => setBrightness(brightnessSlider.value), 200));
     brightnessSlider?.addEventListener('change', () => setBrightness(brightnessSlider.value, true));
+}
+
+function initActivityTabs() {
+    const tabs = Array.from(document.querySelectorAll('[data-activity-tab]'));
+    const panels = Array.from(document.querySelectorAll('[data-activity-panel]'));
+
+    if (!tabs.length || !panels.length) return;
+
+    const activateTab = (target) => {
+        tabs.forEach((tab) => {
+            const active = tab.dataset.activityTab === target;
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+
+        panels.forEach((panel) => {
+            const active = panel.dataset.activityPanel === target;
+            panel.classList.toggle('active', active);
+            panel.hidden = !active;
+        });
+    };
+
+    tabs.forEach((tab) => {
+        tab.addEventListener('click', () => activateTab(tab.dataset.activityTab));
+    });
+}
+
+function collectRecognitionTranscript(event) {
+    const finalParts = [];
+    const interimParts = [];
+    const startIndex = Number.isInteger(event.resultIndex)
+        ? event.resultIndex
+        : Math.max(0, event.results.length - 1);
+
+    for (let i = startIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const text = result?.[0]?.transcript?.trim();
+        if (!text) continue;
+
+        if (result.isFinal) {
+            finalParts.push(text);
+        } else {
+            interimParts.push(text);
+        }
+    }
+
+    const finalTranscript = finalParts.join(' ').trim();
+    const interimTranscript = interimParts.join(' ').trim();
+    return {
+        finalTranscript,
+        interimTranscript,
+        transcript: [finalTranscript, interimTranscript].filter(Boolean).join(' ').trim(),
+        hasFinal: finalParts.length > 0,
+        isFinal: finalParts.length > 0 && interimParts.length === 0
+    };
+}
+
+function mergeTranscriptParts(existing, incoming) {
+    const left = (existing || '').trim();
+    const right = (incoming || '').trim();
+    if (!left) return right;
+    if (!right) return left;
+
+    const leftLower = left.toLowerCase();
+    const rightLower = right.toLowerCase();
+    if (rightLower.startsWith(leftLower)) return right;
+    if (leftLower.endsWith(rightLower)) return left;
+
+    const leftTokens = left.split(/\s+/);
+    const rightTokens = right.split(/\s+/);
+    const maxOverlap = Math.min(leftTokens.length, rightTokens.length);
+    for (let size = maxOverlap; size > 0; size -= 1) {
+        const leftTail = leftTokens.slice(-size).join(' ').toLowerCase();
+        const rightHead = rightTokens.slice(0, size).join(' ').toLowerCase();
+        if (leftTail === rightHead) {
+            return leftTokens.concat(rightTokens.slice(size)).join(' ');
+        }
+    }
+
+    return `${left} ${right}`;
+}
+
+function appendCommandFinalTranscript(transcript) {
+    _commandFinalTranscriptBuffer = mergeTranscriptParts(_commandFinalTranscriptBuffer, transcript);
+    return _commandFinalTranscriptBuffer;
+}
+
+function previewCommandTranscript(interimTranscript = '') {
+    return mergeTranscriptParts(_commandFinalTranscriptBuffer, interimTranscript);
+}
+
+function clearCommandFinalTranscript() {
+    if (_commandFinalFlushTimer) {
+        clearTimeout(_commandFinalFlushTimer);
+        _commandFinalFlushTimer = null;
+    }
+    _commandFinalTranscriptBuffer = '';
+}
+
+function noteSttVisualActivity(kind = 'interim', transcript = '') {
+    const now = Date.now();
+    const textLength = (transcript || '').trim().length;
+    const textBoost = Math.min(0.28, textLength / 180);
+    const levelByKind = {
+        start: 0.18,
+        interim: 0.48,
+        final: 0.9,
+        wake: 1,
+        processing: 0.72,
+    };
+    const nextActivity = Math.min(1, (levelByKind[kind] ?? 0.42) + textBoost);
+
+    state.voiceVisual.activity = Math.max(state.voiceVisual.activity * 0.45, nextActivity);
+    state.voiceVisual.lastActivityAt = now;
+    if (kind === 'final' || kind === 'wake' || kind === 'processing') {
+        state.voiceVisual.finalPulseUntil = now + 520;
+    }
+}
+
+function getSttVisualActivity() {
+    const lastActivityAt = state.voiceVisual.lastActivityAt || 0;
+    if (!lastActivityAt) {
+        return 0;
+    }
+
+    const age = Date.now() - lastActivityAt;
+    const decay = Math.exp(-age / STT_VISUAL_DECAY_MS);
+    const finalBoost = Date.now() < state.voiceVisual.finalPulseUntil ? 0.22 : 0;
+    return Math.max(0, Math.min(1, state.voiceVisual.activity * decay + finalBoost));
+}
+
+function resetSttVisualActivity() {
+    state.voiceVisual.activity = 0;
+    state.voiceVisual.lastActivityAt = 0;
+    state.voiceVisual.finalPulseUntil = 0;
+}
+
+function scheduleCommandFinalFlush(delayMs = COMMAND_FINAL_FLUSH_MS) {
+    if (_commandFinalFlushTimer) {
+        clearTimeout(_commandFinalFlushTimer);
+    }
+
+    _commandFinalFlushTimer = setTimeout(() => {
+        _commandFinalFlushTimer = null;
+        flushBufferedCommandTranscript();
+    }, delayMs);
+}
+
+async function flushBufferedCommandTranscript() {
+    const transcript = _commandFinalTranscriptBuffer.trim();
+    _commandFinalTranscriptBuffer = '';
+    if (!transcript || !state.listeningForCommand) {
+        return;
+    }
+
+    if (isTtsPlaybackActive() || state.ttsState.bargeInActive) {
+        state.pendingCommandTranscript = transcript;
+        flashVoiceStatus('Queued — will run after I finish speaking...');
+        return;
+    }
+
+    await processFinalCommandTranscript(transcript);
+}
+
+async function processFinalCommandTranscript(transcript) {
+    const echoReferenceText = currentInterruptEchoReference();
+    const normalized = await normalizeVoiceText(transcript, 'command', echoReferenceText);
+    if (!normalized.success) {
+        console.error('[JS] Normalize error:', normalized.error);
+        return;
+    }
+
+    if (normalized.interrupt_detected) {
+        if (shouldHandleTtsInterruptNow()) {
+            console.log('>>> TTS INTERRUPT DETECTED (API) <<<');
+            clearCommandFinalTranscript();
+            flashVoiceStatus('Stopping speech...');
+            stopTtsPlayback();
+            return;
+        }
+        if (isRecentTtsStopActive() && !isTtsPlaybackActive()) {
+            console.log('[STT] Ignoring duplicate backend interrupt after stop:', transcript);
+            recoverVoiceStateAfterTtsStop();
+            return;
+        }
+        console.log('[STT] Ignoring backend interrupt match with no active TTS:', transcript);
+    }
+
+    if (normalized.probable_tts_echo && (isTtsPlaybackActive() || isWakeAckSuppressed() || isRecentTtsStopActive())) {
+        return;
+    }
+
+    if (
+        !normalized.should_ignore &&
+        (normalized.normalized_text.length > 2 || normalized.confirmation_response)
+    ) {
+        console.log('>>> SENDING COMMAND:', normalized.normalized_text);
+        noteSttVisualActivity('processing', normalized.normalized_text);
+        flashVoiceStatus('Processing...');
+        processVoiceCommand(normalized.normalized_text);
+        flashVoiceStatus('Listening for next command...');
+        return;
+    }
+
+    if (normalized.should_ignore) {
+        flashVoiceStatus('Heard: ' + transcript + '...');
+    }
 }
 
 // ==================== Speech Recognition ====================
@@ -594,24 +854,27 @@ function initSpeechRecognition() {
         console.warn('Speech recognition not supported');
         return null;
     }
-    
+
     const rec = new SpeechRecognition();
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = 'en-IN';
     noteSttActivity();
-    
+
     rec.onresult = async (event) => {
         noteSttActivity();
         _sttRestartAttempts = 0;
-        const result = event.results[event.results.length - 1];
-        const transcript = result[0].transcript.trim();
+        const recognized = collectRecognitionTranscript(event);
+        const transcript = recognized.transcript;
+        if (!transcript) return;
         const isStopPhrase = isTtsInterruptPhrase(transcript);
 
         // Ignore window (post-TTS echo flush) — stop phrases always pass through.
         if (Date.now() < state.ignoreResultsUntil && !isStopPhrase) {
             return;
         }
+
+        noteSttVisualActivity(recognized.isFinal ? 'final' : 'interim', transcript);
 
         if (isStopPhrase && shouldHandleTtsInterruptNow()) {
             // Only skip if TTS is confirmed not playing — prevents echo suppression
@@ -623,6 +886,7 @@ function initSpeechRecognition() {
             }
             console.log('>>> TTS INTERRUPT (local) <<<');
             state.pendingCommandTranscript = null;
+            clearCommandFinalTranscript();
             flashVoiceStatus('Stopping speech...');
             stopTtsPlayback();
             return;
@@ -633,6 +897,7 @@ function initSpeechRecognition() {
             if (isProbableInterruptStem(transcript)) {
                 console.log('>>> TTS INTERRUPT STEM DETECTED <<<');
                 state.pendingCommandTranscript = null;
+                clearCommandFinalTranscript();
                 flashVoiceStatus('Stopping speech...');
                 stopTtsPlayback();
                 return;
@@ -646,7 +911,7 @@ function initSpeechRecognition() {
 
         console.log(
             '--- onresult --- isFinal:',
-            result.isFinal,
+            recognized.isFinal,
             '| transcript:',
             transcript,
             '| listeningForCommand:',
@@ -662,11 +927,16 @@ function initSpeechRecognition() {
                 return;
             }
             // Non-interrupt final result during TTS → queue for after TTS ends.
-            if (result.isFinal && transcript.length > 2 && state.listeningForCommand) {
-                state.pendingCommandTranscript = transcript;
+            if (recognized.hasFinal && recognized.finalTranscript.length > 2 && state.listeningForCommand) {
+                const queuedTranscript = appendCommandFinalTranscript(recognized.finalTranscript);
+                state.pendingCommandTranscript = queuedTranscript;
+                state.pendingCommandQueuedAt = Date.now();
                 flashVoiceStatus('Queued — will run after I finish speaking...');
-                console.log('[STT] Queued command during TTS:', transcript);
-            } else if (transcript.length > 0) {
+                console.log('[STT] Queued command during TTS:', queuedTranscript);
+            } else if (transcript.length > 0 && !isWakeAckSuppressed()) {
+                // Skip during wake-ack: the ack is short and known, so flushing the
+                // recognition buffer afterwards costs us the start of the user's
+                // command (resetRecognitionAfterTtsStop adds a 600 ms ignore window).
                 state.pendingTtsSpeechFlush = true;
             }
             return;
@@ -679,15 +949,27 @@ function initSpeechRecognition() {
 
         if (state.pendingTtsSpeechFlush && transcript.length > 0) {
             console.log('[STT] Dropping buffered speech captured during TTS:', transcript);
-            state.pendingTtsSpeechFlush = false;
-            resetRecognitionAfterTtsStop();
+            suppressPostTtsEcho(350);
             return;
         }
 
-        if (!result.isFinal) {
-            if (state.listeningForCommand && transcript.length > 0 && !isWakeAckSuppressed()) {
-                flashVoiceStatus('Heard: ' + transcript + '...');
+        if (!recognized.isFinal) {
+            if (recognized.hasFinal && state.listeningForCommand) {
+                appendCommandFinalTranscript(recognized.finalTranscript);
+                scheduleCommandFinalFlush();
+            } else if (recognized.interimTranscript && _commandFinalTranscriptBuffer) {
+                scheduleCommandFinalFlush();
             }
+            if (state.listeningForCommand && transcript.length > 0 && !isWakeAckSuppressed()) {
+                flashVoiceStatus('Heard: ' + previewCommandTranscript(recognized.interimTranscript || transcript) + '...');
+            }
+            return;
+        }
+
+        if (state.listeningForCommand) {
+            appendCommandFinalTranscript(recognized.finalTranscript || transcript);
+            flashVoiceStatus('Heard: ' + _commandFinalTranscriptBuffer + '...');
+            scheduleCommandFinalFlush();
             return;
         }
 
@@ -720,6 +1002,7 @@ function initSpeechRecognition() {
 
         if (!state.listeningForCommand && normalized.wake_word_detected) {
             console.log('>>> WAKE WORD DETECTED <<<');
+            noteSttVisualActivity('wake', transcript);
             state.listeningForCommand = true;
             state.wakeAckSuppressUntil = Date.now() + 2200;
             const wakeAckText = pickWakeAckPhrase();
@@ -741,6 +1024,7 @@ function initSpeechRecognition() {
             (normalized.normalized_text.length > 2 || normalized.confirmation_response)
         ) {
             console.log('>>> SENDING COMMAND:', normalized.normalized_text);
+            noteSttVisualActivity('processing', normalized.normalized_text);
             flashVoiceStatus('Processing...');
             processVoiceCommand(normalized.normalized_text);
             flashVoiceStatus('Say next command or say Friday to leave...');
@@ -751,10 +1035,16 @@ function initSpeechRecognition() {
             flashVoiceStatus('Heard: ' + transcript + '...');
         }
     };
-    
+
     rec.onstart = () => {
         noteSttActivity();
+        noteSttVisualActivity('start');
         _sttRestartAttempts = 0;
+        // Clear the reset-pending flag here too — abort() on a recreated instance
+        // nulls the old handlers, so neither onend nor onerror fires to clear it.
+        // If we don't clear here, a silent user keeps the flag stuck and the
+        // watchdog skips forever, leading to a "wedged" STT.
+        state.recognitionResetPending = false;
     };
 
     rec.onerror = (event) => {
@@ -816,17 +1106,17 @@ function initSpeechRecognition() {
             });
         }
     };
-    
+
     return rec;
 }
 
 function toggleFridayVoice() {
     console.log('toggleFridayVoice called, current state:', state.fridayListening);
-    
+
     const voiceStatus = document.getElementById('voiceStatus');
     const statusText = voiceStatus?.querySelector('.status-text');
     const statusDot = voiceStatus?.querySelector('.status-dot');
-    
+
     if (state.fridayListening) {
         // Stop
         console.log('Stopping recognition');
@@ -834,13 +1124,15 @@ function toggleFridayVoice() {
         state.listeningForCommand = false;
         state.wakeAckSuppressUntil = 0;
         state.wakeAckReferenceText = '';
+        clearCommandFinalTranscript();
+        resetSttVisualActivity();
         _applyTtsStatusSnapshot();
         isFridayWakeWord = false;
 
         if (recognition) {
             try {
                 recognition.stop();
-            } catch(e) {}
+            } catch (e) { }
             recognition = null;
         }
         stopInterruptSpeechMonitor();
@@ -871,7 +1163,7 @@ function toggleFridayVoice() {
             // Optional mic priming. Disabled by default because opening an
             // additional browser mic stream can trigger Windows communications
             // ducking even when audio-processing constraints are off.
-            _primeNonDuckingMicCapture().finally(() => {});
+            _primeNonDuckingMicCapture().finally(() => { });
         }
 
         try {
@@ -891,8 +1183,8 @@ function toggleFridayVoice() {
 }
 
 async function processVoiceCommand(text) {
+    console.log('processVoiceCommand:', text);
     try {
-        console.log('processVoiceCommand:', text);
         if (isTtsInterruptPhrase(text) && shouldHandleTtsInterruptNow()) {
             stopTtsPlayback();
             showResponse('Stopping speech...');
@@ -905,16 +1197,16 @@ async function processVoiceCommand(text) {
 
         const res = await fetch(`${CONFIG.apiBase}/voice/process`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({
                 transcription: text,
                 sensitivity: CONFIG.voiceSensitivity,
                 voice: getSelectedVoiceId()
             })
         });
-        
+
         const data = await res.json();
-        
+
         if (data.success) {
             if (data.ignored) {
                 flashVoiceStatus('Didn\'t catch a command');
@@ -929,17 +1221,17 @@ async function processVoiceCommand(text) {
             const responseText = applyResponseEnvelope(data);
             addToHistory(text, responseText);
             loadArtifacts();
-            
+
             // Handle FRIDAY_SLEEP - restart listening for trigger word
             if (responseText && responseText.includes('FRIDAY_SLEEP')) {
                 flashVoiceStatus('FRIDAY going to sleep...');
                 // Stop listening
                 if (recognition) {
-                    try { recognition.stop(); } catch(e) {}
+                    try { recognition.stop(); } catch (e) { }
                 }
                 state.listeningForCommand = false;
                 state.fridayListening = false;
-                
+
                 // Wait a moment then restart listening for trigger word
                 setTimeout(() => {
                     flashVoiceStatus('Say "Friday" to wake up...');
@@ -949,12 +1241,12 @@ async function processVoiceCommand(text) {
                 }, 2000);
                 return;
             }
-            
+
             flashVoiceStatus('Listening for next command...');
         } else {
             showResponse(data.error || 'Failed');
         }
-        
+
     } catch (err) {
         console.error('Voice command error:', err);
         showResponse('Error: ' + err.message);
@@ -996,19 +1288,26 @@ function speakText(text, options = {}) {
         state.wakeAckSuppressUntil = Date.now() + Math.max(suppressMs || 0, estimatedDuration);
     }
     activateTtsFastPoll();
-    
+
+    state.ttsState.playing = true;
+    state.ttsState.currentText = text || '';
+    state.ttsState.echoReferenceText = text || '';
+
+    const stopBtn = document.getElementById('stopTtsBtn');
+    if (stopBtn) stopBtn.style.display = 'inline-flex';
+
     fetch(`${CONFIG.apiBase}/tts`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: apiJsonHeaders(),
         body: JSON.stringify({ text: text, voice: voiceId })
     })
-    .then(r => {
-        if (!r.ok) throw new Error('TTS failed');
-        console.log('[TTS] Playback requested');
-    })
-    .catch(e => {
-        console.error('[TTS] Error:', e);
-    });
+        .then(r => {
+            if (!r.ok) throw new Error('TTS failed');
+            console.log('[TTS] Playback requested');
+        })
+        .catch(e => {
+            console.error('[TTS] Error:', e);
+        });
 }
 
 function normalizeInterruptCandidate(text) {
@@ -1113,6 +1412,8 @@ function stopTtsPlayback() {
 
     state.pendingTtsSpeechFlush = false;
     state.pendingCommandTranscript = null;
+    state.pendingCommandQueuedAt = 0;
+    clearCommandFinalTranscript();
     state.wakeAckSuppressUntil = 0;
     state.wakeAckReferenceText = '';
     state.recentTtsStop.until = Date.now() + 1500;
@@ -1126,7 +1427,7 @@ function stopTtsPlayback() {
     _setTtsPollRate(_TTS_POLL_IDLE_MS);
     recoverVoiceStateAfterTtsStop();
 
-    fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST' })
+    fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST', headers: apiWriteHeaders() })
         .then(() => console.log('[TTS] Stopped'))
         .catch(e => console.error('[TTS] Stop error:', e));
 }
@@ -1139,7 +1440,7 @@ function stopTtsPlayback() {
 // Fast mode is entered whenever a command is dispatched and exits automatically
 // once TTS finishes.
 
-const _TTS_POLL_IDLE_MS  = 400;
+const _TTS_POLL_IDLE_MS = 400;
 const _TTS_POLL_ACTIVE_MS = 80;
 
 function _applyTtsStatusSnapshot(snapshot = null) {
@@ -1183,6 +1484,10 @@ function currentInterruptEchoReference() {
 
 function shouldHandleTtsInterruptNow() {
     return isTtsPlaybackActive() || !!state.ttsState.bargeInActive;
+}
+
+function shouldTreatAsTtsControlNow() {
+    return shouldHandleTtsInterruptNow() || !!state.ttsState.currentText || !!_ttsSpokenBuffer;
 }
 
 function isWakeAckSuppressed() {
@@ -1303,7 +1608,8 @@ function resetRecognitionAfterTtsStop() {
     }
 
     state.recognitionResetPending = true;
-    state.ignoreResultsUntil = Date.now() + 600;
+    _resetPendingSince = Date.now();
+    state.ignoreResultsUntil = Date.now() + 300;
 
     try {
         recognition.abort();
@@ -1313,6 +1619,19 @@ function resetRecognitionAfterTtsStop() {
         } catch (_ignored) {
             state.recognitionResetPending = false;
         }
+    }
+}
+
+function suppressPostTtsEcho(ms = 450) {
+    state.pendingTtsSpeechFlush = false;
+    clearCommandFinalTranscript();
+
+    state.ignoreResultsUntil = Date.now() + ms;
+
+    if (state.listeningForCommand) {
+        flashVoiceStatus('Listening for next command...');
+    } else if (state.fridayListening) {
+        flashVoiceStatus('Say "Friday" to activate...');
     }
 }
 
@@ -1380,7 +1699,7 @@ async function requestTtsBargeIn(holdMs = 1200) {
     try {
         const res = await fetch(`${CONFIG.apiBase}/tts/barge-in`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({ hold_ms: holdMs })
         });
         const data = await res.json();
@@ -1406,25 +1725,24 @@ async function _pollTtsOnce() {
         if (wasPlaying && !isTtsPlaybackActive()) {
             _setTtsPollRate(_TTS_POLL_IDLE_MS);
             const queued = state.pendingCommandTranscript;
+            const queuedAgeMs = state.pendingCommandQueuedAt ? Date.now() - state.pendingCommandQueuedAt : 0;
             state.pendingCommandTranscript = null;
+            state.pendingCommandQueuedAt = 0;
+            clearCommandFinalTranscript();
             if (state.pendingTtsSpeechFlush) {
-                state.pendingTtsSpeechFlush = false;
-                resetRecognitionAfterTtsStop();
+                suppressPostTtsEcho(450);
             }
-            if (queued && state.listeningForCommand) {
-                // Re-validate the queued transcript against the echo reference before
-                // executing — it may have been captured from TTS speaker output and
-                // only failed local echo detection because the reference was incomplete.
+            if (queued && state.listeningForCommand && !isRecentTtsStopActive() && queuedAgeMs < 15000) {
                 const echoRef = state.recentTtsStop.echoReferenceText || _ttsSpokenBuffer;
                 if (echoRef && isProbableTtsEchoLocal(queued, echoRef)) {
                     console.log('[STT] Discarding queued command — identified as TTS echo:', queued);
-                    resetRecognitionAfterTtsStop();
+                    suppressPostTtsEcho(350);
                 } else {
                     console.log('[STT] Executing queued command after TTS:', queued);
                     setTimeout(() => {
                         flashVoiceStatus('Executing: ' + queued);
                         processVoiceCommand(queued);
-                    }, 300);
+                    }, 80);
                 }
             }
         }
@@ -1458,7 +1776,7 @@ async function normalizeVoiceText(text, mode, ttsReferenceText = '') {
     try {
         const res = await fetch(`${CONFIG.apiBase}/voice/normalize`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({
                 text,
                 mode,
@@ -1478,38 +1796,157 @@ function flashVoiceStatus(text) {
     if (statusText) statusText.textContent = text;
 }
 
-// ==================== Voice Wave Visualization ====================
+// ==================== Voice Globe Visualization ====================
+
+// Each voice gets a unique color when TTS is playing.
+// Index 0 is the default teal (idle / STT), indices 1–7 are TTS voice colors.
+const VOICE_COLOR_PALETTE = [
+    [85, 216, 206],   // 0 — default teal (idle / STT)
+    [155, 89, 182],   // 1 — purple
+    [52, 152, 219],   // 2 — blue
+    [80, 210, 130],   // 3 — green
+    [230, 150, 50],   // 4 — orange
+    [233, 80, 155],   // 5 — pink
+    [231, 100, 80],   // 6 — coral
+    [200, 170, 40],   // 7 — gold
+];
+
+function voiceIdToColorIndex(voiceId) {
+    let h = 0;
+    for (let i = 0; i < voiceId.length; i++) {
+        h = (h * 31 + voiceId.charCodeAt(i)) >>> 0;
+    }
+    // Map to 1–7 so the result is never the default teal
+    return (h % (VOICE_COLOR_PALETTE.length - 1)) + 1;
+}
+
 function drawIdleVoiceWave() {
     const canvas = document.getElementById('voiceCanvas');
     const ctx = canvas?.getContext('2d');
     if (!ctx || !canvas) return;
-    
+
     if (state.animationId) cancelAnimationFrame(state.animationId);
-    
+
+    const pulseRings = [];
+    let lastPulseAt = 0;
+
     function animate() {
         if (!state.fridayListening) return;
-        
-        const width = canvas.width;
-        const height = canvas.height;
-        const time = Date.now() / 1000;
-        
-        ctx.fillStyle = '#1a1a2e';
-        ctx.fillRect(0, 0, width, height);
-        
-        ctx.strokeStyle = '#00d4ff';
-        ctx.lineWidth = 2;
+
+        const dpr = window.devicePixelRatio || 1;
+        const w = canvas.clientWidth || canvas.width / dpr;
+        const h = canvas.clientHeight || canvas.height / dpr;
+        const now = Date.now();
+        const t = now / 1000;
+        const cx = w / 2;
+        const cy = h / 2;
+        const r = Math.max(48, Math.min(w, h) * 0.32);
+        const sttActivity = getSttVisualActivity();
+        const idlePulse = (Math.sin(t * 1.5) + 1) / 2;
+
+        const ttsActive = isTtsPlaybackActive();
+        const colorIdx = ttsActive ? voiceIdToColorIndex(getSelectedVoiceId()) : 0;
+        const [cr, cg, cb] = VOICE_COLOR_PALETTE[colorIdx];
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#090f14';
+        ctx.fillRect(0, 0, w, h);
+
+        const glowA = (ttsActive ? 0.12 : 0.08) + idlePulse * 0.025 + sttActivity * 0.08;
+        const glow = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.45);
+        glow.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${glowA})`);
+        glow.addColorStop(0.55, `rgba(${cr}, ${cg}, ${cb}, ${glowA * 0.35})`);
+        glow.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+        ctx.fillStyle = glow;
         ctx.beginPath();
-        
-        for (let x = 0; x < width; x++) {
-            const y = height/2 + Math.sin(x * 0.05 + time * 3) * 20;
-            if (x === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
+        ctx.arc(cx, cy, r * 1.65, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer pulse rings — continuous while listening or speaking.
+        // Keeps the existing globe animation unchanged; only restores the outer pulse.
+        const pulseActive = ttsActive || state.ttsState.bargeInActive || sttActivity > 0.16;
+        const pulseInterval = ttsActive ? 560 : 760;
+        const pulseLife = ttsActive ? 1050 : 950;
+
+        if (pulseActive && now - lastPulseAt > pulseInterval) {
+            pulseRings.push({
+                at: now,
+                intensity: Math.max(0.45, sttActivity)
+            });
+            lastPulseAt = now;
         }
-        
+
+        for (let i = pulseRings.length - 1; i >= 0; i--) {
+            const ring = pulseRings[i];
+            const age = (now - ring.at) / pulseLife;
+
+            if (age >= 1) {
+                pulseRings.splice(i, 1);
+                continue;
+            }
+
+            const alpha = (1 - age) * (0.22 + ring.intensity * 0.24);
+            const pulseRadius = r * (1.03 + age * 0.42);
+
+            ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha})`;
+            ctx.lineWidth = 1.15 + (1 - age) * 0.55;
+            ctx.beginPath();
+            ctx.arc(cx, cy, pulseRadius, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        ctx.save();
+        ctx.translate(cx, cy);
+
+        const rotation = t * 0.25;
+
+        ctx.lineWidth = 1.1;
+        [-0.55, 0, 0.55].forEach((lat) => {
+            const ly = Math.sin(lat) * r * 0.72;
+            const lxr = Math.cos(lat) * r;
+            ctx.strokeStyle = `rgba(173, 186, 199, ${0.12 + idlePulse * 0.04})`;
+            ctx.beginPath();
+            ctx.ellipse(0, ly, lxr, r * 0.13, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        });
+
+        for (let i = 0; i < 5; i += 1) {
+            const phase = rotation + (i * Math.PI) / 5;
+            const width = Math.max(r * 0.12, Math.abs(Math.cos(phase)) * r);
+            const alpha = 0.10 + Math.abs(Math.sin(phase)) * 0.08 + sttActivity * 0.04;
+            ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha})`;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, width, r, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        const corePulse = 0.5 + Math.sin(t * 2.2) * 0.5;
+        const centerGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.25);
+        centerGlow.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${0.18 + corePulse * 0.06 + sttActivity * 0.08})`);
+        centerGlow.addColorStop(0.55, `rgba(${cr}, ${cg}, ${cb}, 0.08)`);
+        centerGlow.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+
+        ctx.fillStyle = centerGlow;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${0.16 + corePulse * 0.10 + sttActivity * 0.08})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${0.46 + idlePulse * 0.10 + sttActivity * 0.18})`;
+        ctx.lineWidth = 1.4 + sttActivity * 0.8;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.stroke();
+
         state.animationId = requestAnimationFrame(animate);
     }
-    
+
     animate();
 }
 
@@ -1544,19 +1981,19 @@ async function sendCommand() {
     const input = document.getElementById('commandInput');
     const text = input?.value.trim();
     if (!text) return;
-    
+
     input.value = '';
     await processCommand(text);
 }
 
 async function processCommand(text) {
     // Check for stop command - stop TTS first
-    if (isTtsInterruptPhrase(text) && shouldHandleTtsInterruptNow()) {
+    if (isTtsInterruptPhrase(text) && shouldTreatAsTtsControlNow()) {
         stopTtsPlayback();
         showResponse('Stopping...');
         return;
     }
-    
+
     showResponse('Processing: ' + text);
     addToHistory(text, 'Processing...');
     activateTtsFastPoll();
@@ -1564,12 +2001,12 @@ async function processCommand(text) {
     try {
         const res = await fetch(`${CONFIG.apiBase}/command`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({ query: text })
         });
-        
+
         const data = await res.json();
-        
+
         if (data.success) {
             const response = applyResponseEnvelope(data);
             addToHistory(text, response);
@@ -1679,7 +2116,7 @@ function renderHistory(history = null) {
         container.innerHTML = '<p class="empty-history">No commands yet</p>';
         return;
     }
-    
+
     container.innerHTML = history.map(item => `
         <div class="history-item">
             <div class="history-query">${escapeHtml(item.query)}</div>
@@ -1737,7 +2174,7 @@ async function setVolume(level, persist = false) {
     try {
         await fetch(`${CONFIG.apiBase}/volume`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({ level: parseInt(level) })
         });
     } catch (err) {
@@ -1749,7 +2186,7 @@ async function setBrightness(level, persist = false) {
     try {
         await fetch(`${CONFIG.apiBase}/brightness`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiJsonHeaders(),
             body: JSON.stringify({ level: parseInt(level) })
         });
     } catch (err) {
@@ -1760,7 +2197,7 @@ async function setBrightness(level, persist = false) {
 // ==================== Utilities ====================
 function debounce(func, wait) {
     let timeout;
-    return function(...args) {
+    return function (...args) {
         clearTimeout(timeout);
         setTimeout(() => func.apply(this, args), wait);
     };
@@ -1773,14 +2210,14 @@ async function loadScreenshots() {
         const res = await fetch('/api/screenshots');
         const data = await res.json();
         console.log('[Screenshots] Response:', data);
-        
+
         const grid = document.getElementById('screenshotsGrid');
-        
+
         if (!data.success || !data.files || data.files.length === 0) {
             grid.innerHTML = '<p class="empty-screenshots">No screenshots yet</p>';
             return;
         }
-        
+
         // Load all screenshots with thumbnails
         const screenshotItems = await Promise.all(data.files.map(async (s) => {
             try {
@@ -1791,22 +2228,28 @@ async function loadScreenshots() {
                 return { ...s, thumbnail: null };
             }
         }));
-        
-        grid.innerHTML = screenshotItems.map(s => `
-            <div class="screenshot-item" data-index="${s.index}">
-                <span class="screenshot-index">#${s.index}</span>
+
+        grid.innerHTML = screenshotItems.map(s => {
+            const index = Number.parseInt(s.index, 10);
+            const safeName = escapeHtml(s.name || 'Screenshot');
+            const safeThumbnail = s.thumbnail ? escapeHtml(s.thumbnail) : '';
+            return `
+            <div class="screenshot-item" data-index="${index}">
+                <span class="screenshot-index">#${index}</span>
                 <div class="screenshot-thumb">
-                    ${s.thumbnail 
-                        ? `<img src="${s.thumbnail}" alt="${s.name}">` 
-                        : '<span class="thumb-placeholder">📷</span>'}
+                    ${safeThumbnail
+                ? `<img src="${safeThumbnail}" alt="${safeName}">`
+                : '<span class="thumb-placeholder">📷</span>'}
                 </div>
-                <div class="screenshot-name">${s.name}</div>
+                <div class="screenshot-name">${safeName}</div>
                 <div class="screenshot-actions">
-                    <button class="open-btn" onclick="openScreenshot(${s.index})">Open</button>
-                    <button class="delete-btn" onclick="deleteScreenshot(${s.index})">Del</button>
+                    <button class="open-btn" type="button" data-screenshot-action="open" data-index="${index}">Open</button>
+                    <button class="delete-btn" type="button" data-screenshot-action="delete" data-index="${index}">Delete</button>
                 </div>
             </div>
-        `).join('');
+        `;
+        }).join('');
+        attachScreenshotActionHandlers(grid);
     } catch (err) {
         console.error('[Screenshots] Load error:', err);
         const grid = document.getElementById('screenshotsGrid');
@@ -1814,17 +2257,39 @@ async function loadScreenshots() {
     }
 }
 
+function attachScreenshotActionHandlers(grid) {
+    if (!grid || grid.dataset.handlersAttached === 'true') return;
+    grid.dataset.handlersAttached = 'true';
+    grid.addEventListener('click', (event) => {
+        if (!(event.target instanceof Element)) return;
+        const button = event.target.closest('[data-screenshot-action]');
+        if (!button || !grid.contains(button)) return;
+        const index = Number.parseInt(button.dataset.index || '', 10);
+        if (!Number.isFinite(index) || index <= 0) return;
+        if (button.dataset.screenshotAction === 'open') {
+            openScreenshot(index);
+        } else if (button.dataset.screenshotAction === 'delete') {
+            deleteScreenshot(index);
+        }
+    });
+}
+
 async function openScreenshot(index) {
     try {
-        await fetch(`/api/screenshots/${index}/open`, { method: 'POST' });
+        await fetch(`/api/screenshots/${index}/open`, { method: 'POST', headers: apiWriteHeaders() });
     } catch (err) {
         console.error('Open screenshot error:', err);
     }
 }
 
 async function deleteScreenshot(index) {
+    if (!confirm('Delete this screenshot?')) return;
     try {
-        await fetch(`/api/screenshots/${index}/delete`, { method: 'POST' });
+        await fetch(`/api/screenshots/${index}/delete`, {
+            method: 'POST',
+            headers: apiJsonHeaders(),
+            body: JSON.stringify({ confirmed: true })
+        });
         loadScreenshots();
     } catch (err) {
         console.error('Delete screenshot error:', err);
@@ -1834,20 +2299,22 @@ async function deleteScreenshot(index) {
 async function deleteAllScreenshots() {
     if (!confirm('Delete all screenshots?')) return;
     try {
-        await fetch('/api/screenshots/delete_all', { method: 'POST' });
+        await fetch('/api/screenshots/delete_all', {
+            method: 'POST',
+            headers: apiJsonHeaders(),
+            body: JSON.stringify({ confirmed: true })
+        });
         loadScreenshots();
     } catch (err) {
         console.error('Delete all screenshots error:', err);
     }
 }
 
-// Initialize screenshots on load
+// Screenshot button handlers (loadScreenshots already called in main DOMContentLoaded)
 document.addEventListener('DOMContentLoaded', () => {
-    loadScreenshots();
-    
     const refreshBtn = document.getElementById('refreshScreenshots');
     if (refreshBtn) refreshBtn.addEventListener('click', loadScreenshots);
-    
+
     const deleteAllBtn = document.getElementById('deleteAllScreenshots');
     if (deleteAllBtn) deleteAllBtn.addEventListener('click', deleteAllScreenshots);
 });

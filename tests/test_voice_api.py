@@ -6,6 +6,10 @@ from backend.agent.friday_agent import FridayAgent
 from frontend import create_app
 
 
+def _write_headers():
+    return {"X-Friday-Write-Token": create_app().config["FRIDAY_WRITE_TOKEN"]}
+
+
 class VoiceApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -18,8 +22,11 @@ class VoiceApiTests(unittest.TestCase):
         if frontend._voice_agent is not None and hasattr(frontend._voice_agent, "clear_pending_interaction"):
             frontend._voice_agent.clear_pending_interaction()
 
+    def post_json(self, path, payload=None):
+        return self.client.post(path, json=payload or {}, headers=_write_headers())
+
     def test_voice_normalize_route(self):
-        response = self.client.post("/api/voice/normalize", json={
+        response = self.post_json("/api/voice/normalize", {
             "text": "Open what's up",
             "mode": "command",
             "sensitivity": 6,
@@ -32,7 +39,7 @@ class VoiceApiTests(unittest.TestCase):
         self.assertFalse(data["interrupt_detected"])
 
     def test_voice_normalize_marks_interrupt_phrase(self):
-        response = self.client.post("/api/voice/normalize", json={
+        response = self.post_json("/api/voice/normalize", {
             "text": "that's enough",
             "mode": "command",
             "sensitivity": 6,
@@ -44,7 +51,7 @@ class VoiceApiTests(unittest.TestCase):
         self.assertTrue(data["interrupt_detected"])
 
     def test_voice_normalize_marks_probable_tts_echo(self):
-        response = self.client.post("/api/voice/normalize", json={
+        response = self.post_json("/api/voice/normalize", {
             "text": "check the screen for the full response",
             "mode": "command",
             "sensitivity": 6,
@@ -61,7 +68,7 @@ class VoiceApiTests(unittest.TestCase):
             frontend._voice_agent = FridayAgent()
             frontend._voice_agent._pending_confirmation = "screenshot delete_screenshot"
 
-            response = self.client.post("/api/voice/normalize", json={
+            response = self.post_json("/api/voice/normalize", {
                 "text": "yeah",
                 "mode": "command",
                 "sensitivity": 6,
@@ -81,7 +88,7 @@ class VoiceApiTests(unittest.TestCase):
             frontend._voice_agent = FridayAgent()
             frontend._voice_agent._pending_confirmation = "screenshot delete_screenshot"
 
-            response = self.client.post("/api/voice/normalize", json={
+            response = self.post_json("/api/voice/normalize", {
                 "text": "no",
                 "mode": "command",
                 "sensitivity": 6,
@@ -98,7 +105,7 @@ class VoiceApiTests(unittest.TestCase):
     @mock.patch("backend.core.tts.get_status", return_value={"playing": True, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
     def test_voice_process_interrupts_tts_without_agent(self, mock_stop, _mock_status):
-        response = self.client.post("/api/voice/process", json={
+        response = self.post_json("/api/voice/process", {
             "transcription": "that's enough",
             "sensitivity": 6,
         })
@@ -112,7 +119,7 @@ class VoiceApiTests(unittest.TestCase):
     @mock.patch("backend.core.tts.get_status", return_value={"playing": True, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
     def test_command_route_interrupts_tts(self, mock_stop, _mock_status):
-        response = self.client.post("/api/command", json={"query": "quiet"})
+        response = self.post_json("/api/command", {"query": "quiet"})
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertTrue(data["success"])
@@ -123,7 +130,7 @@ class VoiceApiTests(unittest.TestCase):
     @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
     def test_voice_process_stop_phrase_is_ignored_when_tts_is_inactive(self, mock_stop, _mock_status):
-        response = self.client.post("/api/voice/process", json={
+        response = self.post_json("/api/voice/process", {
             "transcription": "stop",
             "sensitivity": 6,
         })
@@ -156,7 +163,7 @@ class VoiceApiTests(unittest.TestCase):
         }
         try:
             frontend._voice_agent = fake_agent
-            response = self.client.post("/api/voice/process", json={
+            response = self.post_json("/api/voice/process", {
                 "transcription": "pause",
                 "sensitivity": 6,
                 "voice": "emma",
@@ -179,7 +186,7 @@ class VoiceApiTests(unittest.TestCase):
             frontend._voice_agent = FridayAgent()
             frontend._voice_agent._code_destination_prompt("write python code to print hello")
             with mock.patch.object(frontend._voice_agent, "_handle_code_file", return_value="saved") as handle_file:
-                response = self.client.post("/api/voice/process", json={
+                response = self.post_json("/api/voice/process", {
                     "transcription": "file",
                     "sensitivity": 6,
                 })
@@ -202,7 +209,7 @@ class VoiceApiTests(unittest.TestCase):
             frontend._voice_agent = FridayAgent()
             frontend._voice_agent._code_destination_prompt("write python code to print hello")
 
-            response = self.client.post("/api/voice/process", json={
+            response = self.post_json("/api/voice/process", {
                 "transcription": "stop",
                 "sensitivity": 6,
             })
@@ -229,7 +236,7 @@ class VoiceApiTests(unittest.TestCase):
             self.assertTrue(state["requires_reply"])
             self.assertEqual(state["pending"]["type"], "code_destination")
 
-            clear_response = self.client.post("/api/session/clear-pending")
+            clear_response = self.post_json("/api/session/clear-pending")
             self.assertEqual(clear_response.status_code, 200)
             cleared = clear_response.get_json()
             self.assertTrue(cleared["success"])
@@ -262,7 +269,7 @@ class VoiceApiTests(unittest.TestCase):
         self.assertIn("barge_in_active", data)
 
     def test_client_log_accepts_browser_event(self):
-        response = self.client.post("/api/client-log", json={
+        response = self.post_json("/api/client-log", {
             "level": "warning",
             "event": "stt_error",
             "details": {"error": "network"},
@@ -284,7 +291,7 @@ class VoiceApiTests(unittest.TestCase):
             "current_voice_id": "friday",
         }
 
-        response = self.client.post("/api/tts/barge-in", json={"hold_ms": 1200})
+        response = self.post_json("/api/tts/barge-in", {"hold_ms": 1200})
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertTrue(data["success"])
@@ -306,7 +313,7 @@ class VoiceApiTests(unittest.TestCase):
             "current_voice_id": None,
         }
 
-        response = self.client.post("/api/tts/barge-in", json={})
+        response = self.post_json("/api/tts/barge-in")
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertTrue(data["success"])

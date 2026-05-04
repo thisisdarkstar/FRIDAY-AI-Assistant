@@ -138,7 +138,7 @@ def delete_screenshot(filename: str = None) -> dict:
         filepath = os.path.join(SCREENSHOT_DIR, filename)
         os.remove(filepath)
         logger.info("Deleted screenshot: %s", filename)
-        return {"success": True, "deleted": filename}
+        return {"success": True, "deleted": filename, "message": "Screenshot deleted."}
     except Exception as e:
         logger.exception("Delete screenshot error")
         return {"success": False, "error": str(e)}
@@ -163,7 +163,11 @@ def delete_all_screenshots() -> dict:
                 logger.warning("Failed to delete screenshot %s: %s", f, e, exc_info=True)
         
         logger.info("Deleted %d screenshots", deleted_count)
-        return {"success": True, "deleted": deleted_count}
+        return {
+            "success": True,
+            "deleted": deleted_count,
+            "message": f"Deleted {deleted_count} screenshot(s).",
+        }
     except Exception as e:
         logger.exception("Delete all screenshots error")
         return {"success": False, "error": str(e)}

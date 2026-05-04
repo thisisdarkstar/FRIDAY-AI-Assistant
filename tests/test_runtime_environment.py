@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import sys
 import types
 
-from backend.tools import automation, system
+from backend.tools import automation, files, reminders, system
 from backend.utils import app_window, audio_ducking
 
 
@@ -42,6 +42,14 @@ class _FakeWinReg:
 class _FakePytesseract:
     def __init__(self):
         self.pytesseract = SimpleNamespace(tesseract_cmd="tesseract")
+
+
+class FakeTimer:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
 
 
 class FakeVolume:
@@ -201,6 +209,44 @@ def test_frontend_voice_stays_awake_and_preserves_tts_queue() -> None:
     assert "Discarding queued command — identified as TTS echo" in app_js
 
 
+def test_frontend_buffers_split_command_transcripts() -> None:
+    app_js = Path("frontend/static/js/app.js").read_text(encoding="utf-8")
+
+    assert "COMMAND_FINAL_FLUSH_MS" in app_js
+    assert "collectRecognitionTranscript(event)" in app_js
+    assert "event.resultIndex" in app_js
+    assert "mergeTranscriptParts" in app_js
+    assert "appendCommandFinalTranscript" in app_js
+    assert "flushBufferedCommandTranscript" in app_js
+
+
+def test_frontend_globe_animation_syncs_with_stt_and_tts_events() -> None:
+    app_js = Path("frontend/static/js/app.js").read_text(encoding="utf-8")
+
+    # STT visual state still exists
+    assert "voiceVisual" in app_js
+    assert "noteSttVisualActivity" in app_js
+    assert "getSttVisualActivity" in app_js
+    assert "resetSttVisualActivity" in app_js
+    assert "STT_VISUAL_DECAY_MS" in app_js
+    assert "recognized.isFinal ? 'final' : 'interim'" in app_js
+    assert "const sttActivity = getSttVisualActivity();" in app_js
+
+    # Pulse now reacts to both TTS playback and actual STT activity
+    assert (
+        "const pulseActive = ttsActive || state.ttsState.bargeInActive || sttActivity > 0.16;"
+        in app_js
+    )
+    assert "const pulseInterval = ttsActive ? 560 : 760;" in app_js
+    assert "const pulseLife = ttsActive ? 1050 : 950;" in app_js
+    assert "pulseRings.push({" in app_js
+    assert "intensity: Math.max(0.45, sttActivity)" in app_js
+
+    # Pulse ring renders with the active globe/TTS color
+    assert "ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha})`;" in app_js
+    assert "const pulseRadius = r * (1.03 + age * 0.42);" in app_js
+
+
 def test_frontend_voice_process_uses_selected_voice() -> None:
     app_js = Path("frontend/static/js/app.js").read_text(encoding="utf-8")
 
@@ -216,6 +262,16 @@ def test_frontend_tts_interrupt_paths_are_present() -> None:
     assert ">>> TTS INTERRUPT STEM DETECTED <<<" in app_js
     assert ">>> TTS INTERRUPT DETECTED (API) <<<" in app_js
     assert app_js.count("stopTtsPlayback();") >= 4
+
+
+def test_frontend_screenshot_gallery_escapes_names_and_uses_delegated_handlers() -> None:
+    app_js = Path("frontend/static/js/app.js").read_text(encoding="utf-8")
+
+    assert "const safeName = escapeHtml(s.name || 'Screenshot');" in app_js
+    assert "data-screenshot-action=\"delete\"" in app_js
+    assert "function attachScreenshotActionHandlers(grid)" in app_js
+    assert "onclick=\"deleteScreenshot" not in app_js
+    assert "onclick=\"openScreenshot" not in app_js
 
 
 def test_configure_tesseract_cmd_from_env(monkeypatch):
@@ -257,6 +313,157 @@ def test_configure_tesseract_without_env_leaves_default(monkeypatch):
     assert automation.resolve_tesseract_command() is None
     assert automation._configure_tesseract_binary(fake) is None
     assert fake.pytesseract.tesseract_cmd == "tesseract"
+
+
+def test_find_and_click_rejects_blank_target_without_screen_capture():
+    result = automation.find_and_click("   ")
+
+    assert result["success"] is False
+    assert result["error"] == "No screen text target provided"
+
+
+def test_find_and_click_accepts_decimal_ocr_confidence(monkeypatch):
+    clicked = []
+    fake_pyautogui = SimpleNamespace(
+        screenshot=lambda: object(),
+        click=lambda x, y: clicked.append((x, y)),
+    )
+    fake_pytesseract = SimpleNamespace(
+        Output=SimpleNamespace(DICT="dict"),
+        pytesseract=SimpleNamespace(tesseract_cmd="tesseract"),
+    )
+
+    def fake_image_to_data(_image, output_type):
+        assert output_type == "dict"
+        return {
+            "text": ["Submit"],
+            "conf": ["96.25"],
+            "left": [10],
+            "top": [20],
+            "width": [50],
+            "height": [20],
+        }
+
+    fake_pytesseract.image_to_data = fake_image_to_data
+    monkeypatch.setitem(sys.modules, "pyautogui", fake_pyautogui)
+    monkeypatch.setitem(sys.modules, "pytesseract", fake_pytesseract)
+
+    result = automation.find_and_click("submit")
+
+    assert result["success"] is True
+    assert clicked == [(35, 30)]
+
+
+def test_delete_file_refuses_directory_without_recursive(monkeypatch, tmp_path):
+    safe_root = tmp_path / "safe"
+    target = safe_root / "folder"
+    target.mkdir(parents=True)
+    (target / "note.txt").write_text("keep me", encoding="utf-8")
+    monkeypatch.setattr(files, "_safe_roots", lambda: [safe_root.resolve()])
+    monkeypatch.setattr(files, "_BLOCKED_SEGMENTS", ())
+
+    result = files.delete_file(str(target))
+
+    assert result["success"] is False
+    assert result["requires_recursive"] is True
+    assert "recursive=true" in result["error"]
+    assert target.exists()
+    assert (target / "note.txt").exists()
+
+
+def test_delete_file_allows_directory_with_recursive_flag(monkeypatch, tmp_path):
+    safe_root = tmp_path / "safe"
+    target = safe_root / "folder"
+    target.mkdir(parents=True)
+    (target / "note.txt").write_text("delete me", encoding="utf-8")
+    monkeypatch.setattr(files, "_safe_roots", lambda: [safe_root.resolve()])
+    monkeypatch.setattr(files, "_BLOCKED_SEGMENTS", ())
+
+    result = files.delete_file(str(target), recursive=True)
+
+    assert result["success"] is True
+    assert result["is_dir"] is True
+    assert result["deleted_entries"] == 1
+    assert not target.exists()
+
+
+def test_dispatcher_requires_recursive_keyword_for_directory_delete(
+    monkeypatch, tmp_path
+):
+    from backend.agent.friday_agent import FridayAgent
+
+    safe_root = tmp_path / "safe"
+    blocked_dir = safe_root / "blocked"
+    recursive_dir = safe_root / "recursive"
+    blocked_dir.mkdir(parents=True)
+    recursive_dir.mkdir()
+    (blocked_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    (recursive_dir / "delete.txt").write_text("delete", encoding="utf-8")
+    monkeypatch.setattr(files, "_safe_roots", lambda: [safe_root.resolve()])
+    monkeypatch.setattr(files, "_BLOCKED_SEGMENTS", ())
+
+    dispatcher = FridayAgent().dispatcher
+    blocked = dispatcher.dispatch(
+        f"files delete_file {blocked_dir.as_posix()}", confirmed=True
+    )
+    deleted = dispatcher.dispatch(
+        f'files delete_file file_path="{recursive_dir.as_posix()}" recursive=true',
+        confirmed=True,
+    )
+
+    assert blocked is not None
+    assert blocked.startswith("Could not delete that file:")
+    assert "recursive=true" in blocked
+    assert blocked_dir.exists()
+    assert deleted is not None
+    assert not deleted.startswith("Could not")
+    assert not recursive_dir.exists()
+
+
+def test_cancel_all_reminders_removes_pending_and_keeps_fired(monkeypatch, tmp_path):
+    data_file = tmp_path / "reminders.json"
+    pending_timer = FakeTimer()
+    fired_timer = FakeTimer()
+
+    monkeypatch.setattr(reminders, "_DATA_FILE", data_file)
+    reminders._active_timers.clear()
+    reminders._active_timers.update({
+        "pending1": pending_timer,
+        "fired1": fired_timer,
+    })
+    reminders._save([
+        {"id": "pending1", "message": "pending", "fire_at": "2099-01-01T09:00:00", "fired": False},
+        {"id": "fired1", "message": "done", "fire_at": "2000-01-01T09:00:00", "fired": True},
+    ])
+
+    removed = reminders.cancel_all_reminders()
+
+    assert removed == 1
+    assert pending_timer.cancelled is True
+    assert fired_timer.cancelled is False
+    assert reminders._load() == [
+        {"id": "fired1", "message": "done", "fire_at": "2000-01-01T09:00:00", "fired": True},
+    ]
+    reminders._active_timers.clear()
+
+
+def test_cancel_all_reminders_can_remove_fired_history_too(monkeypatch, tmp_path):
+    data_file = tmp_path / "reminders.json"
+    fired_timer = FakeTimer()
+
+    monkeypatch.setattr(reminders, "_DATA_FILE", data_file)
+    reminders._active_timers.clear()
+    reminders._active_timers["fired1"] = fired_timer
+    reminders._save([
+        {"id": "fired1", "message": "done", "fire_at": "2000-01-01T09:00:00", "fired": True},
+    ])
+
+    removed = reminders.cancel_all_reminders(include_fired=True)
+
+    assert removed == 1
+    assert fired_timer.cancelled is True
+    assert reminders._load() == []
+    assert reminders._active_timers == {}
 
 
 def test_windows_volume_uses_endpoint_volume_wrapper(monkeypatch):

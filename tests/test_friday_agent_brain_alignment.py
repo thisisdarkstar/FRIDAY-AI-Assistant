@@ -143,6 +143,18 @@ def test_confirmation_required_response_is_conversational() -> None:
     assert [choice["id"] for choice in pending["choices"]] == ["yes", "no"]
 
 
+def test_write_file_confirmation_prompt_names_file_not_content() -> None:
+    agent = FridayAgent()
+
+    response = agent._handle_confirmation_required(
+        'CONFIRMATION_REQUIRED:write_file:file_path="C:/Users/demo/Documents/note.txt" content="new text"',
+        'files write_file file_path="C:/Users/demo/Documents/note.txt" content="new text"',
+    )
+
+    assert "overwrite C:/Users/demo/Documents/note.txt" in response
+    assert "new text" not in response
+
+
 def test_what_are_you_waiting_for_repeats_pending_choices() -> None:
     agent = FridayAgent()
     agent._handle_confirmation_required(
@@ -402,6 +414,528 @@ def test_normal_deterministic_actions_use_dispatcher_not_legacy(monkeypatch, com
     assert agent.process(command) == "Dispatched."
 
 
+def test_legacy_screenshot_deletes_require_confirmation(monkeypatch):
+    import backend.tools.screenshot as screenshot
+
+    agent = FridayAgent()
+
+    def fail_delete():
+        raise AssertionError("screenshot deletion should not run before confirmation")
+
+    monkeypatch.setattr(screenshot, "delete_screenshot", fail_delete)
+    monkeypatch.setattr(screenshot, "delete_all_screenshots", fail_delete)
+
+    assert agent._handle_screenshot("screenshot delete_screenshot").startswith("CONFIRMATION_REQUIRED:")
+    assert agent._handle_screenshot("screenshot delete_all_screenshots").startswith("CONFIRMATION_REQUIRED:")
+
+
+def test_legacy_screenshot_confirmed_deletes_use_dispatcher(monkeypatch):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "Screenshot dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._handle_screenshot("screenshot delete_screenshot", confirmed=True) == "Screenshot dispatched."
+    assert agent._handle_screenshot("screenshot delete_all_screenshots", confirmed=True) == "Screenshot dispatched."
+    assert calls == [
+        ("screenshot delete_screenshot", {"confirmed": True}),
+        ("screenshot delete_all_screenshots", {"confirmed": True}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("legacy_action", "dispatcher_action"),
+    [
+        ("take_screenshot", "screenshot take_screenshot"),
+        ("take_screenshot_and_open", "screenshot take_and_open_screenshot"),
+        ("open_last_screenshot", "screenshot open_latest_screenshot"),
+        ("delete_screenshot", "screenshot delete_screenshot"),
+        ("delete_all_screenshots", "screenshot delete_all_screenshots"),
+        ("list_screenshots", "screenshot list_screenshots"),
+        ("list_screenshot", "screenshot list_screenshots"),
+        ("take_picture", "screenshot take_picture"),
+        ("open_screenshot screenshot_1.png", "screenshot open_latest_screenshot screenshot_1.png"),
+    ],
+)
+def test_legacy_screenshot_actions_use_dispatcher(monkeypatch, legacy_action, dispatcher_action):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "Screenshot dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action(legacy_action) == "Screenshot dispatched."
+    assert calls == [(dispatcher_action, {"confirmed": False})]
+
+
+@pytest.mark.parametrize(
+    ("legacy_action", "dispatcher_action"),
+    [
+        ("close_current_window", "window close_window"),
+        ("minimize_window", "window minimize_window"),
+        ("maximize_window", "window maximize_window"),
+        ("close_window", "window close_window"),
+        ("close_browser_tab", "window close_browser_tab"),
+        ("list_windows", "window list_windows"),
+        ("get_active_window", "window get_active_window"),
+        ("window close_browser_tab", "window close_browser_tab"),
+        ("window switch_browser_tab previous", "window switch_browser_tab previous"),
+        ("switch_browser_tab next", "window switch_browser_tab next"),
+        ("window switch_to_browser_tab 3", "window switch_to_browser_tab 3"),
+        ("switch_to_browser_tab 2", "window switch_to_browser_tab 2"),
+        ("move_window 10 20", "window move_window 10 20"),
+        ("resize_window 800 600", "window resize_window 800 600"),
+        ("window open_new_browser_tab", "window open_new_browser_tab"),
+        ("open_new_browser_tab https://example.com", "window open_new_browser_tab https://example.com"),
+        ("window activate_app_by_name chrome", "window activate_app_by_name chrome"),
+        ("activate_app_by_name chrome", "window activate_app_by_name chrome"),
+        ("window minimize_app_by_name chrome", "window minimize_app_by_name chrome"),
+        ("minimize_app_by_name chrome", "window minimize_app_by_name chrome"),
+        ("window maximize_app_by_name chrome", "window maximize_app_by_name chrome"),
+        ("maximize_app_by_name chrome", "window maximize_app_by_name chrome"),
+        ("window switch_to_app", "window switch_to_app"),
+        ("switch_to_previous_app", "window switch_to_previous_app"),
+    ],
+)
+def test_legacy_window_actions_use_dispatcher(monkeypatch, legacy_action, dispatcher_action):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "Window dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action(legacy_action) == "Window dispatched."
+    assert calls == [(dispatcher_action, {"confirmed": False})]
+
+
+@pytest.mark.parametrize(
+    ("legacy_action", "dispatcher_action"),
+    [
+        ("system increase_volume", "system increase_volume"),
+        ("adjust_volume 35", "system adjust_volume 35"),
+        ("volume 150", "system adjust_volume 100"),
+        ("volume up", "system increase_volume"),
+        ("decrease volume", "system decrease_volume"),
+        ("adjust_brightness 42", "system adjust_brightness 42"),
+        ("brightness max", "system adjust_brightness 100"),
+        ("brightness zero", "system adjust_brightness 0"),
+        ("increase brightness", "system increase_brightness"),
+        ("dim brightness", "system decrease_brightness"),
+        ("mute", "system mute_audio"),
+        ("unmute", "system unmute_audio"),
+        ("lock screen", "system lock_pc"),
+        ("sleep mode", "system sleep_pc"),
+        ("hibernate now", "system hibernate_pc"),
+        ("shutdown", "system shutdown_pc"),
+        ("restart", "system restart_pc"),
+    ],
+)
+def test_legacy_system_actions_use_dispatcher(monkeypatch, legacy_action, dispatcher_action):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "System dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action(legacy_action) == "System dispatched."
+    assert calls == [(dispatcher_action, {"confirmed": False})]
+
+
+@pytest.mark.parametrize(
+    ("legacy_action", "dispatcher_action"),
+    [
+        ("open_app chrome", "open_app chrome"),
+        ("open chrome", "open_app chrome"),
+        ("close_app notepad", "close_app notepad"),
+        ("close notepad", "close_app notepad"),
+        ("open_url https://example.com", "open_url https://example.com"),
+    ],
+)
+def test_legacy_app_actions_use_dispatcher(monkeypatch, legacy_action, dispatcher_action):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "App dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action(legacy_action) == "App dispatched."
+    assert calls == [(dispatcher_action, {"confirmed": False})]
+
+
+def test_action_response_joiner_reads_naturally_for_multiple_open_actions():
+    response = FridayAgent._join_action_responses([
+        "Opening chrome.",
+        "Opening whatsapp.",
+    ])
+
+    assert response == "Opening chrome and whatsapp."
+
+
+def test_action_response_polish_removes_ocr_coordinates():
+    response = FridayAgent._polish_action_response("Clicked on 'submit_button' at (304, 40).")
+
+    assert response == "Clicked on submit button."
+
+
+def test_action_response_polish_turns_connection_errors_into_user_message():
+    response = FridayAgent._polish_action_response(
+        "I encountered an error: ConnectionError: Max retries exceeded with url"
+    )
+
+    assert response == "There might be a connection issue. Please check your internet connection and try again."
+
+
+def test_process_polishes_multiple_dispatcher_responses(monkeypatch):
+    agent = FridayAgent()
+    outputs = {
+        "open_app chrome": "Opening chrome.",
+        "open_app whatsapp": "Opening whatsapp.",
+    }
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", lambda action, **kwargs: outputs[action])
+
+    assert agent.process("open chrome and open whatsapp") == "Opening chrome and whatsapp."
+
+
+def test_automation_click_responses_hide_coordinates(monkeypatch):
+    import backend.tools.automation as automation
+
+    agent = FridayAgent()
+
+    monkeypatch.setattr(automation, "mouse_click", lambda x=None, y=None: {"success": True, "x": x, "y": y})
+    monkeypatch.setattr(
+        automation,
+        "find_and_click",
+        lambda text, **kwargs: {"success": True, "text": text, "x": 304, "y": 40},
+    )
+
+    assert agent._handle_automation("mouse_click 304 40") == "Clicked."
+    assert agent._handle_automation("find_click submit_button") == "Clicked on submit button."
+
+
+def test_automation_blank_find_click_asks_for_target(monkeypatch):
+    import backend.tools.automation as automation
+
+    agent = FridayAgent()
+    calls = []
+
+    monkeypatch.setattr(
+        automation,
+        "find_and_click",
+        lambda text, **kwargs: calls.append(text) or {"success": True},
+    )
+
+    assert agent._handle_automation("find_click ") == "What should I click on?"
+    assert calls == []
+
+
+def test_automation_delete_key_requires_confirmation(monkeypatch):
+    agent = FridayAgent()
+    press_tool = agent.dispatcher.registry.get("press_key")
+    assert press_tool is not None
+    calls = []
+
+    monkeypatch.setattr(
+        press_tool,
+        "function",
+        lambda key: calls.append(key) or {"success": True, "key": key},
+    )
+
+    response, intent = agent.process("press delete", return_intent=True)
+
+    assert "confirmation" in response.lower()
+    assert "press delete" in response.lower()
+    assert intent == "automation press_key delete"
+    assert agent.has_pending_confirmation()
+    assert calls == []
+
+    confirmed_response, confirmed_intent = agent.process("yes", return_intent=True)
+
+    assert confirmed_response == "Pressed delete."
+    assert confirmed_intent == "confirmed"
+    assert calls == ["delete"]
+
+
+def test_automation_copy_does_not_require_confirmation(monkeypatch):
+    agent = FridayAgent()
+    hotkey_tool = agent.dispatcher.registry.get("press_hotkey")
+    assert hotkey_tool is not None
+    calls = []
+
+    def fake_hotkey(*keys):
+        calls.append(tuple(keys))
+        return {"success": True, "keys": list(keys)}
+
+    monkeypatch.setattr(hotkey_tool, "function", fake_hotkey)
+
+    response = agent.process("copy")
+
+    assert response == "Pressed the shortcut."
+    assert calls == [("ctrl", "c")]
+    assert not agent.has_pending_confirmation()
+
+
+def test_legacy_automation_fallback_confirms_destructive_keys(monkeypatch):
+    import backend.tools.automation as automation
+
+    agent = FridayAgent()
+    calls = []
+
+    monkeypatch.setattr(
+        automation,
+        "press_key",
+        lambda key: calls.append(key) or {"success": True, "key": key},
+    )
+
+    assert agent._handle_automation("press_key delete").startswith("CONFIRMATION_REQUIRED:press_key:delete")
+    assert calls == []
+    assert agent._handle_automation("press_key delete", confirmed=True) == "Pressed delete."
+    assert calls == ["delete"]
+
+
+def test_legacy_automation_failures_use_friendly_response(monkeypatch):
+    import backend.tools.automation as automation
+
+    agent = FridayAgent()
+
+    monkeypatch.setattr(
+        automation,
+        "press_key",
+        lambda key: {"success": False, "error": "pyautogui unavailable"},
+    )
+
+    assert agent._handle_automation("press_key enter") == (
+        "I couldn't complete that: pyautogui unavailable."
+    )
+
+
+def test_legacy_executor_ignores_blank_actions():
+    agent = FridayAgent()
+
+    assert agent._execute_action("") is None
+    assert agent._execute_action("   ") is None
+
+
+def test_legacy_executor_trims_actions_before_dispatch(monkeypatch):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "App dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action("  open_app chrome  ") == "App dispatched."
+    assert calls == [("open_app chrome", {"confirmed": False})]
+
+
+def test_legacy_open_downloaded_file_is_not_treated_as_app(monkeypatch):
+    agent = FridayAgent()
+    calls = []
+    agent._last_downloaded_path = None
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "App dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action("open downloaded") == "No recently downloaded file to open."
+    assert calls == []
+
+
+def test_legacy_open_downloaded_file_uses_file_uri(monkeypatch, tmp_path):
+    agent = FridayAgent()
+    downloaded_file = tmp_path / "downloaded report.txt"
+    downloaded_file.write_text("done", encoding="utf-8")
+    opened_urls = []
+    agent._last_downloaded_path = str(downloaded_file)
+
+    monkeypatch.setattr("webbrowser.open", lambda url: opened_urls.append(url) or True)
+
+    assert agent._execute_action("open downloaded") == f"Opened: {downloaded_file}"
+    assert opened_urls == [downloaded_file.resolve().as_uri()]
+
+
+def test_contextual_open_it_uses_last_downloaded_file(monkeypatch, tmp_path):
+    agent = FridayAgent()
+    downloaded_file = tmp_path / "downloaded report.txt"
+    downloaded_file.write_text("done", encoding="utf-8")
+    opened_urls = []
+    agent._remember_downloaded_path(str(downloaded_file))
+
+    monkeypatch.setattr("webbrowser.open", lambda url: opened_urls.append(url) or True)
+
+    assert agent.process("open it") == f"Opened: {downloaded_file}"
+    assert opened_urls == [downloaded_file.resolve().as_uri()]
+
+
+def test_cancel_all_reminders_requires_confirmation(monkeypatch):
+    import backend.tools.reminders as reminders
+
+    agent = FridayAgent()
+    cancelled = []
+    monkeypatch.setattr(
+        reminders,
+        "list_reminders",
+        lambda: [
+            {"id": "aaa111", "message": "drink water", "fire_at": "2099-01-01T09:00:00"},
+            {"id": "bbb222", "message": "stand up", "fire_at": "2099-01-01T10:00:00"},
+        ],
+    )
+    monkeypatch.setattr(reminders, "cancel_all_reminders", lambda: cancelled.append("all") or 2)
+
+    response = agent.process("cancel all reminders")
+
+    assert "confirmation" in response.lower()
+    assert agent.pending_interaction_snapshot()["type"] == "confirmation"
+    assert cancelled == []
+
+    response = agent.process("yes")
+
+    assert response == "Cancelled 2 pending reminders."
+    assert cancelled == ["all"]
+
+
+def test_ambiguous_reminder_cancel_asks_which_one(monkeypatch):
+    import backend.tools.reminders as reminders
+
+    agent = FridayAgent()
+    cancelled = []
+    monkeypatch.setattr(
+        reminders,
+        "list_reminders",
+        lambda: [
+            {"id": "aaa111", "message": "team meeting", "fire_at": "2099-01-01T09:00:00"},
+            {"id": "bbb222", "message": "project meeting", "fire_at": "2099-01-01T10:00:00"},
+        ],
+    )
+    monkeypatch.setattr(reminders, "cancel_reminder", lambda reminder_id: cancelled.append(reminder_id) or True)
+
+    response = agent.process("cancel reminder meeting")
+    pending = agent.pending_interaction_snapshot()
+
+    assert response == "I found 2 reminders matching 'meeting'. Which one should I cancel?"
+    assert pending["type"] == "reminder_cancel_choice"
+    assert [choice["id"] for choice in pending["choices"][:2]] == ["aaa111", "bbb222"]
+    assert cancelled == []
+
+    response = agent.process("2")
+
+    assert response == "Cancelled reminder: project meeting."
+    assert cancelled == ["bbb222"]
+
+
+def test_remember_downloaded_path_keeps_session_memory_aligned():
+    agent = FridayAgent()
+    original_path = agent._mem.last_downloaded_path
+
+    try:
+        agent._remember_downloaded_path("C:/Users/example/Downloads/report.pdf")
+
+        assert agent._last_downloaded_path == "C:/Users/example/Downloads/report.pdf"
+        assert agent._mem.last_downloaded_path == "C:/Users/example/Downloads/report.pdf"
+    finally:
+        agent._remember_downloaded_path(original_path)
+
+
+def test_legacy_open_downloaded_file_handles_stale_path(monkeypatch, tmp_path):
+    agent = FridayAgent()
+    missing_file = tmp_path / "missing-download.txt"
+    opened_urls = []
+    agent._last_downloaded_path = str(missing_file)
+
+    monkeypatch.setattr("webbrowser.open", lambda url: opened_urls.append(url) or True)
+
+    assert agent._execute_action("open downloaded") == f"Last downloaded file no longer exists: {missing_file}"
+    assert opened_urls == []
+
+
+def test_legacy_power_actions_require_confirmation(monkeypatch):
+    import backend.tools.system as system
+
+    agent = FridayAgent()
+
+    def fail_power_action(*_args, **_kwargs):
+        raise AssertionError("power action should not run before confirmation")
+
+    monkeypatch.setattr(system, "shutdown_pc", fail_power_action)
+    monkeypatch.setattr(system, "restart_pc", fail_power_action)
+
+    assert agent._execute_action("shutdown").startswith("CONFIRMATION_REQUIRED:shutdown_pc")
+    assert agent._execute_action("restart").startswith("CONFIRMATION_REQUIRED:restart_pc")
+    assert agent._execute_action("restart chrome") is None
+
+
+def test_confirmed_legacy_power_actions_use_dispatcher(monkeypatch):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "Power dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._execute_action("shutdown", confirmed=True) == "Power dispatched."
+    assert agent._execute_action("restart", confirmed=True) == "Power dispatched."
+    assert calls == [
+        ("system shutdown_pc", {"confirmed": True}),
+        ("system restart_pc", {"confirmed": True}),
+    ]
+
+
+def test_legacy_system_confirmed_power_actions_use_dispatcher(monkeypatch):
+    agent = FridayAgent()
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "Power dispatched."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    assert agent._handle_system("shutdown", confirmed=True) == "Power dispatched."
+    assert agent._handle_system("restart", confirmed=True) == "Power dispatched."
+    assert calls == [
+        ("system shutdown_pc", {"confirmed": True}),
+        ("system restart_pc", {"confirmed": True}),
+    ]
+
+
+def test_legacy_system_control_failures_use_friendly_response(monkeypatch):
+    import backend.tools.system as system
+
+    agent = FridayAgent.__new__(FridayAgent)
+    monkeypatch.setattr(system, "get_volume_level", lambda: 30)
+    monkeypatch.setattr(
+        system,
+        "adjust_volume",
+        lambda level: {"success": False, "error": "audio device unavailable"},
+    )
+
+    result = agent._handle_system("increase volume")
+
+    assert result == "I couldn't complete that: audio device unavailable."
+
+
 def test_legacy_clipboard_write_accepts_bool_result(monkeypatch):
     import backend.tools.clipboard as clipboard
 
@@ -425,4 +959,36 @@ def test_legacy_clipboard_write_reports_dict_error(monkeypatch):
     agent = FridayAgent.__new__(FridayAgent)
     result = agent._handle_clipboard("write hello")
 
-    assert result == "Could not write to clipboard: clipboard unavailable"
+    assert result == "I couldn't complete that: clipboard unavailable."
+
+
+def test_legacy_search_failure_uses_friendly_response(monkeypatch):
+    import importlib
+
+    search_tools = importlib.import_module("backend.tools.search")
+
+    agent = FridayAgent()
+    monkeypatch.setattr(
+        search_tools,
+        "search",
+        lambda query, **kwargs: {"success": False, "error": "ConnectionError: Max retries exceeded"},
+    )
+
+    result = agent._handle_search_request("python docs")
+
+    assert result == "There might be a connection issue. Please check your internet connection and try again."
+
+
+def test_legacy_download_failure_uses_friendly_response(monkeypatch):
+    import backend.tools.downloader as downloader
+
+    agent = FridayAgent()
+    monkeypatch.setattr(
+        downloader,
+        "download_file",
+        lambda url: {"success": False, "error": "ConnectionError: Max retries exceeded"},
+    )
+
+    result = agent._handle_download("https://example.com/file.pdf")
+
+    assert result == "There might be a connection issue. Please check your internet connection and try again."

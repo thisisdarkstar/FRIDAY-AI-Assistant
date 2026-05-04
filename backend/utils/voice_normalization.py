@@ -71,6 +71,12 @@ VOICE_ONLY_CORRECTIONS = {
     "kleek": "click",
     "klik": "click",
     "clik": "click",
+    "double quick": "double click",
+    "double kick": "double click",
+    "double clique": "double click",
+    # Common homophones for "write" in command/code requests.
+    "rite": "write",
+    "writ": "write",
     # Indian English mishears for "scroll"
     "scrol ": "scroll ",
     "skrol ": "scroll ",

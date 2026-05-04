@@ -7,6 +7,8 @@ import os
 import threading
 import json
 import logging
+import hmac
+import secrets
 import time
 from pathlib import Path
 from flask import Flask, render_template, jsonify, request, g
@@ -75,15 +77,35 @@ def _settings_env_path() -> str:
         return configured
     return str(Path(__file__).resolve().parent.parent / ".env")
 
+
+def _dashboard_cors_origins() -> list[str]:
+    configured = os.getenv("FRIDAY_CORS_ORIGINS", "")
+    origins = {
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    }
+    for item in configured.split(","):
+        origin = item.strip().rstrip("/")
+        if origin:
+            origins.add(origin)
+    return sorted(origins)
+
+
+_ALLOWED_CORS_ORIGINS = _dashboard_cors_origins()
+_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_WRITE_TOKEN_HEADER = "X-Friday-Write-Token"
+_WRITE_TOKEN = os.getenv("FRIDAY_WRITE_TOKEN") or secrets.token_urlsafe(32)
+
 # Create Flask app
 app = Flask(__name__,
     template_folder='templates',
     static_folder='static'
 )
 app.config['SECRET_KEY'] = 'friday-dashboard-secret'
+app.config['FRIDAY_WRITE_TOKEN'] = _WRITE_TOKEN
 
-# Enable CORS
-CORS(app)
+# Enable CORS only for the local dashboard/API surface.
+CORS(app, resources={r"/api/*": {"origins": _ALLOWED_CORS_ORIGINS}})
 
 _LOW_NOISE_ENDPOINTS = {
     "/api/system",
@@ -106,6 +128,21 @@ def _start_request_log():
         request.path,
         request.remote_addr,
     )
+    origin = (request.headers.get("Origin") or "").rstrip("/")
+    if request.method in _WRITE_METHODS and origin and origin not in _ALLOWED_CORS_ORIGINS:
+        logger.warning("Blocked cross-origin write request origin=%s path=%s", origin, request.path)
+        return jsonify({
+            'success': False,
+            'error': 'Cross-origin write request blocked',
+        }), 403
+    if request.method in _WRITE_METHODS and request.path.startswith("/api/"):
+        provided_token = request.headers.get(_WRITE_TOKEN_HEADER, "")
+        if not provided_token or not hmac.compare_digest(provided_token, _WRITE_TOKEN):
+            logger.warning("Blocked API write with missing or invalid dashboard token path=%s", request.path)
+            return jsonify({
+                'success': False,
+                'error': 'Dashboard write token required',
+            }), 403
 
 
 @app.after_request
@@ -148,7 +185,7 @@ def _clear_request_log_context(exc):
 @app.route('/')
 def index():
     """Main dashboard page"""
-    return render_template('index.html')
+    return render_template('index.html', write_token=_WRITE_TOKEN)
 
 
 @app.route('/api/client-log', methods=['POST'])
@@ -310,6 +347,14 @@ def open_screenshot_index(screenshot_index):
 def delete_screenshot_index(screenshot_index):
     """Delete a specific screenshot by index"""
     try:
+        data = request.get_json(silent=True) or {}
+        if not data.get("confirmed"):
+            return jsonify({
+                'success': False,
+                'requires_confirmation': True,
+                'error': 'Confirmation required to delete this screenshot',
+            }), 409
+
         from backend.tools.screenshot import list_screenshots, delete_screenshot
         result = list_screenshots()
         if result.get("success") and result.get("files"):
@@ -328,6 +373,14 @@ def delete_screenshot_index(screenshot_index):
 def delete_all_screenshots_api():
     """Delete all screenshots"""
     try:
+        data = request.get_json(silent=True) or {}
+        if not data.get("confirmed"):
+            return jsonify({
+                'success': False,
+                'requires_confirmation': True,
+                'error': 'Confirmation required to delete all screenshots',
+            }), 409
+
         from backend.tools.screenshot import delete_all_screenshots
         result = delete_all_screenshots()
         return jsonify(result)
@@ -398,19 +451,18 @@ def execute_command():
 
         # Handle confirmed execution
         if confirmed:
-            # Re-route and execute with confirmed flag
-            from backend.utils.intent_router import route_simple_intents
-            routes = route_simple_intents(query, source="text")
-            if routes:
-                response = agent.dispatcher.dispatch(
-                    routes[0].canonical_action, 
-                    confirmed=True
-                )
-                intent = routes[0].category
+            if getattr(agent, "has_pending_interaction", lambda: False)():
+                envelope = agent.process_envelope("yes", source="text")
             else:
-                response = "Could not resolve command"
-                intent = "confirmed_unresolved"
-            envelope = agent.build_response_envelope(query, response or "", intent)
+                from backend.utils.intent_router import route_simple_intents
+                routes = route_simple_intents(query, source="text")
+                if routes:
+                    response = agent._handle_deterministic_routes(routes, confirmed=True)
+                    intent = ", ".join(route.canonical_action for route in routes)
+                else:
+                    response = "Could not resolve command."
+                    intent = "confirmed_unresolved"
+                envelope = agent.build_response_envelope(query, response or "", intent)
         else:
             envelope = agent.process_envelope(query, source="text")
 
@@ -423,7 +475,7 @@ def execute_command():
 # Quick Actions API
 # ---------------------------------------------------------------------------
 
-@app.route('/api/action/<action>')
+@app.route('/api/action/<action>', methods=['POST'])
 def execute_action(action):
     """Execute quick action"""
     try:

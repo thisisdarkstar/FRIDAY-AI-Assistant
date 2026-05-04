@@ -152,6 +152,10 @@ def mouse_scroll(direction: str = "down", clicks: int = 3) -> dict:
 def find_and_click(text: str, double_click: bool = False, right_click: bool = False) -> dict:
     """Screenshot + OCR to find text on screen and click its center.
     Tries exact match first, then partial. Requires pytesseract + Tesseract binary."""
+    search = (text or "").lower().strip()
+    if not search:
+        return {"success": False, "error": "No screen text target provided"}
+
     try:
         import pyautogui
         import pytesseract
@@ -159,10 +163,12 @@ def find_and_click(text: str, double_click: bool = False, right_click: bool = Fa
         data = pytesseract.image_to_data(
             pyautogui.screenshot(), output_type=pytesseract.Output.DICT
         )
-        search = text.lower().strip()
         candidates = []
         for i, word in enumerate(data["text"]):
-            conf = int(data["conf"][i])
+            try:
+                conf = float(data["conf"][i])
+            except (TypeError, ValueError):
+                continue
             if conf < 30 or not word.strip():
                 continue
             w = word.lower().strip()
