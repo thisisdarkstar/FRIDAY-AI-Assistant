@@ -36,7 +36,9 @@ _FILLER_PREFIX = re.compile(
     re.IGNORECASE,
 )
 _LANG_SCRIPT_NOISE = re.compile(
-    r"^(?:python|javascript|js|typescript|ts|html|css|batch|powershell|bash|shell)"
+    r"^(?:python|javascript|js|typescript|ts|html|css|batch|powershell|bash|shell|"
+    r"java|c\+\+|cpp|c#|csharp|go(?:lang)?|rust|ruby|rb|php|perl|assembly|asm|"
+    r"swift|kotlin|r(?=\s|$)|c(?=\s|$))"
     r"(?:\s+(?:script|program|function|module|file|app|application|tool|utility|code|class))?"
     r"\s*",
     re.IGNORECASE,
@@ -46,6 +48,7 @@ _CONNECTOR_NOISE = re.compile(r"^(?:that|to|for|which|in|using|with)\s+", re.IGN
 # Import language definitions from the single source of truth in code.py
 from backend.tools.code import SUPPORTED_LANGUAGES as _SUPPORTED_LANGUAGES
 from backend.tools.code import LANGUAGE_NORMALISE as _LANGUAGE_NORMALISE
+from backend.tools.code import GENERATE_ONLY_LANGUAGES as _GENERATE_ONLY_LANGUAGES
 
 _OUTPUT_TRUNCATE_LIMIT = 3000
 
@@ -290,6 +293,18 @@ class CodingAgent:
             logger.error("Code generation failed: %s", exc)
             return BuildResult(success=False, error=str(exc), language=language)
 
+        # For generate-only languages skip execution entirely — just save.
+        if language in _GENERATE_ONLY_LANGUAGES:
+            file_path = self._save_code(code, query, language, plan_resp)
+            return BuildResult(
+                success=True,
+                code=code,
+                output=f"(generate-only — {language} code saved to {file_path})",
+                file_path=file_path,
+                attempts=1,
+                language=language,
+            )
+
         # Step 3: execute + auto-fix loop
         exec_result: dict = {"success": False, "error": "not run", "output": ""}
         attempts = 0
@@ -508,7 +523,9 @@ class CodingAgent:
     def _extract_plan_file(plan_markdown: str) -> str:
         """Pull the explicit filename from '**File:** <name.ext>' (single-script plans)."""
         m = re.search(r"^\*\*File:\*\*\s*(.+)$", plan_markdown, re.MULTILINE)
-        return m.group(1).strip() if m else ""
+        if not m:
+            return ""
+        return m.group(1).strip().strip("`").strip()
 
     @staticmethod
     def _make_slug(query: str, plan_markdown: str = "") -> str:
@@ -547,8 +564,12 @@ class CodingAgent:
     @staticmethod
     def _detect_language(query: str) -> str:
         q = query.lower()
-        for lang in _SUPPORTED_LANGUAGES:
-            if re.search(rf"\b{lang}\b", q):
+        # Sort longest first so "c++" and "golang" match before the shorter "c"/"go"
+        # Use re.escape so special chars in language names (+ #) don't break the pattern.
+        # (?<!\w)..(?!\w) acts as a word boundary that works for non-word-char endings.
+        for lang in sorted(_SUPPORTED_LANGUAGES, key=len, reverse=True):
+            pattern = rf"(?<!\w){re.escape(lang)}(?!\w)"
+            if re.search(pattern, q):
                 return _LANGUAGE_NORMALISE.get(lang, lang)
         return "python"
 
@@ -556,9 +577,12 @@ class CodingAgent:
     def _lang_ext(language: str) -> str:
         return {
             "python": "py", "javascript": "js", "typescript": "ts",
-            "html": "html", "css": "css", "batch": "bat",
-            "powershell": "ps1",
-        }.get(language, "py")
+            "html": "html", "css": "css", "batch": "bat", "powershell": "ps1",
+            "java": "java", "c": "c", "cpp": "cpp", "csharp": "cs",
+            "go": "go", "rust": "rs", "ruby": "rb", "php": "php",
+            "perl": "pl", "r": "r", "swift": "swift", "kotlin": "kt",
+            "assembly": "asm",
+        }.get(language, "txt")
 
     @staticmethod
     def _parse_steps(markdown: str) -> list[str]:
