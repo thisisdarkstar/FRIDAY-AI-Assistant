@@ -28,9 +28,9 @@
             </div>
 
             <div class="header-status">
-                <div class="status-chip">
-                    <span class="status-dot" aria-hidden="true"></span>
-                    <span class="status-text">Idle</span>
+                <div class="status-chip" id="agentStatusChip">
+                    <span class="status-dot" id="agentStatusDot" aria-hidden="true"></span>
+                    <span class="status-text" id="agentStatusText">Idle</span>
                 </div>
                 <div class="health-pill" id="healthSummary">Checking...</div>
                 <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Open settings">
@@ -207,6 +207,7 @@
                                 <button class="activity-tab active" type="button" data-activity-tab="history" role="tab" aria-selected="true">History</button>
                                 <button class="activity-tab" type="button" data-activity-tab="artifacts" role="tab" aria-selected="false">Artifacts</button>
                                 <button class="activity-tab" type="button" data-activity-tab="screenshots" role="tab" aria-selected="false">Screenshots</button>
+                                <button class="activity-tab" type="button" data-activity-tab="diagnostics" role="tab" aria-selected="false">Diagnostics</button>
                             </div>
                         </div>
 
@@ -252,6 +253,20 @@
                             </div>
                             <div class="screenshots-grid" id="screenshotsGrid">
                                 <p class="empty-screenshots">No screenshots yet</p>
+                            </div>
+                        </section>
+
+                        <section class="diagnostics-section activity-view" data-activity-panel="diagnostics" hidden>
+                            <div class="section-header">
+                                <h3>System Diagnostics</h3>
+                                <div class="section-actions">
+                                    <button class="icon-btn" id="refreshDiagnostics" title="Refresh diagnostics" aria-label="Refresh diagnostics" onclick="loadHealthStatus()">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6"></path><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"></path></svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="diagPanel">
+                                <p class="diag-loading">Loading diagnostics…</p>
                             </div>
                         </section>
                     </div>

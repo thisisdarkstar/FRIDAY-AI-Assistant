@@ -221,7 +221,7 @@ function scheduleRecognitionRestart(reason, options = {}) {
 
     _sttRestartAttempts += 1;
     const delay = immediate
-        ? 0
+        ? 30
         : Math.min(STT_RESTART_MAX_MS, STT_RESTART_BASE_MS * (2 ** Math.min(_sttRestartAttempts - 1, 4)));
 
     logClientEvent('warning', 'stt_restart_scheduled', {
@@ -302,7 +302,6 @@ function startSttWatchdog() {
             return;
         }
 
-        flashVoiceStatus('Restarting voice listener...');
         logClientEvent('warning', 'stt_watchdog_stale', {
             age_ms: ageMs,
             fridayListening: state.fridayListening,
@@ -334,6 +333,8 @@ document.addEventListener('DOMContentLoaded', () => {
     loadSettings();  // Load LLM settings
     startTtsStatusPolling();  // Always poll so Stop button shows for text commands too
     startSttWatchdog();
+    loadHealthStatus();
+    setInterval(loadHealthStatus, 30000);
     console.log('[JS] Initialization complete');
 });
 
@@ -892,6 +893,13 @@ function initSpeechRecognition() {
             return;
         }
 
+        // TTS already stopped recently — swallow duplicate stop phrase so it doesn't
+        // fall through and get processed as a regular command.
+        if (isStopPhrase && isRecentTtsStopActive()) {
+            recoverVoiceStateAfterTtsStop();
+            return;
+        }
+
         // Partial stop-word stem (e.g. "sto", "qui") while TTS is audibly playing.
         if (isTtsPlaybackActive() || state.ttsState.bargeInActive) {
             if (isProbableInterruptStem(transcript)) {
@@ -1064,11 +1072,15 @@ function initSpeechRecognition() {
             state.listeningForCommand = false;
             return;
         }
-        if (event.error === 'audio-capture') {
+        if (event.error === 'audio-capture' || event.error === 'interrupted') {
             // Transient on Windows: audio device switch, TTS conflict, another app grabbed mic.
             // Retry — do NOT permanently kill listening state.
             flashVoiceStatus('Microphone briefly unavailable, retrying...');
-            scheduleRecognitionRestart('error:audio-capture', { recreate: true });
+            scheduleRecognitionRestart(`error:${event.error}`, { recreate: true });
+            return;
+        }
+        if (event.error === 'no-speech') {
+            scheduleRecognitionRestart('error:no-speech', { recreate: true });
             return;
         }
         if (event.error === 'network') {
@@ -1100,10 +1112,7 @@ function initSpeechRecognition() {
         // Auto-restart if still in listening mode OR command mode
         if (state.fridayListening || state.listeningForCommand) {
             console.log('Auto-restarting...');
-            scheduleRecognitionRestart('onend', {
-                recreate: true,
-                immediate: wasResetPending
-            });
+            scheduleRecognitionRestart('onend', { recreate: true, immediate: true });
         }
     };
 
@@ -1150,6 +1159,7 @@ function toggleFridayVoice() {
         state.fridayListening = true;
         state.justWokeUp = false;
         isFridayWakeWord = false;
+        _updateHeaderStatus();
 
         recognition = initSpeechRecognition();
 
@@ -1416,13 +1426,13 @@ function stopTtsPlayback() {
     clearCommandFinalTranscript();
     state.wakeAckSuppressUntil = 0;
     state.wakeAckReferenceText = '';
-    state.recentTtsStop.until = Date.now() + 1500;
+    state.recentTtsStop.until = Date.now() + 2000;
     state.recentTtsStop.echoReferenceText = echoReferenceBeforeStop || '';
 
     // Ignore window to discard buffered TTS echo — stop phrases still bypass this
-    // so barge-in continues to work. 600ms covers the typical Chrome STT finalization
-    // delay (300-500ms) after the last audio frame.
-    state.ignoreResultsUntil = Date.now() + 600;
+    // so barge-in continues to work. 400ms is enough for Chrome STT finalization
+    // (300-500ms) while leaving less dead time before the next command lands.
+    state.ignoreResultsUntil = Date.now() + 400;
 
     _setTtsPollRate(_TTS_POLL_IDLE_MS);
     recoverVoiceStateAfterTtsStop();
@@ -1445,7 +1455,11 @@ const _TTS_POLL_ACTIVE_MS = 80;
 
 function _applyTtsStatusSnapshot(snapshot = null) {
     const nextState = snapshot || {};
-    state.ttsState.playing = !!nextState.playing;
+    const newPlaying = !!nextState.playing;
+    // If we just issued a stop, don't let a stale poll response flip playing back on.
+    if (!isRecentTtsStopActive() || !newPlaying) {
+        state.ttsState.playing = newPlaying;
+    }
     state.ttsState.currentRequestId = nextState.current_request_id || null;
     state.ttsState.currentText = nextState.current_text || '';
     state.ttsState.echoReferenceText = nextState.echo_reference_text || '';
@@ -1457,6 +1471,7 @@ function _applyTtsStatusSnapshot(snapshot = null) {
     }
     const stopBtn = document.getElementById('stopTtsBtn');
     if (stopBtn) stopBtn.style.display = state.ttsState.playing ? 'inline-flex' : 'none';
+    _updateHeaderStatus();
 }
 
 function isTtsPlaybackActive() {
@@ -1790,10 +1805,31 @@ async function normalizeVoiceText(text, mode, ttsReferenceText = '') {
     }
 }
 
+function _updateHeaderStatus() {
+    const dot = document.getElementById('agentStatusDot');
+    const text = document.getElementById('agentStatusText');
+    if (!dot || !text) return;
+
+    let label, cls;
+    if (isTtsPlaybackActive()) {
+        label = 'Speaking'; cls = 'speaking';
+    } else if (state.listeningForCommand) {
+        label = 'Awaiting command'; cls = 'command';
+    } else if (state.fridayListening) {
+        label = 'Listening'; cls = 'listening';
+    } else {
+        label = 'Idle'; cls = '';
+    }
+
+    text.textContent = label;
+    dot.className = 'status-dot' + (cls ? ' ' + cls : '');
+}
+
 function flashVoiceStatus(text) {
     const voiceStatus = document.getElementById('voiceStatus');
     const statusText = voiceStatus?.querySelector('.status-text');
     if (statusText) statusText.textContent = text;
+    _updateHeaderStatus();
 }
 
 // ==================== Voice Globe Visualization ====================
@@ -2201,6 +2237,93 @@ function debounce(func, wait) {
         clearTimeout(timeout);
         setTimeout(() => func.apply(this, args), wait);
     };
+}
+
+// ==================== Health / Diagnostics ====================
+async function loadHealthStatus() {
+    const pill = document.getElementById('healthSummary');
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/health`);
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || 'health check failed');
+
+        const llmOk = data.llm?.reachable;
+        const ttsOk = data.tts?.available;
+        const ocrOk = data.tesseract?.available;
+
+        const parts = [
+            `LLM ${llmOk ? '✓' : '✗'}`,
+            `TTS ${ttsOk ? '✓' : '✗'}`,
+            `OCR ${ocrOk ? '✓' : '–'}`,
+        ];
+        if (pill) {
+            pill.textContent = parts.join(' · ');
+            pill.classList.toggle('health-ok', llmOk && ttsOk);
+            pill.classList.toggle('health-warn', !llmOk || !ttsOk);
+        }
+
+        renderDiagnosticsPanel(data);
+    } catch (err) {
+        if (pill) {
+            pill.textContent = 'Health check failed';
+            pill.classList.add('health-warn');
+        }
+        console.warn('[Health] Error:', err);
+    }
+}
+
+function renderDiagnosticsPanel(data) {
+    const panel = document.getElementById('diagPanel');
+    if (!panel) return;
+
+    const llm = data.llm || {};
+    const tts = data.tts || {};
+    const ocr = data.tesseract || {};
+    const duck = data.audio_ducking || {};
+    const voiceState = data.voice_state || 'unknown';
+
+    const ok = (v) => v
+        ? '<span class="diag-badge diag-ok">OK</span>'
+        : '<span class="diag-badge diag-err">FAIL</span>';
+    const na = '<span class="diag-badge diag-na">N/A</span>';
+
+    panel.innerHTML = `
+        <div class="diag-grid">
+            <div class="diag-card">
+                <div class="diag-title">LLM</div>
+                <div class="diag-row"><span>Status</span>${ok(llm.reachable)}</div>
+                <div class="diag-row"><span>Provider</span><span>${escapeHtml(llm.provider || '—')}</span></div>
+                <div class="diag-row"><span>Model</span><span class="diag-mono">${escapeHtml(llm.model || '—')}</span></div>
+                <div class="diag-row"><span>Endpoint</span><span class="diag-mono diag-clip">${escapeHtml(llm.endpoint || '—')}</span></div>
+                ${llm.error ? `<div class="diag-error">${escapeHtml(llm.error)}</div>` : ''}
+            </div>
+            <div class="diag-card">
+                <div class="diag-title">TTS</div>
+                <div class="diag-row"><span>Status</span>${ok(tts.available)}</div>
+                <div class="diag-row"><span>Voices</span><span>${Array.isArray(tts.voices) ? tts.voices.length : '—'}</span></div>
+                ${tts.error ? `<div class="diag-error">${escapeHtml(tts.error)}</div>` : ''}
+            </div>
+            <div class="diag-card">
+                <div class="diag-title">OCR (Tesseract)</div>
+                <div class="diag-row"><span>Status</span>${ocr.available ? ok(true) : na}</div>
+                <div class="diag-row"><span>Path</span><span class="diag-mono diag-clip">${escapeHtml(ocr.detected_path || '—')}</span></div>
+            </div>
+            <div class="diag-card">
+                <div class="diag-title">Audio Ducking</div>
+                <div class="diag-row"><span>Status</span>${
+                    duck.available
+                        ? ok(true)
+                        : (duck.error ? `<span class="diag-badge diag-err">ERR</span>` : na)
+                }</div>
+                ${duck.method ? `<div class="diag-row"><span>Method</span><span>${escapeHtml(duck.method)}</span></div>` : ''}
+            </div>
+            <div class="diag-card">
+                <div class="diag-title">Voice State</div>
+                <div class="diag-row"><span>State</span><span class="diag-mono">${escapeHtml(voiceState)}</span></div>
+            </div>
+        </div>
+        <div class="diag-refresh-note">Auto-refreshes every 30 s · <button class="diag-refresh-btn" onclick="loadHealthStatus()">Refresh now</button></div>
+    `;
 }
 
 // ==================== Screenshots Gallery ====================

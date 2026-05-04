@@ -2062,3 +2062,115 @@ class TestGUIAutomation:
             any(kw in a for kw in ("mouse_click", "mouse_scroll", "type_text", "type_generate"))
             for a in actions
         ), f"Input {text!r}: conversational text must not route to GUI action; got {actions}"
+
+
+# ════════════════════════════════════════════════════════════════════
+# 28. OVERLOADED-VERB CONFUSION
+#     High-risk verbs that have 3+ possible routes depending on context.
+#     Each test pins the expected winner and guards the dangerous losers.
+# ════════════════════════════════════════════════════════════════════
+
+class TestOverloadedVerbConfusion:
+
+    # ── "type" : automation type_text vs chat vs code generation ──
+
+    def test_type_hello_routes_to_type_text(self):
+        assert_routes_to("type hello", "type_text")
+        assert_not_routes_to("type hello", "type_generate")
+
+    def test_type_this_routes_to_type_text(self):
+        assert_routes_to("type this for me", "type_text")
+
+    def test_type_command_routes_to_type_text(self):
+        # "type <anything>" → automation type_text (literal keystrokes)
+        assert_routes_to("type a python function", "type_text")
+        assert_not_routes_to("type a python function", "mouse_click")
+
+    @pytest.mark.parametrize("text", [
+        "what are different types of sorting",
+        "what type is this variable",
+        "explain the type system in python",
+    ])
+    def test_type_conversational_does_not_route_to_automation(self, text):
+        actions = _routes(text)
+        assert not any("type_text" in a or "type_generate" in a for a in actions), (
+            f"Input {text!r}: conversational 'type' must not route to automation; got {actions}"
+        )
+
+    # ── "write" : creative generation goes to content generate, not write_file ──
+
+    @pytest.mark.parametrize("text", [
+        "write me a poem about the ocean",
+        "write an essay on climate",
+        "can you write a cover letter",
+    ])
+    def test_write_creative_routes_to_content_generate(self, text):
+        assert_routes_to(text, "content generate")
+        assert_not_routes_to(text, "write_file")
+
+    # ── "delete" : file delete (confirmed) vs screenshot delete ──
+
+    def test_delete_screenshot_routes_to_screenshot_delete(self):
+        assert_routes_to("delete the screenshot", "screenshot delete_screenshot")
+        assert_not_routes_to("delete the screenshot", "delete_file")
+
+    def test_delete_all_screenshots_routes_to_screenshot_delete_all(self):
+        assert_routes_to("delete all screenshots", "screenshot delete_all_screenshots")
+        assert_not_routes_to("delete all screenshots", "delete_file")
+
+    def test_delete_a_file_does_not_route_to_screenshot_or_reminder(self):
+        # File deletion is LLM-dispatched, not deterministically routed.
+        # Guard: must not accidentally route to screenshot delete or reminder cancel.
+        assert_not_routes_to("delete the file notes.txt", "screenshot delete_screenshot")
+        assert_not_routes_to("delete the file notes.txt", "reminder cancel")
+
+    @pytest.mark.parametrize("text", [
+        "how do I delete a variable in python",
+        "can you explain how to delete rows in pandas",
+    ])
+    def test_delete_conversational_does_not_route_to_tool(self, text):
+        actions = _routes(text)
+        assert not any("delete_file" in a or "delete_screenshot" in a for a in actions), (
+            f"Input {text!r}: conversational 'delete' must not route to destructive tool; got {actions}"
+        )
+
+    # ── "close" : window close vs app close vs browser tab vs screenshot viewer ──
+
+    def test_close_tab_not_close_app(self):
+        assert_routes_to("close tab", "window close_browser_tab")
+        assert_not_routes_to("close tab", "close_app")
+
+    def test_close_window_not_close_tab(self):
+        assert_routes_to("close this window", "window close_window")
+        assert_not_routes_to("close this window", "window close_browser_tab")
+
+    def test_close_app_by_name_not_window(self):
+        assert_routes_to("close notepad", "close_app notepad")
+        assert_not_routes_to("close notepad", "window close_window")
+
+    # ── "open" : app vs URL vs tab vs screenshot vs search result ──
+
+    def test_open_url_not_app(self):
+        assert_routes_to("open youtube.com", "open_url")
+        assert_not_routes_to("open youtube.com", "open_app")
+
+    def test_open_app_not_url(self):
+        assert_routes_to("open notepad", "open_app notepad")
+        assert_not_routes_to("open notepad", "open_url")
+
+    def test_open_second_result_not_app(self):
+        assert_routes_to("open the second result", "search open_search_result 2")
+        assert_not_routes_to("open the second result", "open_app")
+
+    def test_open_screenshot_not_app(self):
+        assert_routes_to("open the screenshot", "screenshot open_latest_screenshot")
+        assert_not_routes_to("open the screenshot", "open_app")
+
+    # ── "download" / "open result" boundary ──
+
+    def test_download_first_result_routes_to_download(self):
+        assert_routes_to("download the first result", "download download_from_cache 1")
+
+    def test_open_first_result_routes_to_search_result_not_download(self):
+        assert_routes_to("open the first result", "search open_search_result 1")
+        assert_not_routes_to("open the first result", "download")

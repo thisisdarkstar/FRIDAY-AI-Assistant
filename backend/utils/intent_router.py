@@ -1974,7 +1974,7 @@ def _route_reminder_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="list_reminders",
         )
     m = _REMINDER_CANCEL_RE.match(text)
-    if m:
+    if m and re.search(r'\b(?:reminders?|alarms?|timers?)\b', text, re.IGNORECASE):
         ref = m.group("ref").strip()
         return _make_route(
             category="reminder",
@@ -2167,11 +2167,13 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
         return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
 
     # Reminder commands must be checked BEFORE negation — "cancel reminder X"
-    # would be swallowed by the ^cancel\s+ negation prefix otherwise.
-    # Only bypass negation when "reminder/alarm/timer" is explicitly mentioned
-    # so generic "cancel search for cats" still falls through to negation.
+    # and "cancel the morning alarm" are both swallowed by the ^cancel\s+
+    # negation prefix otherwise. Only bypass negation when "reminder/alarm/timer"
+    # is explicitly present so generic "cancel search for cats" still falls through.
+    _reminder_kw_present = bool(re.search(r'\b(?:reminders?|alarms?|timers?)\b', normalized, re.IGNORECASE))
     if (
         _REMINDER_CANCEL_UNAMBIGUOUS_RE.match(normalized)
+        or (_REMINDER_CANCEL_RE.match(normalized) and _reminder_kw_present)
         or _REMINDER_LIST_RE.match(normalized)
         or _REMINDER_SET_RE.match(normalized)
         or _TIMER_RE.match(normalized)

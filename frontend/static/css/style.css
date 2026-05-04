@@ -178,9 +178,33 @@ svg {
     flex-shrink: 0;
 }
 
+@keyframes status-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%       { opacity: 0.65; transform: scale(0.88); }
+}
+
 .status-dot.listening {
     background: var(--success);
     box-shadow: 0 0 0 4px rgba(69, 193, 111, 0.14);
+    animation: status-pulse 2s ease-in-out infinite;
+}
+
+.status-dot.command {
+    background: #55d8ce;
+    box-shadow: 0 0 0 4px rgba(85, 216, 206, 0.18);
+    animation: status-pulse 1.2s ease-in-out infinite;
+}
+
+.status-dot.speaking {
+    background: #9b59b6;
+    box-shadow: 0 0 0 4px rgba(155, 89, 182, 0.18);
+    animation: status-pulse 0.9s ease-in-out infinite;
+}
+
+.status-dot.processing {
+    background: var(--warning);
+    box-shadow: 0 0 0 4px rgba(228, 184, 74, 0.18);
+    animation: status-pulse 0.7s ease-in-out infinite;
 }
 
 .icon-btn {
@@ -1191,5 +1215,137 @@ svg {
 
     .health-pill {
         flex-basis: 100%;
+    }
+}
+
+/* ── Health pill state colours ─────────────────────────────────────── */
+.health-pill.health-ok {
+    border-color: rgba(69, 193, 111, 0.35);
+    color: var(--success);
+}
+
+.health-pill.health-warn {
+    border-color: rgba(228, 184, 74, 0.35);
+    color: var(--warning);
+}
+
+/* ── Diagnostics panel ────────────────────────────────────────────── */
+.diag-loading {
+    color: var(--text-muted);
+    font-size: 13px;
+    padding: 12px 0;
+}
+
+.diag-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.diag-card {
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.diag-title {
+    font-size: 11px;
+    font-weight: 750;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+}
+
+.diag-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-soft);
+}
+
+.diag-row > span:first-child {
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.diag-mono {
+    font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Menlo, monospace;
+    font-size: 11px;
+}
+
+.diag-clip {
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.diag-badge {
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.diag-ok {
+    background: rgba(69, 193, 111, 0.12);
+    color: var(--success);
+}
+
+.diag-err {
+    background: rgba(239, 91, 91, 0.12);
+    color: var(--danger);
+}
+
+.diag-na {
+    background: rgba(125, 139, 153, 0.12);
+    color: var(--text-muted);
+}
+
+.diag-error {
+    font-size: 11px;
+    color: var(--danger);
+    word-break: break-all;
+    margin-top: 4px;
+}
+
+.diag-refresh-note {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 6px;
+}
+
+.diag-refresh-btn {
+    border: none;
+    background: none;
+    color: var(--accent);
+    cursor: pointer;
+    font: inherit;
+    font-size: 11px;
+    padding: 0;
+    text-decoration: underline;
+}
+
+.diag-refresh-btn:hover {
+    color: var(--accent-strong);
+}
+
+/* Mobile: single-column diagnostics */
+@media (max-width: 600px) {
+    .diag-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .activity-tabs {
+        grid-template-columns: repeat(4, 1fr);
     }
 }
