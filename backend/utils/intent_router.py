@@ -10,6 +10,7 @@ from typing import Literal
 
 from backend.utils.voice_normalization import normalize_intent_text as _shared_normalize_intent_text
 from backend.utils.voice_phrases import FRIDAY_SLEEP_PHRASES
+from backend.core.action_plan import ActionPlan, action_plan_from_canonical
 
 
 COMMAND_SPLIT_RE = re.compile(
@@ -151,6 +152,16 @@ class SimpleIntentRoute:
     target: str | None
     normalized_text: str
     matched_rule: str
+
+    @property
+    def action_plan(self) -> ActionPlan:
+        """Typed plan view for the canonical action."""
+        return action_plan_from_canonical(
+            self.canonical_action,
+            confidence="high",
+            source=f"deterministic:{self.matched_rule}",
+            reason=self.category,
+        )
 
 # Regex for FRIDAY_SLEEP paraphrases that can't be covered by exact phrases.
 # Note: "stop" alone is in the negation prefix set, but "stop listening" is
@@ -335,6 +346,109 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="reload_tab",
         )
 
+    if re.fullmatch(
+        r"(?:go\s+)?back|browser\s+back|back\s+(?:page|tab)|go\s+back\s+(?:a\s+page|one\s+page|page)|(?:previous|last)\s+page",
+        text,
+    ):
+        return _make_route(
+            category="window",
+            canonical_action="window browser_back",
+            normalized_text=text,
+            matched_rule="browser_back",
+        )
+
+    if re.fullmatch(
+        r"(?:go\s+)?forward|browser\s+forward|forward\s+(?:page|tab)|go\s+forward\s+(?:a\s+page|one\s+page|page)|go\s+to\s+next\s+page",
+        text,
+    ):
+        return _make_route(
+            category="window",
+            canonical_action="window browser_forward",
+            normalized_text=text,
+            matched_rule="browser_forward",
+        )
+
+    if (
+        text in {
+            "address bar", "url bar", "omnibox", "focus address bar",
+            "open address bar", "select address bar", "go to address bar",
+            "focus url bar", "open url bar", "select url bar", "go to url bar",
+        }
+        or re.fullmatch(
+            r"(?:focus|open|select|go\s+to|show)\s+(?:(?:the|this|current)\s+)?(?:address|url)\s+bar",
+            text,
+        )
+    ):
+        return _make_route(
+            category="window",
+            canonical_action="window focus_address_bar",
+            normalized_text=text,
+            matched_rule="focus_address_bar",
+        )
+
+    if (
+        text in {
+            "copy current url", "copy page url", "copy page link",
+            "copy this link", "copy this url", "copy address",
+            "copy current address", "copy browser url",
+        }
+        or re.fullmatch(
+            r"copy\s+(?:(?:the|this|current|active)\s+)?(?:page\s+)?(?:url|link|address)",
+            text,
+        )
+    ):
+        return _make_route(
+            category="window",
+            canonical_action="window copy_current_url",
+            normalized_text=text,
+            matched_rule="copy_current_url",
+        )
+
+    find_patterns = (
+        r"(?:find|search)\s+(?:on|in)\s+(?:(?:this|the|current)\s+)?(?:page|tab)(?:\s+for)?\s+(?P<query>.+)",
+        r"(?:find|search)\s+(?:(?:this|the|current)\s+)?(?:page|tab)\s+(?:for\s+)?(?P<query>.+)",
+        r"(?:find|search)\s+(?:for\s+)?(?P<query>.+?)\s+(?:on|in)\s+(?:(?:this|the|current)\s+)?(?:page|tab)",
+    )
+    for pattern in find_patterns:
+        match = re.fullmatch(pattern, text)
+        if not match:
+            continue
+        query = _collapse_whitespace(match.group("query"))
+        query = re.sub(r"^(?:for|the\s+text|text)\s+", "", query, flags=re.IGNORECASE)
+        query = _collapse_whitespace(query)
+        if query:
+            return _make_route(
+                category="window",
+                canonical_action=f"window browser_find_text {query}",
+                target=query,
+                normalized_text=text,
+                matched_rule="browser_find_text",
+            )
+
+    if re.fullmatch(r"(?:zoom\s+in|increase\s+zoom|make\s+(?:the\s+)?page\s+bigger)", text):
+        return _make_route(
+            category="window",
+            canonical_action="window browser_zoom in",
+            normalized_text=text,
+            matched_rule="browser_zoom_in",
+        )
+
+    if re.fullmatch(r"(?:zoom\s+out|decrease\s+zoom|make\s+(?:the\s+)?page\s+smaller)", text):
+        return _make_route(
+            category="window",
+            canonical_action="window browser_zoom out",
+            normalized_text=text,
+            matched_rule="browser_zoom_out",
+        )
+
+    if re.fullmatch(r"(?:reset\s+(?:page\s+)?zoom|zoom\s+reset|default\s+zoom)", text):
+        return _make_route(
+            category="window",
+            canonical_action="window browser_zoom reset",
+            normalized_text=text,
+            matched_rule="browser_zoom_reset",
+        )
+
     if re.fullmatch(r"(?:switch\s+to\s+|go\s+to\s+)?(?:the\s+)?next\s+(?:browser\s+)?tab", text):
         return _make_route(
             category="window",
@@ -366,6 +480,38 @@ def _route_tab_command(text: str) -> SimpleIntentRoute | None:
 
 
 def _route_window_command(text: str) -> SimpleIntentRoute | None:
+    if (
+        text in {
+            "active window",
+            "current window",
+            "focused window",
+            "active app",
+            "current app",
+            "focused app",
+            "active application",
+            "current application",
+            "focused application",
+        }
+        or re.fullmatch(
+            r"(?:what|which)\s+(?:window|app|application)\s+(?:am\s+i\s+(?:on|in|using)|is\s+(?:active|focused|current))",
+            text,
+        )
+        or re.fullmatch(
+            r"(?:what|which)\s+is\s+(?:the\s+)?(?:active|focused|current)\s+(?:window|app|application)",
+            text,
+        )
+        or re.fullmatch(
+            r"(?:show|tell\s+me)\s+(?:the\s+)?(?:active|focused|current)\s+(?:window|app|application)",
+            text,
+        )
+    ):
+        return _make_route(
+            category="window",
+            canonical_action="window get_active_window",
+            normalized_text=text,
+            matched_rule="get_active_window",
+        )
+
     if re.fullmatch(r"(?:switch(?:\s+to)?|change)\s+(?:to\s+)?next app", text) or text in {"switch app", "next app"}:
         canonical_action = "window switch_to_app alt+tab" if text == "switch app" else "window switch_to_app"
         return _make_route(
@@ -477,6 +623,33 @@ def _route_capabilities_command(text: str) -> SimpleIntentRoute | None:
 
 
 def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
+    if (
+        text in {
+            "describe screen",
+            "describe my screen",
+            "describe the screen",
+            "describe this screen",
+            "read screen",
+            "read the screen",
+            "read my screen",
+            "summarize screen",
+            "summarize the screen",
+            "what is on my screen",
+            "whats on my screen",
+            "what is on the screen",
+            "whats on the screen",
+            "what can you see on my screen",
+        }
+        or re.fullmatch(r"(?:describe|read|summarize)\s+(?:what(?:s|\s+is)\s+on\s+)?(?:my\s+|the\s+|this\s+)?screen", text)
+        or re.fullmatch(r"what(?:s|\s+is)\s+(?:currently\s+)?on\s+(?:my\s+|the\s+)?screen", text)
+    ):
+        return _make_route(
+            category="screenshot",
+            canonical_action="screenshot describe_screen",
+            normalized_text=text,
+            matched_rule="describe_screen",
+        )
+
     # Combined take + open patterns
     if re.fullmatch(r"(?:take\s+(?:a\s+|the\s+|my\s+)?screenshot|capture\s+(?:the\s+|my\s+)?screen|screenshot|grab\s+a\s+screenshot)\s+(?:and\s+)?open(?:\s+it)?", text) or \
        re.fullmatch(r"screenshot\s+and\s+open(?:\s+it)?", text):
@@ -495,6 +668,21 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             canonical_action="screenshot open_latest_screenshot",
             normalized_text=text,
             matched_rule="open_last_screenshot",
+        )
+
+    screenshot_index_match = re.fullmatch(
+        r"(?:open|show|display|view)\s+(?:me\s+)?(?:the\s+)?(?:(?P<ord>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+)?screenshot(?:\s+(?:number\s+)?(?P<num>[1-9]\d*))?",
+        text,
+        re.IGNORECASE,
+    )
+    if screenshot_index_match and (screenshot_index_match.group("ord") or screenshot_index_match.group("num")):
+        index = screenshot_index_match.group("num") or _ORDINAL_TO_NUM[screenshot_index_match.group("ord").lower()]
+        return _make_route(
+            category="screenshot",
+            canonical_action=f"screenshot open_screenshot_index {index}",
+            target=index,
+            normalized_text=text,
+            matched_rule="open_screenshot_index",
         )
 
     # Open screenshot (alias for latest)
@@ -532,6 +720,23 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             canonical_action="screenshot delete_screenshot",
             normalized_text=text,
             matched_rule="delete_screenshot",
+        )
+
+    screenshot_delete_index_match = re.fullmatch(
+        r"(?:delete|remove|clear)\s+(?:the\s+)?(?:(?P<ord>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+)?screenshot(?:\s+(?:number\s+)?(?P<num>[1-9]\d*))?",
+        text,
+        re.IGNORECASE,
+    )
+    if screenshot_delete_index_match and (
+        screenshot_delete_index_match.group("ord") or screenshot_delete_index_match.group("num")
+    ):
+        index = screenshot_delete_index_match.group("num") or _ORDINAL_TO_NUM[screenshot_delete_index_match.group("ord").lower()]
+        return _make_route(
+            category="screenshot",
+            canonical_action=f"screenshot delete_screenshot_index {index}",
+            target=index,
+            normalized_text=text,
+            matched_rule="delete_screenshot_index",
         )
 
     if re.fullmatch(r"(?:delete|remove|clear)\s+(?:all\s+)?screenshots", text) or \
@@ -1196,6 +1401,24 @@ _SAFE_HOTKEY_MAP: dict[str, str] = {
     # find / save
     "find": "ctrl+f",
     "save": "ctrl+s",
+    # app/editor workflows
+    "command palette": "ctrl+shift+p",
+    "open command palette": "ctrl+shift+p",
+    "show command palette": "ctrl+shift+p",
+    "quick open": "ctrl+p",
+    "go to file": "ctrl+p",
+    "open quick file": "ctrl+p",
+    "open integrated terminal": "ctrl+`",
+    "show integrated terminal": "ctrl+`",
+    "hide integrated terminal": "ctrl+`",
+    "toggle integrated terminal": "ctrl+`",
+    "toggle terminal panel": "ctrl+`",
+    "toggle sidebar": "ctrl+b",
+    "show sidebar": "ctrl+b",
+    "hide sidebar": "ctrl+b",
+    "format document": "shift+alt+f",
+    "format file": "shift+alt+f",
+    "format code": "shift+alt+f",
     # media playback toggle; most players use Space for play/pause
     "play": "space",
     "pause": "space",
@@ -1318,6 +1541,7 @@ _HOTKEY_SPOKEN_RE = re.compile(
     r"^press\s+(?P<combo>"
     r"ctrl\s*\+?\s*(?:shift\s*\+?\s*)?[a-z\d]"
     r"|alt\s*\+?\s*(?:f\d{1,2}|tab|[a-z])"
+    r"|shift\s*\+?\s*alt\s*\+?\s*[a-z\d]"
     r"|win(?:dows)?\s*\+?\s*[a-z\d]"
     r"|ctrl\s*\+?\s*shift\s*\+?\s*esc"
     r"|shift\s*\+?\s*tab"
@@ -1330,8 +1554,8 @@ _HOTKEY_SPOKEN_RE = re.compile(
 
 _ALLOWED_SPOKEN_HOTKEY_COMBOS = frozenset({
     "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+a",
-    "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w",
-    "ctrl+shift+t", "ctrl+shift+esc", "shift+tab",
+    "ctrl+f", "ctrl+s", "ctrl+n", "ctrl+t", "ctrl+w", "ctrl+p", "ctrl+b", "ctrl+`",
+    "ctrl+shift+t", "ctrl+shift+esc", "ctrl+shift+p", "shift+alt+f", "shift+tab",
     "alt+tab", "win+l", "win+d", "win+shift+s",
     "space", "enter", "backspace", "tab", "esc", "delete",
     "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
@@ -1790,7 +2014,7 @@ def _route_gui_input_command(text: str) -> SimpleIntentRoute | None:
     m = _GUI_SCROLL_RE.match(text)
     if m:
         direction = m.group("dir").lower()
-        n = int(m.group("n") or 3)
+        n = int(m.group("n") or 500)
         return _make_route(
             category="automation",
             canonical_action=f"automation mouse_scroll {direction} {n}",
@@ -1939,6 +2163,14 @@ _REMINDER_LIST_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+_REMINDER_SNOOZE_RE = re.compile(
+    r"^(?:snooze|delay|postpone)\s+(?:(?:my|the)\s+)?(?:reminder|alarm|timer)\b.+",
+    re.IGNORECASE,
+)
+_REMINDER_RESCHEDULE_RE = re.compile(
+    r"^(?:reschedule|move|change)\s+(?:(?:my|the)\s+)?(?:reminder|alarm|timer)\b.+",
+    re.IGNORECASE,
+)
 _REMINDER_CANCEL_RE = re.compile(
     r"^(?:cancel|delete|remove|clear)\s+(?:(?:my\s+)?(?:reminders?|alarms?|timers?)\s+)?(?P<ref>.+)$",
     re.IGNORECASE,
@@ -1952,6 +2184,20 @@ _REMINDER_CANCEL_UNAMBIGUOUS_RE = re.compile(
 
 
 def _route_reminder_command(text: str) -> SimpleIntentRoute | None:
+    if _REMINDER_SNOOZE_RE.match(text):
+        return _make_route(
+            category="reminder",
+            canonical_action=f"reminder {text}",
+            normalized_text=text,
+            matched_rule="snooze_reminder",
+        )
+    if _REMINDER_RESCHEDULE_RE.match(text):
+        return _make_route(
+            category="reminder",
+            canonical_action=f"reminder {text}",
+            normalized_text=text,
+            matched_rule="reschedule_reminder",
+        )
     if _TIMER_RE.match(text):
         return _make_route(
             category="reminder",

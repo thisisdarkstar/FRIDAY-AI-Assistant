@@ -5,6 +5,7 @@ Download Tools - direct URL downloads plus query-to-download candidate resolutio
 from __future__ import annotations
 
 import logging
+import hashlib
 import mimetypes
 import os
 import re
@@ -38,6 +39,26 @@ DEFAULT_ALLOWED_FILE_EXTENSIONS = {
     "epub",
 }
 DEFAULT_ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "avif"}
+BLOCKED_DOWNLOAD_EXTENSIONS = {
+    "exe",
+    "dll",
+    "sys",
+    "bat",
+    "cmd",
+    "ps1",
+    "vbs",
+    "js",
+    "jse",
+    "wsf",
+    "msi",
+    "scr",
+    "com",
+    "pif",
+    "cpl",
+    "reg",
+    "lnk",
+    "hta",
+}
 REQUEST_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -113,6 +134,29 @@ def _is_html_response(content_type: str) -> bool:
     return lowered.startswith("text/html") or "application/xhtml+xml" in lowered
 
 
+def _validate_download_extension(
+    extension: Optional[str],
+    *,
+    expected_kind: Optional[str],
+    allowed_extensions: Optional[set[str]],
+    source: str,
+) -> Optional[str]:
+    ext = (extension or "").strip().lower().lstrip(".")
+    if not ext:
+        return None
+
+    if ext in BLOCKED_DOWNLOAD_EXTENSIONS:
+        return f"Blocked dangerous {source} type: {ext}"
+
+    if expected_kind == "image" and ext not in ALLOWED_IMAGE_EXTENSIONS:
+        return f"Blocked unsupported image type: {ext}"
+
+    if expected_kind == "file" and allowed_extensions and ext not in allowed_extensions:
+        return f"Blocked unsupported file type: {ext}"
+
+    return None
+
+
 def _max_download_bytes() -> int:
     return max(1, DEFAULT_DOWNLOAD_MAX_FILE_MB) * 1024 * 1024
 
@@ -179,17 +223,22 @@ def _validate_target(
 
     detected_ext = _extract_extension(urlparse(url).path)
 
+    extension_error = _validate_download_extension(
+        detected_ext,
+        expected_kind=expected_kind,
+        allowed_extensions=allowed_extensions,
+        source="URL",
+    )
+    if extension_error:
+        return extension_error
+
     if expected_kind == "image":
-        if detected_ext and detected_ext not in ALLOWED_IMAGE_EXTENSIONS:
-            return f"Blocked unsupported image type: {detected_ext}"
         if content_type and not content_type.lower().startswith("image/") and _is_html_response(content_type):
             return "Expected an image download but the URL resolved to an HTML page"
 
     if expected_kind == "file":
         if _is_html_response(content_type):
             return "Expected a file download but the URL resolved to an HTML page"
-        if allowed_extensions and detected_ext and detected_ext not in allowed_extensions:
-            return f"Blocked unsupported file type: {detected_ext}"
 
     return None
 
@@ -279,9 +328,19 @@ def download_file(
             filename=filename,
             content_type=content_type,
         )
+        filename_validation_error = _validate_download_extension(
+            _extract_extension(resolved_filename),
+            expected_kind=expected_kind,
+            allowed_extensions=allowed_extensions,
+            source="filename",
+        )
+        if filename_validation_error:
+            return {"success": False, "error": filename_validation_error}
+
         filepath = os.path.join(save_path, resolved_filename)
         downloaded = 0
         max_bytes = _max_download_bytes()
+        sha256 = hashlib.sha256()
 
         with open(filepath, "wb") as handle:
             for chunk in response.iter_content(chunk_size=8192):
@@ -295,16 +354,29 @@ def download_file(
                         "success": False,
                         "error": f"File exceeds the {DEFAULT_DOWNLOAD_MAX_FILE_MB} MB size limit",
                     }
+                sha256.update(chunk)
                 handle.write(chunk)
 
-        logger.info("Downloaded: %s", filepath)
+        digest = sha256.hexdigest()
+        logger.info(
+            "Downloaded path=%s final_url=%s content_type=%s size=%s sha256=%s source_query=%r",
+            filepath,
+            final_url,
+            content_type,
+            downloaded,
+            digest,
+            source_query,
+        )
         return {
             "success": True,
             "path": filepath,
             "filename": resolved_filename,
             "size": downloaded,
             "url": final_url,
+            "final_url": final_url,
             "content_type": content_type,
+            "mime": content_type,
+            "sha256": digest,
             "source_query": source_query,
         }
     except Exception as exc:

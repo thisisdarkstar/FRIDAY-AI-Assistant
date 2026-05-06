@@ -141,6 +141,25 @@ class VoiceApiTests(unittest.TestCase):
         self.assertEqual(data["reason"], "tts_not_active")
         mock_stop.assert_not_called()
 
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
+    @mock.patch("backend.core.tts.stop_current")
+    def test_voice_status_reports_last_ignored_transcript(self, mock_stop, _mock_status):
+        response = self.post_json("/api/voice/process", {
+            "transcription": "stop",
+            "sensitivity": 6,
+        })
+        self.assertEqual(response.status_code, 200)
+
+        status_response = self.client.get("/api/voice/status")
+        self.assertEqual(status_response.status_code, 200)
+        status = status_response.get_json()
+
+        self.assertEqual(status["last_ignored"]["raw_text"], "stop")
+        self.assertEqual(status["last_ignored"]["normalized_text"], "stop")
+        self.assertEqual(status["last_ignored"]["reason"], "tts_not_active")
+        self.assertIn("timestamp", status["last_ignored"])
+        mock_stop.assert_not_called()
+
     @mock.patch("backend.core.tts.speak")
     @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
     @mock.patch("backend.core.tts.stop_current")
@@ -174,8 +193,140 @@ class VoiceApiTests(unittest.TestCase):
             self.assertEqual(data["query"], "pause")
             self.assertEqual(data["response"], "Pressed SPACE.")
             fake_agent.process_envelope.assert_called_once_with("pause", source="voice")
-            _mock_speak.assert_called_once_with("Pressed SPACE.", voice="emma")
+            _mock_speak.assert_called_once_with("Pressed SPACE.", voice="emma", summarize=False)
             mock_stop.assert_not_called()
+        finally:
+            frontend._voice_agent = old_agent
+
+    @mock.patch("backend.core.tts.speak")
+    @mock.patch("backend.core.tts.stop_current")
+    def test_voice_process_pending_confirmation_accepts_short_no(self, mock_stop, mock_speak):
+        old_agent = frontend._voice_agent
+        fake_agent = mock.Mock()
+        fake_agent.has_pending_confirmation.return_value = True
+        fake_agent.has_pending_interaction.return_value = True
+        fake_agent.parse_confirmation_response.side_effect = FridayAgent.parse_confirmation_response
+        fake_agent.pending_interaction_snapshot.return_value = {
+            "type": "confirmation",
+            "choices": [{"id": "yes"}, {"id": "no"}],
+        }
+        fake_agent.process_envelope.return_value = {
+            "text": "Cancelled.",
+            "display": "Cancelled.",
+            "speech": "Cancelled.",
+            "intent": "cancelled",
+            "status": "completed",
+            "pending": None,
+            "requires_reply": False,
+            "interaction_type": None,
+            "choices": [],
+            "artifacts": [],
+        }
+        try:
+            frontend._voice_agent = fake_agent
+            response = self.post_json("/api/voice/process", {
+                "transcription": "no",
+                "sensitivity": 6,
+            })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertNotIn("ignored", data)
+            self.assertEqual(data["query"], "no")
+            self.assertEqual(data["response"], "Cancelled.")
+            fake_agent.process_envelope.assert_called_once_with("no", source="voice")
+            mock_stop.assert_not_called()
+            mock_speak.assert_called_once_with("Cancelled.", voice=None, summarize=False)
+        finally:
+            frontend._voice_agent = old_agent
+
+    @mock.patch("backend.core.tts.speak")
+    @mock.patch("backend.core.tts.get_status", return_value={"playing": False, "barge_in_active": False})
+    @mock.patch("backend.core.tts.stop_current")
+    def test_voice_process_pending_confirmation_routes_stop_to_agent_when_tts_is_inactive(
+        self,
+        mock_stop,
+        _mock_status,
+        mock_speak,
+    ):
+        old_agent = frontend._voice_agent
+        fake_agent = mock.Mock()
+        fake_agent.has_pending_confirmation.return_value = True
+        fake_agent.has_pending_interaction.return_value = True
+        fake_agent.parse_confirmation_response.side_effect = FridayAgent.parse_confirmation_response
+        fake_agent.pending_interaction_snapshot.return_value = {
+            "type": "confirmation",
+            "choices": [{"id": "yes"}, {"id": "no"}],
+        }
+        fake_agent.process_envelope.return_value = {
+            "text": "Cancelled.",
+            "display": "Cancelled.",
+            "speech": "Cancelled.",
+            "intent": "cancelled",
+            "status": "completed",
+            "pending": None,
+            "requires_reply": False,
+            "interaction_type": None,
+            "choices": [],
+            "artifacts": [],
+        }
+        try:
+            frontend._voice_agent = fake_agent
+            response = self.post_json("/api/voice/process", {
+                "transcription": "stop",
+                "sensitivity": 6,
+            })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertNotIn("ignored", data)
+            self.assertEqual(data["query"], "stop")
+            self.assertEqual(data["response"], "Cancelled.")
+            fake_agent.process_envelope.assert_called_once_with("stop", source="voice")
+            mock_stop.assert_not_called()
+            mock_speak.assert_called_once_with("Cancelled.", voice=None, summarize=False)
+        finally:
+            frontend._voice_agent = old_agent
+
+    @mock.patch("backend.core.tts.speak")
+    def test_voice_process_speaks_full_long_response(self, mock_speak):
+        old_agent = frontend._voice_agent
+        long_response = (
+            "Python was conceived by Guido van Rossum during the late 1980s and early 1990s. "
+            "He wanted to create a simple, easy-to-learn language for writing scripts for large projects. "
+            "Van Rossum named it after Monty Python's Flying Circus. "
+            "Python is still being actively developed and maintained today."
+        )
+        fake_agent = mock.Mock()
+        fake_agent.has_pending_confirmation.return_value = False
+        fake_agent.has_pending_interaction.return_value = False
+        fake_agent.process_envelope.return_value = {
+            "text": long_response,
+            "display": long_response,
+            "speech": long_response,
+            "intent": "chat",
+            "status": "completed",
+            "pending": None,
+            "requires_reply": False,
+            "interaction_type": None,
+            "choices": [],
+            "artifacts": [],
+        }
+        try:
+            frontend._voice_agent = fake_agent
+            response = self.post_json("/api/voice/process", {
+                "transcription": "tell me about python",
+                "sensitivity": 6,
+                "voice": "emma",
+            })
+
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["speech"], long_response)
+            mock_speak.assert_called_once_with(long_response, voice="emma", summarize=False)
         finally:
             frontend._voice_agent = old_agent
 

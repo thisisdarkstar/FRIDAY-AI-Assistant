@@ -164,6 +164,122 @@ def close_browser_tab() -> Dict[str, Any]:
     except Exception as e:
         return {"success": False, "error": str(e)}
 
+
+def reload_tab() -> Dict[str, Any]:
+    """Reload current browser tab or page (Ctrl+R)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('ctrl', 'r')
+        return {"success": True, "action": "reload_tab", "message": "Reloading page."}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def browser_back() -> Dict[str, Any]:
+    """Navigate back in the active browser or Explorer window (Alt+Left)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('alt', 'left')
+        return {"success": True, "action": "browser_back", "message": "Going back."}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def browser_forward() -> Dict[str, Any]:
+    """Navigate forward in the active browser or Explorer window (Alt+Right)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('alt', 'right')
+        return {"success": True, "action": "browser_forward", "message": "Going forward."}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def focus_address_bar() -> Dict[str, Any]:
+    """Focus the active browser or Explorer address bar (Ctrl+L)."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('ctrl', 'l')
+        return {"success": True, "action": "focus_address_bar", "message": "Address bar focused."}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def browser_find_text(query: str) -> Dict[str, Any]:
+    """Open in-page search and type a query (Ctrl+F)."""
+    query = (query or "").strip()
+    if not query:
+        return {"success": False, "error": "No page search text provided"}
+
+    try:
+        import pyautogui
+        pyautogui.hotkey('ctrl', 'f')
+        pyautogui.write(query)
+        return {
+            "success": True,
+            "action": "browser_find_text",
+            "query": query,
+            "message": f"Searching this page for {query}.",
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def copy_current_url() -> Dict[str, Any]:
+    """Copy the active browser or Explorer address bar URL/path."""
+    try:
+        import pyautogui
+        pyautogui.hotkey('ctrl', 'l')
+        pyautogui.hotkey('ctrl', 'c')
+
+        url = ""
+        try:
+            import pyperclip
+            url = (pyperclip.paste() or "").strip()
+        except Exception:
+            logger.debug("Clipboard read after copying current URL failed", exc_info=True)
+
+        result = {
+            "success": True,
+            "action": "copy_current_url",
+            "message": "Copied current page URL.",
+        }
+        if url:
+            result["url"] = url
+        return result
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def browser_zoom(direction: str = "in") -> Dict[str, Any]:
+    """Zoom the active browser page in, out, or reset page zoom."""
+    direction = (direction or "in").strip().lower()
+    shortcuts = {
+        "in": ("ctrl", "="),
+        "out": ("ctrl", "-"),
+        "reset": ("ctrl", "0"),
+    }
+    messages = {
+        "in": "Zooming in.",
+        "out": "Zooming out.",
+        "reset": "Resetting zoom.",
+    }
+    if direction not in shortcuts:
+        return {"success": False, "error": "Zoom direction must be in, out, or reset"}
+
+    try:
+        import pyautogui
+        pyautogui.hotkey(*shortcuts[direction])
+        return {
+            "success": True,
+            "action": "browser_zoom",
+            "direction": direction,
+            "message": messages[direction],
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
 def switch_browser_tab(direction: str = "next") -> Dict[str, Any]:
     """Switch to next/previous browser tab (Ctrl+Tab / Ctrl+Shift+Tab)."""
     try:

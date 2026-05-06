@@ -20,6 +20,20 @@ def _get_screenshot_path(filename: str = None) -> str:
     return os.path.join(SCREENSHOT_DIR, filename)
 
 
+def _list_screenshot_filenames() -> list[str]:
+    os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+    files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith(".png")]
+    files.sort(reverse=True)
+    return files
+
+
+def _filename_for_index(index: int) -> Optional[str]:
+    files = _list_screenshot_filenames()
+    if 1 <= index <= len(files):
+        return files[index - 1]
+    return None
+
+
 def take_screenshot(save_path: str = None) -> dict:
     """Take full screen screenshot."""
     try:
@@ -42,9 +56,7 @@ def take_screenshot(save_path: str = None) -> dict:
 def open_screenshot(filename: str = None) -> dict:
     """Open a screenshot file in default viewer."""
     try:
-        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
-        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
-        files.sort(reverse=True)
+        files = _list_screenshot_filenames()
         
         if not files:
             return {"success": False, "error": "No screenshots found"}
@@ -66,6 +78,18 @@ def open_screenshot(filename: str = None) -> dict:
         return {"success": False, "error": str(e)}
 
 
+def open_screenshot_index(index: int) -> dict:
+    """Open a screenshot by one-based recency index."""
+    try:
+        filename = _filename_for_index(int(index))
+        if not filename:
+            return {"success": False, "error": "Screenshot not found"}
+        return open_screenshot(filename)
+    except Exception as e:
+        logger.exception("Open screenshot by index error")
+        return {"success": False, "error": str(e)}
+
+
 def take_region_screenshot(x: int, y: int, width: int, height: int, save_path: str = None) -> dict:
     """Take screenshot of specific region."""
     try:
@@ -84,12 +108,70 @@ def take_region_screenshot(x: int, y: int, width: int, height: int, save_path: s
         return {"success": False, "error": str(e)}
 
 
+def describe_screen(
+    x: int = None,
+    y: int = None,
+    width: int = None,
+    height: int = None,
+) -> dict:
+    """Capture the screen or a region and return quick OCR-based context."""
+    try:
+        from PIL import ImageGrab
+
+        coords = (x, y, width, height)
+        region = None
+        bbox = None
+        if any(value is not None for value in coords):
+            if any(value is None for value in coords):
+                return {"success": False, "error": "Screen region needs x, y, width, and height"}
+            x_i, y_i, width_i, height_i = (int(x), int(y), int(width), int(height))
+            if width_i <= 0 or height_i <= 0:
+                return {"success": False, "error": "Screen region width and height must be positive"}
+            bbox = (x_i, y_i, x_i + width_i, y_i + height_i)
+            region = {"x": x_i, "y": y_i, "width": width_i, "height": height_i}
+
+        image = ImageGrab.grab(bbox=bbox)
+        image_width = getattr(image, "width", None) or getattr(image, "size", (0, 0))[0]
+        image_height = getattr(image, "height", None) or getattr(image, "size", (0, 0))[1]
+
+        ocr_text = ""
+        ocr_error = ""
+        try:
+            import pytesseract
+            from backend.tools.automation import _configure_tesseract_binary
+
+            _configure_tesseract_binary(pytesseract)
+            ocr_text = (pytesseract.image_to_string(image) or "").strip()
+        except Exception as exc:
+            ocr_error = str(exc)
+
+        snippet = " ".join(ocr_text.split())[:240]
+        if snippet:
+            message = f"Screen captured ({image_width} by {image_height}). Visible text: {snippet}"
+        elif ocr_error:
+            message = f"Screen captured ({image_width} by {image_height}), but OCR is unavailable."
+        else:
+            message = f"Screen captured ({image_width} by {image_height}). I couldn't read any visible text."
+
+        return {
+            "success": True,
+            "message": message,
+            "width": image_width,
+            "height": image_height,
+            "region": region,
+            "text": ocr_text,
+            "ocr_available": not bool(ocr_error),
+            "ocr_error": ocr_error,
+        }
+    except Exception as e:
+        logger.exception("Describe screen error")
+        return {"success": False, "error": str(e)}
+
+
 def list_screenshots() -> dict:
     """List all saved screenshots with details."""
     try:
-        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
-        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
-        files.sort(reverse=True)
+        files = _list_screenshot_filenames()
         
         file_details = []
         for i, f in enumerate(files):
@@ -120,9 +202,7 @@ def list_screenshots() -> dict:
 def delete_screenshot(filename: str = None) -> dict:
     """Delete a specific screenshot by filename or the most recent one."""
     try:
-        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
-        files = [f for f in os.listdir(SCREENSHOT_DIR) if f.endswith('.png')]
-        files.sort(reverse=True)
+        files = _list_screenshot_filenames()
         
         if not files:
             return {"success": False, "error": "No screenshots to delete"}
@@ -141,6 +221,18 @@ def delete_screenshot(filename: str = None) -> dict:
         return {"success": True, "deleted": filename, "message": "Screenshot deleted."}
     except Exception as e:
         logger.exception("Delete screenshot error")
+        return {"success": False, "error": str(e)}
+
+
+def delete_screenshot_index(index: int) -> dict:
+    """Delete a screenshot by one-based recency index."""
+    try:
+        filename = _filename_for_index(int(index))
+        if not filename:
+            return {"success": False, "error": "Screenshot not found"}
+        return delete_screenshot(filename)
+    except Exception as e:
+        logger.exception("Delete screenshot by index error")
         return {"success": False, "error": str(e)}
 
 

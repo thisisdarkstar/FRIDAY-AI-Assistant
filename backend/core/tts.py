@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from typing import Optional
 
@@ -769,9 +770,40 @@ class SpeechManager:
             except Exception as exc:
                 logger.debug("TTS barge-in pause after play failed: %s", exc)
 
-        # 120 s hard cap: guards against MUSIC_END never firing (e.g. corrupt audio)
-        if not self._playback_complete_event.wait(timeout=120):
-            logger.warning("[TTS Playback] Completion event timed out — assuming finished")
+        # 120 s hard cap per chunk: guards against MUSIC_END never firing (e.g.
+        # corrupt audio).  Completion events are global pygame events, so verify
+        # the mixer is no longer busy before accepting one; otherwise a stale
+        # end event from the previous chunk can make long responses skip ahead.
+        deadline = time.monotonic() + 120
+        while not request.cancel_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("[TTS Playback] Completion event timed out — assuming finished")
+                break
+
+            event_seen = self._playback_complete_event.wait(timeout=min(0.5, remaining))
+            still_busy = False
+            try:
+                still_busy = bool(pygame.mixer.get_init() and pygame.mixer.music.get_busy())
+            except Exception:
+                pass
+
+            with self._lock:
+                paused_for_barge_in = (
+                    self._barge_in_active
+                    and self._current_request is request
+                    and not request.cancel_event.is_set()
+                )
+
+            if event_seen:
+                self._playback_complete_event.clear()
+                if still_busy or paused_for_barge_in:
+                    continue
+                break
+
+            if not still_busy and not paused_for_barge_in:
+                break
+
         if request.cancel_event.is_set():
             try:
                 pygame.mixer.music.stop()
@@ -891,10 +923,27 @@ class SpeechManager:
     def get_status(self) -> dict:
         with self._lock:
             current_request = self._current_request
+            current_generation_request = self._current_generation_request
             current_provider = current_request.provider_used if current_request else None
             current_request_id = current_request.request_id if current_request else None
             current_text = current_request.text if current_request else None
-            echo_reference_parts = [part for part in (self._previous_request_text, current_text) if part] if current_text else []
+            current_generation_text = (
+                current_generation_request.text
+                if current_generation_request and not current_generation_request.cancel_event.is_set()
+                else None
+            )
+            echo_reference_parts = [
+                part for part in (self._previous_request_text, current_text, current_generation_text) if part
+            ]
+            queued_count = self._generation_queue.qsize() + self._playback_queue.qsize()
+            if current_generation_request and not current_generation_request.cancel_event.is_set():
+                queued_count += 1
+            playback_active = bool(
+                self._playing_event.is_set()
+                and current_request is not None
+                and not current_request.cancel_event.is_set()
+            )
+            speech_active = playback_active or queued_count > 0
             barge_in_active = bool(
                 self._barge_in_active
                 and current_request is not None
@@ -902,8 +951,8 @@ class SpeechManager:
             )
 
         return {
-            "playing": self.is_playing(),
-            "queued": self._generation_queue.qsize() + self._playback_queue.qsize(),
+            "playing": speech_active,
+            "queued": queued_count,
             "active_provider": current_provider,
             "current_request_id": current_request_id,
             "current_text": current_text,

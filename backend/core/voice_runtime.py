@@ -9,6 +9,7 @@ import os
 from typing import Callable
 
 from backend.core.stt import SpeechToText
+from backend.utils.voice_normalization import contains_wake_word
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,12 @@ class VoiceRuntime:
             if not text or confidence < threshold:
                 return
 
-            if trigger_word.lower() in text.lower():
+            sensitivity = int(os.getenv("VOICE_WAKE_SENSITIVITY", "6"))
+            wake_detected = contains_wake_word(text, sensitivity=sensitivity)
+            if not wake_detected and trigger_word and trigger_word.lower() != "friday":
+                wake_detected = trigger_word.lower() in text.lower()
+
+            if wake_detected:
                 logger.info("Wake trigger detected: %s (%.2f)", text, confidence)
                 triggered = True
                 self.wake_stt.stop()

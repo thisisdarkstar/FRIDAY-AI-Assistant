@@ -264,6 +264,54 @@ class TTSUtilityTests(unittest.TestCase):
         self.assertTrue(request.cancel_event.is_set())
         self.assertTrue(request.done_event.is_set())
 
+    def test_status_stays_playing_while_next_chunk_generates(self):
+        manager = SpeechManager()
+        previous = SpeechRequest(text="first chunk finished", voice_id="aria", provider_preference=None)
+        current_generation = SpeechRequest(text="next chunk generating", voice_id="aria", provider_preference=None)
+
+        with manager._lock:
+            manager._previous_request_text = previous.text
+            manager._current_generation_request = current_generation
+
+        status = manager.get_status()
+
+        self.assertTrue(status["playing"])
+        self.assertEqual(status["queued"], 1)
+        self.assertIn(previous.text, status["echo_reference_text"])
+        self.assertIn(current_generation.text, status["echo_reference_text"])
+
+    @mock.patch("backend.core.tts.pygame.mixer.get_init", return_value=True)
+    def test_play_file_ignores_stale_completion_event_while_music_busy(self, _mock_get_init):
+        manager = SpeechManager()
+        request = SpeechRequest(text="hello there", voice_id="aria", provider_preference="edge_fallback")
+        request.audio_path = "fake.wav"
+
+        class _FakePlaybackEvent:
+            def __init__(self):
+                self.wait_calls = 0
+                self.clear_calls = 0
+
+            def clear(self):
+                self.clear_calls += 1
+
+            def wait(self, timeout=None):
+                self.wait_calls += 1
+                return True
+
+        fake_event = _FakePlaybackEvent()
+        manager._playback_complete_event = fake_event
+
+        with mock.patch("backend.core.tts.os.path.exists", return_value=True), \
+             mock.patch("backend.core.tts.os.path.getsize", return_value=128), \
+             mock.patch("backend.core.tts.pygame.mixer.music.get_busy", side_effect=[False, True, False]), \
+             mock.patch("backend.core.tts.pygame.mixer.music.load") as mock_load, \
+             mock.patch("backend.core.tts.pygame.mixer.music.play") as mock_play:
+            manager._play_file(request)
+
+        mock_load.assert_called_once_with("fake.wav")
+        mock_play.assert_called_once()
+        self.assertEqual(fake_event.wait_calls, 2)
+
     @mock.patch("backend.core.tts.pygame.mixer.get_init", return_value=True)
     def test_barge_in_hold_pauses_and_resumes_same_request(self, _mock_get_init):
         manager = SpeechManager()

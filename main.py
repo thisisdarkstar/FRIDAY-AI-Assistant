@@ -83,11 +83,17 @@ def _is_stop_command(text: str) -> bool:
 
 def run_web_dashboard():
     """Run the FRIDAY web dashboard"""
+    from frontend import dashboard_bind_host, dashboard_bind_port, dashboard_url
+
+    host = dashboard_bind_host()
+    port = dashboard_bind_port()
+    url = dashboard_url(host, port)
+
     print("\n" + "="*50)
     print("FRIDAY AI - WEB DASHBOARD")
     print("="*50)
     print("\nStarting dashboard server...")
-    print("Opening http://localhost:5173 in your browser...")
+    print(f"Opening {url} in your browser...")
     print("Press Ctrl+C to stop\n")
     
     import threading
@@ -107,13 +113,13 @@ def run_web_dashboard():
         import logging
         log = logging.getLogger('werkzeug')
         log.setLevel(logging.WARNING)
-        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
+        app.run(host=host, port=port, debug=False, threaded=True)
     
     flask_thread = threading.Thread(target=start_server, daemon=True)
     flask_thread.start()
     time.sleep(2)
     
-    open_app_window('http://localhost:5173', new_window=True)
+    open_app_window(url, new_window=True)
     
     print("FRIDAY is now open! Press Ctrl+C to stop.\n")
     

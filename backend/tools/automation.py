@@ -138,18 +138,43 @@ def type_via_clipboard(text: str, restore_clipboard: bool = True) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def mouse_scroll(direction: str = "down", clicks: int = 500) -> dict:
+MAX_SCROLL_CLICKS = 1500
+DEFAULT_SCROLL_CLICKS = 500
+
+def mouse_scroll(direction: str = "down", clicks: int = DEFAULT_SCROLL_CLICKS) -> dict:
     """Scroll mouse wheel. direction='up'|'down', clicks=number of scroll steps."""
     try:
         import pyautogui
-        amount = clicks if direction.lower() == "up" else -clicks
+        normalized_direction = (direction or "down").strip().lower()
+        if normalized_direction not in {"up", "down"}:
+            return {"success": False, "error": "Scroll direction must be 'up' or 'down'"}
+
+        try:
+            requested_clicks = int(clicks)
+        except (TypeError, ValueError):
+            return {"success": False, "error": "Scroll clicks must be a number"}
+
+        bounded_clicks = max(1, min(MAX_SCROLL_CLICKS, requested_clicks))
+        amount = bounded_clicks if normalized_direction == "up" else -bounded_clicks
         pyautogui.scroll(amount)
-        return {"success": True, "action": "scroll", "direction": direction, "clicks": clicks}
+        return {
+            "success": True,
+            "action": "scroll",
+            "direction": normalized_direction,
+            "clicks": bounded_clicks,
+            "requested_clicks": requested_clicks,
+            "clamped": bounded_clicks != requested_clicks,
+        }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 
-def find_and_click(text: str, double_click: bool = False, right_click: bool = False) -> dict:
+def find_and_click(
+    text: str,
+    double_click: bool = False,
+    right_click: bool = False,
+    preview: bool = False,
+) -> dict:
     """Screenshot + OCR to find text on screen and click its center.
     Tries exact match first, then partial. Requires pytesseract + Tesseract binary."""
     search = (text or "").lower().strip()
@@ -179,15 +204,50 @@ def find_and_click(text: str, double_click: bool = False, right_click: bool = Fa
         if not candidates:
             return {"success": False, "error": f"'{text}' not found on screen"}
         idx = candidates[0]
-        x = data["left"][idx] + data["width"][idx] // 2
-        y = data["top"][idx] + data["height"][idx] // 2
+        left = int(data["left"][idx])
+        top = int(data["top"][idx])
+        width = int(data["width"][idx])
+        height = int(data["height"][idx])
+        confidence = float(data["conf"][idx])
+        x = left + width // 2
+        y = top + height // 2
+
+        if hasattr(pyautogui, "size"):
+            screen_width, screen_height = pyautogui.size()
+            if not (0 <= x < screen_width and 0 <= y < screen_height):
+                return {
+                    "success": False,
+                    "error": f"Target '{text}' is outside the visible screen bounds",
+                    "text": text,
+                    "x": x,
+                    "y": y,
+                    "screen_width": screen_width,
+                    "screen_height": screen_height,
+                }
+
+        candidate = {
+            "text": text,
+            "matched_text": data["text"][idx],
+            "confidence": confidence,
+            "x": x,
+            "y": y,
+            "box": {"left": left, "top": top, "width": width, "height": height},
+        }
+        if preview:
+            return {
+                "success": True,
+                "action": "find_click_preview",
+                "preview": True,
+                **candidate,
+            }
+
         if double_click:
             pyautogui.doubleClick(x, y)
         elif right_click:
             pyautogui.rightClick(x, y)
         else:
             pyautogui.click(x, y)
-        return {"success": True, "action": "find_click", "text": text, "x": x, "y": y}
+        return {"success": True, "action": "find_click", **candidate}
     except ImportError:
         return {"success": False, "error": "pytesseract not installed — run: pip install pytesseract"}
     except Exception as e:

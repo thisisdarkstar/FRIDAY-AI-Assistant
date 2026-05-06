@@ -658,6 +658,78 @@ class TestWindowTab:
         assert_routes_to(text, "window reload_tab")
 
     @pytest.mark.parametrize("text", [
+        "back",
+        "go back",
+        "browser back",
+        "back page",
+        "previous page",
+        "go back one page",
+    ])
+    def test_browser_back(self, text):
+        assert_routes_to(text, "window browser_back")
+
+    @pytest.mark.parametrize("text", [
+        "forward",
+        "go forward",
+        "browser forward",
+        "forward page",
+        "go forward one page",
+        "go to next page",
+    ])
+    def test_browser_forward(self, text):
+        assert_routes_to(text, "window browser_forward")
+
+    @pytest.mark.parametrize("text", [
+        "address bar",
+        "url bar",
+        "omnibox",
+        "focus address bar",
+        "open the address bar",
+        "select current url bar",
+        "go to address bar",
+    ])
+    def test_focus_address_bar(self, text):
+        assert_routes_to(text, "window focus_address_bar")
+
+    @pytest.mark.parametrize("text", [
+        "copy current url",
+        "copy page url",
+        "copy page link",
+        "copy this link",
+        "copy address",
+        "copy browser url",
+    ])
+    def test_copy_current_url(self, text):
+        assert_routes_to(text, "window copy_current_url")
+
+    @pytest.mark.parametrize("text", [
+        "find on page cats",
+        "find in this page cats",
+        "find on this page for cats",
+        "search this page for cats",
+        "search current tab cats",
+        "find cats on this page",
+        "search for cats in current tab",
+    ])
+    def test_find_on_page(self, text):
+        assert_routes_to(text, "window browser_find_text cats")
+
+    def test_generic_find_query_does_not_route_to_page_find(self):
+        assert_not_routes_to("find python docs", "browser_find_text")
+
+    @pytest.mark.parametrize("text,action", [
+        ("zoom in", "window browser_zoom in"),
+        ("increase zoom", "window browser_zoom in"),
+        ("zoom out", "window browser_zoom out"),
+        ("decrease zoom", "window browser_zoom out"),
+        ("reset zoom", "window browser_zoom reset"),
+        ("zoom reset", "window browser_zoom reset"),
+        ("reset page zoom", "window browser_zoom reset"),
+    ])
+    def test_browser_zoom(self, text, action):
+        assert_routes_to(text, action)
+
+    @pytest.mark.parametrize("text", [
         "next tab", "go to the next tab", "switch to next tab",
         "go to next tab", "go to next time",
     ])
@@ -691,6 +763,17 @@ class TestWindowTab:
 # ════════════════════════════════════════════════════════════════════
 
 class TestWindowApp:
+
+    @pytest.mark.parametrize("text", [
+        "what window am I on",
+        "what app am I using",
+        "which window is active",
+        "what is the focused window",
+        "tell me the current app",
+        "current window",
+    ])
+    def test_get_active_window(self, text):
+        assert_routes_to(text, "window get_active_window")
 
     @pytest.mark.parametrize("text", [
         "minimize this window", "minimize window", "minimize",
@@ -747,6 +830,17 @@ class TestWindowApp:
 class TestScreenshot:
 
     @pytest.mark.parametrize("text", [
+        "describe screen",
+        "describe my screen",
+        "read the screen",
+        "summarize the screen",
+        "what is on my screen",
+        "what can you see on my screen",
+    ])
+    def test_describe_screen(self, text):
+        assert_routes_to(text, "screenshot describe_screen")
+
+    @pytest.mark.parametrize("text", [
         "take a screenshot", "screenshot", "capture screen",
         "capture the screen", "take a screen capture",
         "grab a screenshot", "snap a screenshot",
@@ -774,6 +868,15 @@ class TestScreenshot:
     def test_open_latest_screenshot(self, text):
         assert_routes_to(text, "screenshot open_latest_screenshot")
 
+    @pytest.mark.parametrize("text,index", [
+        ("open screenshot 2", "2"),
+        ("open the screenshot number 3", "3"),
+        ("show the first screenshot", "1"),
+        ("view second screenshot", "2"),
+    ])
+    def test_open_screenshot_by_index(self, text, index):
+        assert_routes_to(text, f"screenshot open_screenshot_index {index}")
+
     @pytest.mark.parametrize("text", [
         "close the viewer", "close screenshot viewer",
         "close the screenshot viewer",
@@ -787,6 +890,15 @@ class TestScreenshot:
     ])
     def test_delete_screenshot(self, text):
         assert_routes_to(text, "screenshot delete_screenshot")
+
+    @pytest.mark.parametrize("text,index", [
+        ("delete screenshot 2", "2"),
+        ("delete the screenshot number 3", "3"),
+        ("remove the first screenshot", "1"),
+        ("clear second screenshot", "2"),
+    ])
+    def test_delete_screenshot_by_index(self, text, index):
+        assert_routes_to(text, f"screenshot delete_screenshot_index {index}")
 
     @pytest.mark.parametrize("text", [
         "delete all screenshots", "remove all screenshots",
@@ -967,6 +1079,15 @@ class TestAutomation:
         ("save", "ctrl+s"),
         ("select all", "ctrl+a"),
         ("find", "ctrl+f"),
+        ("command palette", "ctrl+shift+p"),
+        ("open command palette", "ctrl+shift+p"),
+        ("quick open", "ctrl+p"),
+        ("go to file", "ctrl+p"),
+        ("open integrated terminal", "ctrl+`"),
+        ("toggle integrated terminal", "ctrl+`"),
+        ("toggle sidebar", "ctrl+b"),
+        ("format document", "shift+alt+f"),
+        ("format code", "shift+alt+f"),
         ("show desktop", "win+d"),
         ("task manager", "ctrl+shift+esc"),
         ("open task manager", "ctrl+shift+esc"),
@@ -1012,6 +1133,10 @@ class TestAutomation:
         ("press ctrl+c", "ctrl+c"),
         ("press ctrl z", "ctrl+z"),
         ("press ctrl shift esc", "ctrl+shift+esc"),
+        ("press ctrl shift p", "ctrl+shift+p"),
+        ("press ctrl p", "ctrl+p"),
+        ("press ctrl b", "ctrl+b"),
+        ("press shift alt f", "shift+alt+f"),
         ("press win d", "win+d"),
         ("press space", "space"),
         ("press spacebar", "space"),
@@ -1886,6 +2011,15 @@ class TestReminders:
     def test_list_reminders(self, text):
         assert_routes_to(text, "reminder list")
 
+    @pytest.mark.parametrize("text,fragment", [
+        ("snooze reminder meeting for 10 minutes", "reminder snooze reminder meeting"),
+        ("delay alarm medicine by 5 minutes", "reminder delay alarm medicine"),
+        ("reschedule reminder meeting to 5pm", "reminder reschedule reminder meeting"),
+        ("move timer workout to 6pm", "reminder move timer workout"),
+    ])
+    def test_snooze_or_reschedule_reminder(self, text, fragment):
+        assert_routes_to(text, fragment)
+
     @pytest.mark.parametrize("text,ref_fragment", [
         ("cancel reminder call John",    "call john"),
         ("delete reminder meeting",      "meeting"),
@@ -2040,8 +2174,8 @@ class TestGUIAutomation:
     # ── n in scroll is parsed correctly ──
     def test_scroll_down_default_steps(self):
         actions = _routes("scroll down")
-        assert any("mouse_scroll down 3" in a for a in actions), (
-            f"scroll down default should be 3 steps, got {actions}"
+        assert any("mouse_scroll down 500" in a for a in actions), (
+            f"scroll down default should be 500 steps, got {actions}"
         )
 
     def test_scroll_up_explicit_steps(self):

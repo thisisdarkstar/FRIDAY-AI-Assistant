@@ -1,8 +1,10 @@
 from unittest import mock
+from types import SimpleNamespace
 
 import frontend
 
 from backend.utils.env_file import mask_secret, read_env_values, update_env_values
+from backend.utils.friday_logging import request_context
 
 
 def _write_headers():
@@ -38,6 +40,36 @@ def test_mask_secret_does_not_expose_full_value():
     assert mask_secret("sk-1234567890") == "sk-1...7890"
     assert mask_secret("short") == "****"
     assert mask_secret("") == ""
+
+
+def test_agent_response_payload_includes_timing() -> None:
+    payload = frontend._agent_response_payload(
+        None,
+        "open chrome",
+        {
+            "text": "Opening chrome.",
+            "intent": "open_app chrome",
+            "source": "voice",
+            "request_id": "req-payload",
+            "timing": {"process_ms": 1.2, "envelope_ms": 0.3, "total_ms": 1.5},
+        },
+    )
+
+    assert payload["source"] == "voice"
+    assert payload["request_id"] == "req-payload"
+    assert payload["timing"]["process_ms"] == 1.2
+    assert payload["timing"]["total_ms"] == 1.5
+
+
+def test_agent_response_payload_falls_back_to_current_request_id() -> None:
+    with request_context(request_id="req-current"):
+        payload = frontend._agent_response_payload(
+            None,
+            "open chrome",
+            {"text": "Opening chrome.", "intent": "open_app chrome"},
+        )
+
+    assert payload["request_id"] == "req-current"
 
 
 def test_settings_get_masks_api_key(monkeypatch, tmp_path):
@@ -126,6 +158,27 @@ def test_health_endpoint_returns_diagnostics(monkeypatch, tmp_path):
     assert "tesseract" in data
     assert "audio_ducking" in data
     assert "voice_state" in data
+    assert "voice" in data
+    assert "last_ignored" in data["voice"]
+    assert "runtime" in data
+    assert data["runtime"]["env_exists"] is True
+    assert "tools" in data
+    assert data["tools"]["missing_schemas"] == []
+    assert data["tools"]["with_schema"] == data["tools"]["total"]
+    assert "reminders" in data
+    assert {"pending_count", "fired_count", "total_count"} <= set(data["reminders"])
+    assert "runtime" in data["tts"]
+    assert "current_text" not in data["tts"]["runtime"]
+    assert "echo_reference_text" not in data["tts"]["runtime"]
+
+
+def test_dashboard_server_defaults_to_localhost(monkeypatch):
+    monkeypatch.delenv("FRIDAY_DASHBOARD_HOST", raising=False)
+    monkeypatch.delenv("FRIDAY_DASHBOARD_PORT", raising=False)
+
+    assert frontend.dashboard_bind_host() == "127.0.0.1"
+    assert frontend.dashboard_bind_port() == 5173
+    assert frontend.dashboard_url("0.0.0.0", 5173) == "http://localhost:5173"
 
 
 def test_delete_all_screenshots_api_requires_confirmation():
@@ -159,6 +212,160 @@ def test_delete_all_screenshots_api_runs_after_confirmation():
     assert data["success"] is True
     assert data["deleted"] == 2
     delete_all.assert_called_once()
+
+
+def test_volume_post_uses_dispatcher(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={"success": True, "volume": 42, "message": "Volume set to 42%"})
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/volume", json={"level": 42}, headers=_write_headers())
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["volume"] == 42
+    dispatch.assert_called_once_with("system adjust_volume", level=42)
+
+
+def test_brightness_post_uses_dispatcher(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={"success": True, "brightness": 61, "message": "Brightness set to 61%"})
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/brightness", json={"level": 61}, headers=_write_headers())
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["brightness"] == 61
+    dispatch.assert_called_once_with("system adjust_brightness", level=61)
+
+
+def test_download_result_api_uses_dispatcher_and_search_cache(monkeypatch):
+    client = frontend.create_app().test_client()
+    fake_agent = SimpleNamespace(
+        _last_search_results=[{"title": "Manual", "href": "https://example.com/manual.pdf"}],
+        _last_downloaded_path=None,
+    )
+    set_cache = mock.Mock()
+    dispatch = mock.Mock(
+        return_value={"success": True, "filename": "manual.pdf", "path": "C:/Downloads/manual.pdf"}
+    )
+
+    monkeypatch.setattr(frontend.app, "_friday_agent", fake_agent, raising=False)
+    monkeypatch.setattr("backend.tools.downloader.get_download_cache", lambda: [])
+    monkeypatch.setattr("backend.tools.downloader.set_download_cache", set_cache)
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/results/1/download", json={}, headers=_write_headers())
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["path"] == "C:/Downloads/manual.pdf"
+    assert fake_agent._last_downloaded_path == "C:/Downloads/manual.pdf"
+    set_cache.assert_called_once_with(fake_agent._last_search_results)
+    dispatch.assert_called_once_with("download download_from_cache", index=1)
+
+
+def test_search_api_uses_dispatcher(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={
+        "success": True,
+        "query": "python",
+        "kind": "web",
+        "results": [{"title": "Python", "url": "https://example.com"}],
+    })
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post(
+        "/api/search",
+        json={"query": "python", "kind": "web", "max_results": 3},
+        headers=_write_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["count"] == 1
+    dispatch.assert_called_once_with("search search", query="python", kind="web", max_results=3)
+
+
+def test_open_result_api_uses_dispatcher(monkeypatch):
+    client = frontend.create_app().test_client()
+    fake_agent = SimpleNamespace(
+        _last_search_results=[{"title": "Python", "url": "https://example.com"}],
+    )
+    dispatch = mock.Mock(return_value={"success": True})
+
+    monkeypatch.setattr(frontend.app, "_friday_agent", fake_agent, raising=False)
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/results/1/open", json={}, headers=_write_headers())
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["url"] == "https://example.com"
+    dispatch.assert_called_once_with("open_url", url="https://example.com")
+
+
+def test_open_screenshot_index_uses_dispatcher(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={"success": True, "message": "Opened screenshot."})
+
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/screenshots/1/open", json={}, headers=_write_headers())
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    dispatch.assert_called_once_with("screenshot open_screenshot_index", index=1)
+
+
+def test_delete_screenshot_index_requires_confirmation(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={"success": True})
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/screenshots/1/delete", json={}, headers=_write_headers())
+
+    assert response.status_code == 409
+    data = response.get_json()
+    assert data["requires_confirmation"] is True
+    dispatch.assert_not_called()
+
+
+def test_delete_screenshot_index_uses_dispatcher_after_confirmation(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={"success": True, "deleted": "shot-1.png"})
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post(
+        "/api/screenshots/1/delete",
+        json={"confirmed": True},
+        headers=_write_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    dispatch.assert_called_once_with("screenshot delete_screenshot_index", index=1, confirmed=True)
+
+
+def test_camera_quick_action_uses_dispatcher(monkeypatch):
+    client = frontend.create_app().test_client()
+    dispatch = mock.Mock(return_value={"success": True})
+    monkeypatch.setattr(frontend, "_dispatch_tool_for_api", dispatch)
+
+    response = client.post("/api/action/camera", json={}, headers=_write_headers())
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    dispatch.assert_called_once_with("open_app camera")
 
 
 def test_quick_action_requires_post():
@@ -263,29 +470,30 @@ def test_command_confirmed_answers_pending_interaction(monkeypatch):
     assert fake_agent.calls == [("yes", "text")]
 
 
-def test_command_confirmed_uses_agent_deterministic_handler(monkeypatch):
+def test_command_confirmed_without_pending_does_not_bypass_confirmation(monkeypatch):
     from backend.agent.friday_agent import FridayAgent
 
     agent = FridayAgent()
-    calls = []
+    delete_tool = agent.dispatcher.registry.get("delete_screenshot")
+    assert delete_tool is not None
 
-    def fake_handle(routes, confirmed=False):
-        calls.append(([route.canonical_action for route in routes], confirmed))
-        return "Cancelled all pending reminders."
+    delete_tool.function = mock.Mock(side_effect=AssertionError("delete_screenshot should not execute"))
 
-    monkeypatch.setattr(agent, "_handle_deterministic_routes", fake_handle)
     monkeypatch.setattr(frontend.app, "_friday_agent", agent, raising=False)
     monkeypatch.setattr(frontend, "_voice_agent", None)
     client = frontend.create_app().test_client()
 
     response = client.post(
         "/api/command",
-        json={"query": "cancel all reminders", "confirmed": True},
+        json={"query": "delete screenshot", "confirmed": True},
         headers=_write_headers(),
     )
 
     assert response.status_code == 200
     data = response.get_json()
     assert data["success"] is True
-    assert data["response"] == "Cancelled all pending reminders."
-    assert calls == [(["reminder cancel all reminders"], True)]
+    assert data["status"] == "needs_input"
+    assert data["requires_reply"] is True
+    assert data["interaction_type"] == "confirmation"
+    assert agent.has_pending_confirmation()
+    delete_tool.function.assert_not_called()

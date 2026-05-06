@@ -5,7 +5,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from backend.agent.friday_agent import FridayAgent
+from backend.core.assistant_state import AssistantStateStore
 from backend.core.model import ClassificationDetail, action_matches_prompt
+from backend.utils.friday_logging import request_context
 
 
 def test_friday_agent_executes_polite_system_command(monkeypatch) -> None:
@@ -42,6 +44,109 @@ def test_friday_agent_routes_bing_search(monkeypatch) -> None:
 
     assert "dispatch:search bing_search python tutorial" in response
     assert intent == "search bing_search python tutorial"
+
+
+def test_repeat_last_command_replays_safe_repeatable_action(monkeypatch, tmp_path) -> None:
+    agent = FridayAgent()
+    agent.assistant_state = AssistantStateStore(tmp_path / "assistant_state.json")
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return f"dispatch:{action}"
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    first_response, first_intent = agent.process("open chrome", return_intent=True)
+    repeat_response, repeat_intent = agent.process("repeat last command", return_intent=True)
+
+    assert first_response == "dispatch:open_app chrome"
+    assert first_intent == "open_app chrome"
+    assert repeat_intent == "daily_workflow"
+    assert repeat_response == "Repeating: open chrome. dispatch:open_app chrome"
+    assert calls == [
+        ("open_app chrome", {}),
+        ("open_app chrome", {}),
+    ]
+
+
+def test_repeat_last_command_refuses_non_repeatable_action(monkeypatch, tmp_path) -> None:
+    agent = FridayAgent()
+    agent.assistant_state = AssistantStateStore(tmp_path / "assistant_state.json")
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return "Window closed."
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    close_response, close_intent = agent.process("close window", return_intent=True)
+    repeat_response, repeat_intent = agent.process("repeat last command", return_intent=True)
+
+    assert close_response == "Window closed."
+    assert close_intent == "window close_window"
+    assert repeat_intent == "daily_workflow"
+    assert repeat_response == "I do not have a safe command to repeat yet."
+    assert calls == [("window close_window", {})]
+
+
+def test_action_plan_preview_waits_for_confirmation(monkeypatch, tmp_path) -> None:
+    agent = FridayAgent()
+    agent.assistant_state = AssistantStateStore(tmp_path / "assistant_state.json")
+    calls = []
+
+    def fake_dispatch(action, **kwargs):
+        calls.append((action, kwargs))
+        return f"dispatch:{action}"
+
+    monkeypatch.setattr(agent.dispatcher, "dispatch", fake_dispatch)
+
+    response, intent = agent.process("preview open chrome and take a screenshot", return_intent=True)
+    pending = agent.pending_interaction_snapshot()
+
+    assert intent == "daily_workflow"
+    assert "Plan preview:" in response
+    assert "1. open chrome" in response
+    assert "2. take screenshot" in response
+    assert pending["type"] == "action_plan_confirmation"
+    assert pending["payload"]["actions"] == ["open_app chrome", "screenshot take_screenshot"]
+    assert calls == []
+
+    response, intent = agent.process("run plan", return_intent=True)
+
+    assert intent == "plan_confirmed"
+    assert "dispatch:open_app chrome" in response
+    assert "dispatch:screenshot take_screenshot" in response
+    assert calls == [
+        ("open_app chrome", {}),
+        ("screenshot take_screenshot", {}),
+    ]
+
+
+def test_action_plan_preview_does_not_bypass_destructive_confirmation(monkeypatch) -> None:
+    import backend.tools.screenshot as screenshot
+
+    agent = FridayAgent()
+
+    def fail_delete(*args, **kwargs):
+        raise AssertionError("delete_screenshot should not execute from plan preview confirmation")
+
+    monkeypatch.setattr(screenshot, "delete_screenshot", fail_delete)
+
+    response, intent = agent.process("preview delete screenshot", return_intent=True)
+
+    assert intent == "daily_workflow"
+    assert "Plan preview:" in response
+    assert agent.pending_interaction_snapshot()["type"] == "action_plan_confirmation"
+
+    response, intent = agent.process("yes", return_intent=True)
+    pending = agent.pending_interaction_snapshot()
+
+    assert intent == "plan_confirmed"
+    assert "confirmation" in response.lower()
+    assert pending["type"] == "confirmation"
+    assert pending["payload"]["action"] == "screenshot delete_screenshot"
 
 
 def test_friday_agent_routes_download_query(monkeypatch) -> None:
@@ -90,6 +195,103 @@ def test_friday_agent_download_result_requires_saved_candidates(monkeypatch) -> 
     response = agent.process("download the second one")
 
     assert "no recent search results" in response.lower()
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("open", "What would you like me to open?"),
+        ("close", "What would you like me to close?"),
+        ("delete", "What would you like me to delete?"),
+        ("type", "What would you like me to type?"),
+        ("write", "What would you like me to write?"),
+    ],
+)
+def test_ambiguous_single_word_commands_ask_for_clarification(monkeypatch, query, expected) -> None:
+    agent = FridayAgent()
+    monkeypatch.setattr(agent.dispatcher, "dispatch", MagicMock(side_effect=AssertionError("dispatcher should not run")))
+    monkeypatch.setattr(agent, "_handle_with_llm", MagicMock(side_effect=AssertionError("LLM fallback should not run")))
+
+    response, intent = agent.process(query, return_intent=True)
+
+    assert response == expected
+    assert intent == "daily_workflow"
+
+
+def test_download_that_without_saved_candidates_asks_for_context(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._last_download_candidates = []
+    agent._mem.last_download_candidates = []
+    monkeypatch.setattr(agent.dispatcher, "dispatch", MagicMock(side_effect=AssertionError("dispatcher should not run")))
+    monkeypatch.setattr(agent, "_handle_with_llm", MagicMock(side_effect=AssertionError("LLM fallback should not run")))
+
+    response, intent = agent.process("download that", return_intent=True)
+
+    assert "saved search result" in response
+    assert intent == "daily_workflow"
+
+
+def test_command_discovery_lists_pending_choices(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._pending_confirmation = "screenshot delete_screenshot"
+    monkeypatch.setattr(agent.dispatcher, "dispatch", MagicMock(side_effect=AssertionError("dispatcher should not run")))
+    monkeypatch.setattr(agent, "_handle_with_llm", MagicMock(side_effect=AssertionError("LLM fallback should not run")))
+
+    response, intent = agent.process("what can I say here", return_intent=True)
+
+    assert intent == "daily_workflow"
+    assert "You can say:" in response
+    assert "Yes" in response
+    assert "No" in response
+
+
+def test_command_discovery_includes_contextual_result_commands(monkeypatch) -> None:
+    agent = FridayAgent()
+    agent._last_search_results = [{"title": "One", "url": "https://example.com"}]
+    agent._last_download_candidates = [{"index": 1, "title": "File", "url": "https://example.com/a.pdf"}]
+    monkeypatch.setattr(agent.dispatcher, "dispatch", MagicMock(side_effect=AssertionError("dispatcher should not run")))
+    monkeypatch.setattr(agent, "_handle_with_llm", MagicMock(side_effect=AssertionError("LLM fallback should not run")))
+
+    response, intent = agent.process("voice help", return_intent=True)
+
+    assert intent == "daily_workflow"
+    assert "open result 1" in response
+    assert "download result 1" in response
+    assert "take a screenshot" in response
+
+
+def test_command_discovery_includes_active_window_suggestions(monkeypatch) -> None:
+    agent = FridayAgent()
+    tool = agent.dispatcher.registry.get("get_active_window")
+    assert tool is not None
+    monkeypatch.setattr(
+        tool,
+        "function",
+        lambda: {"success": True, "title": "Google Chrome - Docs", "width": 1280, "height": 720},
+    )
+    monkeypatch.setattr(agent, "_handle_with_llm", MagicMock(side_effect=AssertionError("LLM fallback should not run")))
+
+    response, intent = agent.process("what can I say here", return_intent=True)
+
+    assert intent == "daily_workflow"
+    assert "open a new tab" in response
+    assert "next tab" in response
+
+
+def test_voice_speech_text_keeps_full_long_general_response() -> None:
+    agent = FridayAgent()
+    text = (
+        "Python was conceived by Guido van Rossum during the late 1980s and early 1990s. "
+        "He wanted to create a simple, easy-to-learn language for writing scripts for large projects. "
+        "Van Rossum named it after Monty Python's Flying Circus. "
+        "Python is still being actively developed and maintained today."
+    )
+
+    speech = agent._voice_speech_text(text)
+
+    assert speech == text
+    assert "He wanted to create" in speech
+    assert "Python is still being actively developed" in speech
 
 
 def test_pending_confirmation_negative_does_not_match_do_it(monkeypatch) -> None:
@@ -155,6 +357,59 @@ def test_write_file_confirmation_prompt_names_file_not_content() -> None:
     assert "new text" not in response
 
 
+def test_delete_file_confirmation_prompt_includes_preview(monkeypatch, tmp_path) -> None:
+    from backend.tools import files
+
+    safe_root = tmp_path / "safe"
+    target = safe_root / "folder"
+    target.mkdir(parents=True)
+    (target / "note.txt").write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(files, "_safe_roots", lambda: [safe_root.resolve()])
+    monkeypatch.setattr(files, "_BLOCKED_SEGMENTS", ())
+
+    agent = FridayAgent()
+    action = f'files delete_file file_path="{target.as_posix()}" recursive=true'
+
+    response = agent._dispatch_or_legacy(action)
+
+    assert response is not None
+    assert "confirmation" in response.lower()
+    assert "folder with 1 direct item(s) and 1 total item(s)" in response
+    assert "note.txt" in response
+    assert target.exists()
+    pending = agent.pending_interaction_snapshot()
+    assert pending is not None
+    assert pending["payload"]["action"] == action
+    assert pending["payload"]["tool_name"] == "delete_file"
+    assert pending["payload"]["preview"]["is_dir"] is True
+    assert pending["payload"]["preview"]["child_count"] == 1
+
+
+def test_confirmed_delete_file_runs_through_dispatcher(monkeypatch, tmp_path) -> None:
+    from backend.tools import files
+
+    safe_root = tmp_path / "safe"
+    target = safe_root / "note.txt"
+    target.parent.mkdir(parents=True)
+    target.write_text("delete me", encoding="utf-8")
+    monkeypatch.setattr(files, "_safe_roots", lambda: [safe_root.resolve()])
+    monkeypatch.setattr(files, "_BLOCKED_SEGMENTS", ())
+
+    agent = FridayAgent()
+    action = f'files delete_file file_path="{target.as_posix()}"'
+    prompt = agent._dispatch_or_legacy(action)
+
+    assert prompt is not None
+    assert agent.has_pending_confirmation()
+
+    response, intent = agent.process("yes", return_intent=True)
+
+    assert intent == "confirmed"
+    assert "Could not delete" not in response
+    assert not target.exists()
+    assert not agent.has_pending_interaction()
+
+
 def test_what_are_you_waiting_for_repeats_pending_choices() -> None:
     agent = FridayAgent()
     agent._handle_confirmation_required(
@@ -178,6 +433,20 @@ def test_response_envelope_marks_pending_interaction() -> None:
     assert envelope["requires_reply"] is True
     assert envelope["interaction_type"] == "confirmation"
     assert envelope["choices"][0]["id"] == "yes"
+
+
+def test_response_envelope_reports_agent_timing(monkeypatch) -> None:
+    agent = FridayAgent()
+    monkeypatch.setattr(agent.dispatcher, "dispatch", lambda action: f"dispatch:{action}")
+
+    with request_context(request_id="req-agent"):
+        envelope = agent.process_envelope("open chrome", source="voice")
+
+    assert envelope["text"] == "dispatch:open_app chrome"
+    assert envelope["source"] == "voice"
+    assert envelope["request_id"] == "req-agent"
+    assert {"process_ms", "envelope_ms", "total_ms"} <= set(envelope["timing"])
+    assert envelope["timing"]["total_ms"] >= envelope["timing"]["process_ms"] >= 0
 
 
 def test_unified_confirmation_session_executes_confirmed(monkeypatch) -> None:
@@ -485,11 +754,20 @@ def test_legacy_screenshot_actions_use_dispatcher(monkeypatch, legacy_action, di
         ("close_browser_tab", "window close_browser_tab"),
         ("list_windows", "window list_windows"),
         ("get_active_window", "window get_active_window"),
+        ("reload_tab", "window reload_tab"),
+        ("browser_back", "window browser_back"),
+        ("browser_forward", "window browser_forward"),
+        ("focus_address_bar", "window focus_address_bar"),
+        ("copy_current_url", "window copy_current_url"),
         ("window close_browser_tab", "window close_browser_tab"),
         ("window switch_browser_tab previous", "window switch_browser_tab previous"),
         ("switch_browser_tab next", "window switch_browser_tab next"),
         ("window switch_to_browser_tab 3", "window switch_to_browser_tab 3"),
         ("switch_to_browser_tab 2", "window switch_to_browser_tab 2"),
+        ("window browser_find_text cats", "window browser_find_text cats"),
+        ("browser_find_text cats", "window browser_find_text cats"),
+        ("window browser_zoom reset", "window browser_zoom reset"),
+        ("browser_zoom reset", "window browser_zoom reset"),
         ("move_window 10 20", "window move_window 10 20"),
         ("resize_window 800 600", "window resize_window 800 600"),
         ("window open_new_browser_tab", "window open_new_browser_tab"),
@@ -516,6 +794,53 @@ def test_legacy_window_actions_use_dispatcher(monkeypatch, legacy_action, dispat
 
     assert agent._execute_action(legacy_action) == "Window dispatched."
     assert calls == [(dispatcher_action, {"confirmed": False})]
+
+
+def test_active_window_query_routes_and_formats_result(monkeypatch) -> None:
+    agent = FridayAgent()
+    tool = agent.dispatcher.registry.get("get_active_window")
+    assert tool is not None
+
+    monkeypatch.setattr(
+        tool,
+        "function",
+        lambda: {
+            "success": True,
+            "title": "Notepad",
+            "x": 10,
+            "y": 20,
+            "width": 640,
+            "height": 480,
+        },
+    )
+
+    response, intent = agent.process("what window am I on", return_intent=True)
+
+    assert intent == "window get_active_window"
+    assert response == "Active window: Notepad (640 by 480)."
+
+
+def test_describe_screen_routes_through_dispatcher(monkeypatch) -> None:
+    agent = FridayAgent()
+    tool = agent.dispatcher.registry.get("describe_screen")
+    assert tool is not None
+
+    monkeypatch.setattr(
+        tool,
+        "function",
+        lambda: {
+            "success": True,
+            "message": "Screen captured (800 by 600). Visible text: Hello Friday",
+            "text": "Hello Friday",
+            "width": 800,
+            "height": 600,
+        },
+    )
+
+    response, intent = agent.process("what is on my screen", return_intent=True)
+
+    assert intent == "screenshot describe_screen"
+    assert response == "Screen captured (800 by 600). Visible text: Hello Friday"
 
 
 @pytest.mark.parametrize(
@@ -614,14 +939,20 @@ def test_process_polishes_multiple_dispatcher_responses(monkeypatch):
 
 
 def test_automation_click_responses_hide_coordinates(monkeypatch):
-    import backend.tools.automation as automation
-
     agent = FridayAgent()
+    click_tool = agent.dispatcher.registry.get("mouse_click")
+    find_tool = agent.dispatcher.registry.get("find_and_click")
+    assert click_tool is not None
+    assert find_tool is not None
 
-    monkeypatch.setattr(automation, "mouse_click", lambda x=None, y=None: {"success": True, "x": x, "y": y})
     monkeypatch.setattr(
-        automation,
-        "find_and_click",
+        click_tool,
+        "function",
+        lambda x=None, y=None: {"success": True, "x": x, "y": y},
+    )
+    monkeypatch.setattr(
+        find_tool,
+        "function",
         lambda text, **kwargs: {"success": True, "text": text, "x": 304, "y": 40},
     )
 
@@ -692,14 +1023,14 @@ def test_automation_copy_does_not_require_confirmation(monkeypatch):
 
 
 def test_legacy_automation_fallback_confirms_destructive_keys(monkeypatch):
-    import backend.tools.automation as automation
-
     agent = FridayAgent()
+    press_tool = agent.dispatcher.registry.get("press_key")
+    assert press_tool is not None
     calls = []
 
     monkeypatch.setattr(
-        automation,
-        "press_key",
+        press_tool,
+        "function",
         lambda key: calls.append(key) or {"success": True, "key": key},
     )
 
@@ -710,18 +1041,18 @@ def test_legacy_automation_fallback_confirms_destructive_keys(monkeypatch):
 
 
 def test_legacy_automation_failures_use_friendly_response(monkeypatch):
-    import backend.tools.automation as automation
-
     agent = FridayAgent()
+    press_tool = agent.dispatcher.registry.get("press_key")
+    assert press_tool is not None
 
     monkeypatch.setattr(
-        automation,
-        "press_key",
+        press_tool,
+        "function",
         lambda key: {"success": False, "error": "pyautogui unavailable"},
     )
 
     assert agent._handle_automation("press_key enter") == (
-        "I couldn't complete that: pyautogui unavailable."
+        "Could not press key: pyautogui unavailable"
     )
 
 
@@ -843,6 +1174,30 @@ def test_ambiguous_reminder_cancel_asks_which_one(monkeypatch):
     assert cancelled == ["bbb222"]
 
 
+def test_snooze_reminder_reschedules_matching_pending_reminder(monkeypatch):
+    import backend.tools.reminders as reminders
+
+    agent = FridayAgent()
+    rescheduled = []
+    monkeypatch.setattr(
+        reminders,
+        "list_reminders",
+        lambda: [{"id": "aaa111", "message": "team meeting", "fire_at": "2099-01-01T09:00:00"}],
+    )
+
+    def fake_reschedule(reminder_id, fire_at):
+        rescheduled.append((reminder_id, fire_at))
+        return {"id": reminder_id, "message": "team meeting", "fire_at": fire_at.isoformat()}
+
+    monkeypatch.setattr(reminders, "reschedule_reminder", fake_reschedule)
+
+    response, intent = agent.process("snooze reminder meeting for 10 minutes", return_intent=True)
+
+    assert intent == "reminder snooze reminder meeting for 10 minutes"
+    assert response.startswith("Snoozed reminder: team meeting. New time:")
+    assert rescheduled[0][0] == "aaa111"
+
+
 def test_remember_downloaded_path_keeps_session_memory_aligned():
     agent = FridayAgent()
     original_path = agent._mem.last_downloaded_path
@@ -921,19 +1276,17 @@ def test_legacy_system_confirmed_power_actions_use_dispatcher(monkeypatch):
 
 
 def test_legacy_system_control_failures_use_friendly_response(monkeypatch):
-    import backend.tools.system as system
-
-    agent = FridayAgent.__new__(FridayAgent)
-    monkeypatch.setattr(system, "get_volume_level", lambda: 30)
-    monkeypatch.setattr(
-        system,
-        "adjust_volume",
-        lambda level: {"success": False, "error": "audio device unavailable"},
-    )
+    agent = FridayAgent()
+    volume_tool = agent.dispatcher.registry.get("increase_volume")
+    assert volume_tool is not None
+    monkeypatch.setattr(volume_tool, "function", lambda amount=10: {
+        "success": False,
+        "error": "audio device unavailable",
+    })
 
     result = agent._handle_system("increase volume")
 
-    assert result == "I couldn't complete that: audio device unavailable."
+    assert result == "Could not increase volume: audio device unavailable"
 
 
 def test_legacy_clipboard_write_accepts_bool_result(monkeypatch):

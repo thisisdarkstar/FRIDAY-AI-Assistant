@@ -8,8 +8,7 @@ Covers:
   - Markdown fence stripping
   - Step / dependency parsing from plan text
   - Provider config generation (openai client, smolagents)
-  - Live plan call (skipped if LM Studio not reachable)
-  - Live build call — simple Python snippet (skipped if LM Studio not reachable)
+  - Live plan/build calls (opt-in via FRIDAY_RUN_LIVE_LLM_TESTS=1)
 """
 
 from __future__ import annotations
@@ -31,9 +30,16 @@ def _lm_studio_reachable() -> bool:
         return False
 
 
+_RUN_LIVE_LLM_TESTS = os.getenv("FRIDAY_RUN_LIVE_LLM_TESTS", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
 _LIVE = pytest.mark.skipif(
-    not _lm_studio_reachable(),
-    reason="LM Studio not running on localhost:1234 — skipping live LLM tests",
+    not _RUN_LIVE_LLM_TESTS or not _lm_studio_reachable(),
+    reason="Live LLM tests are opt-in; set FRIDAY_RUN_LIVE_LLM_TESTS=1 with LM Studio running",
 )
 
 
@@ -499,7 +505,7 @@ class TestExecuteCode:
 
 
 # ---------------------------------------------------------------------------
-# Live LLM tests (skipped when LM Studio is not running)
+# Live LLM tests (opt-in because local models can be CPU/GPU intensive)
 # ---------------------------------------------------------------------------
 
 class TestLiveLLM:

@@ -17,6 +17,13 @@ def test_assistant_state_records_events_and_artifacts(tmp_path) -> None:
         response="Found results",
         intent="search",
         status="completed",
+        source="voice",
+        request_id="req-test",
+    )
+    store.record_repeatable_action(
+        query="search python docs",
+        response="Found results",
+        intent="search search python docs",
     )
     store.record_artifact("search", {"query": "python docs", "count": 3}, label="python docs")
 
@@ -24,7 +31,10 @@ def test_assistant_state_records_events_and_artifacts(tmp_path) -> None:
 
     assert snapshot["active_task"] == "work_setup"
     assert snapshot["events"][0]["query"] == "search python docs"
+    assert snapshot["events"][0]["source"] == "voice"
+    assert snapshot["events"][0]["request_id"] == "req-test"
     assert snapshot["last_action"]["intent"] == "search"
+    assert snapshot["last_repeatable_action"]["intent"] == "search search python docs"
     assert snapshot["artifacts"][0]["kind"] == "search"
 
 

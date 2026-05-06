@@ -71,6 +71,13 @@ class ToolDispatcher:
             "system adjust_volume 50"
             "search query='python tutorial'"
         """
+        result = self.dispatch_result(action_line, **kwargs)
+        if result is None:
+            return None
+        return self._format_dispatch_result(result)
+
+    def dispatch_result(self, action_line: str, **kwargs) -> Optional[ToolResult]:
+        """Execute a command string and return the structured tool result."""
         action_line = action_line.strip()
         if not action_line:
             return None
@@ -93,12 +100,12 @@ class ToolDispatcher:
                 
                 tool = self.registry.get(tool_name)
                 if tool:
-                    return self._execute_tool(tool, remaining_args, **kwargs)
+                    return self._execute_tool_result(tool, remaining_args, **kwargs)
 
         # 3. Direct tool lookup (e.g. "take_screenshot")
         tool = self.registry.get(cmd)
         if tool:
-            return self._execute_tool(tool, args_str, **kwargs)
+            return self._execute_tool_result(tool, args_str, **kwargs)
 
         # 4. Fallback: try to find a tool that starts with the command or is close
         # (This is for legacy compatibility with the LLM's preferred formats)
@@ -107,26 +114,21 @@ class ToolDispatcher:
                 tool = self.registry.get(name)
                 if tool:
                     remaining = action_line[len(name):].strip()
-                    return self._execute_tool(tool, remaining, **kwargs)
+                    return self._execute_tool_result(tool, remaining, **kwargs)
 
         logger.warning("[ToolDispatcher] No tool found for: %s", action_line)
         return None
 
     def _execute_tool(self, tool: Tool, args_str: str, **kwargs) -> str:
+        result = self._execute_tool_result(tool, args_str, **kwargs)
+        return self._format_dispatch_result(result)
+
+    def _execute_tool_result(self, tool: Tool, args_str: str, **kwargs) -> ToolResult:
         """
         Parse arguments and run the tool through the standard pipeline.
         Includes retry logic for transient failures.
         """
         started_at = time.perf_counter()
-
-        # Enforcement: confirmation
-        if tool.requires_confirmation and not kwargs.get("confirmed"):
-            logger.info(
-                "[ToolDispatcher] Confirmation required name=%s category=%s",
-                tool.name,
-                tool.category,
-            )
-            return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
 
         # Argument parsing
         # For now, we support simple positional extraction or keyword parsing
@@ -146,7 +148,8 @@ class ToolDispatcher:
                 tool.category,
                 exc.errors(),
             )
-            return self._format_validation_error(tool, final_args, exc)
+            message = self._format_validation_error(tool, final_args, exc)
+            return ToolResult(success=False, output=message, error=message, data={"tool": tool.name})
         except Exception as exc:
             logger.warning(
                 "[ToolDispatcher] Argument validation failed name=%s category=%s error=%s",
@@ -154,7 +157,16 @@ class ToolDispatcher:
                 tool.category,
                 exc,
             )
-            return self._format_validation_error(tool, final_args, exc)
+            message = self._format_validation_error(tool, final_args, exc)
+            return ToolResult(success=False, output=message, error=message, data={"tool": tool.name})
+
+        if tool.requires_confirmation and not kwargs.get("confirmed"):
+            logger.info(
+                "[ToolDispatcher] Confirmation required name=%s category=%s",
+                tool.name,
+                tool.category,
+            )
+            return self._confirmation_result(tool, args_str, final_args)
 
         if self._requires_runtime_confirmation(tool, final_args) and not kwargs.get("confirmed"):
             logger.info(
@@ -163,7 +175,7 @@ class ToolDispatcher:
                 tool.category,
                 args_str,
             )
-            return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
+            return self._confirmation_result(tool, args_str, final_args)
 
         attempts = MAX_RETRY_ATTEMPTS if getattr(tool, "retryable", False) else 1
         result: ToolResult | None = None
@@ -196,10 +208,61 @@ class ToolDispatcher:
                 tool.name,
                 tool.category,
             )
-            return f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
+            return self._confirmation_result(tool, args_str, final_args)
 
         self._remember_artifacts(tool, final_args, result)
-        return self._format_result(tool, final_args, result)
+        message = self._format_result(tool, final_args, result)
+        return ToolResult(
+            success=result.success,
+            output=message,
+            data=result.data,
+            error=result.error,
+            needs_confirmation=result.needs_confirmation,
+        )
+
+    def _confirmation_result(
+        self,
+        tool: Tool,
+        args_str: str,
+        final_args: Dict[str, Any] | None = None,
+    ) -> ToolResult:
+        token = f"CONFIRMATION_REQUIRED:{tool.name}:{args_str}"
+        data = {"tool": tool.name, "args": args_str}
+        preview = self._confirmation_preview(tool, final_args or {})
+        if preview:
+            data["preview"] = preview
+        return ToolResult(
+            success=False,
+            output=token,
+            error="Confirmation required",
+            needs_confirmation=True,
+            data=data,
+        )
+
+    def _confirmation_preview(self, tool: Tool, final_args: Dict[str, Any]) -> Dict[str, Any] | None:
+        if tool.name == "delete_file":
+            file_path = str(final_args.get("file_path") or "").strip()
+            if not file_path:
+                return None
+            try:
+                from backend.tools.files import preview_delete_file
+
+                return preview_delete_file(file_path)
+            except Exception:
+                logger.debug("[ToolDispatcher] Could not build delete preview", exc_info=True)
+                return None
+        return None
+
+    def _format_dispatch_result(self, result: ToolResult | None) -> Optional[str]:
+        if result is None:
+            return None
+        if result.needs_confirmation and result.output:
+            return result.output
+        if result.output:
+            return result.output
+        if result.success:
+            return "Done."
+        return result.error or "Action failed."
 
     def _parse_args(self, tool: Tool, args_str: str) -> Dict[str, Any]:
         """
@@ -363,6 +426,15 @@ class ToolDispatcher:
     def _format_result(self, tool: Tool, final_args: Dict[str, Any], result: ToolResult) -> str:
         """Format a ToolResult for FRIDAY's user-facing response path."""
         if result.success:
+            if tool.name == "get_active_window":
+                payload = result.data if isinstance(result.data, dict) else {}
+                title = clean_action_label(payload.get("title") or "")
+                if title:
+                    width = payload.get("width")
+                    height = payload.get("height")
+                    if width and height:
+                        return f"Active window: {title} ({width} by {height})."
+                    return f"Active window: {title}."
             return result.output or "Done."
 
         error = result.error or result.output or "Unknown error"

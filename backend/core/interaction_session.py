@@ -114,11 +114,22 @@ class InteractionSession:
             self._pending = pending
         return pending
 
-    def set_confirmation(self, prompt: str, action: str, *, tool_name: str = "", args: str = "") -> PendingInteraction:
+    def set_confirmation(
+        self,
+        prompt: str,
+        action: str,
+        *,
+        tool_name: str = "",
+        args: str = "",
+        preview: Any | None = None,
+    ) -> PendingInteraction:
+        payload = {"action": action, "tool_name": tool_name, "args": args}
+        if preview is not None:
+            payload["preview"] = preview
         return self.set(
             "confirmation",
             prompt,
-            payload={"action": action, "tool_name": tool_name, "args": args},
+            payload=payload,
             choices=[
                 InteractionChoice("yes", "Yes", tuple(sorted(CONFIRMATION_AFFIRMATIVE)), "Continue"),
                 InteractionChoice("no", "No", tuple(sorted(CONFIRMATION_NEGATIVE)), "Cancel"),

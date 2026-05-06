@@ -10,15 +10,14 @@ This module provides the main agent that orchestrates all capabilities:
 
 import os
 import logging
-import json
 import re
 import shlex
-from typing import Dict, Any, Optional, List, Union
+import time
+from typing import Dict, Any, Optional, List
 
 from backend.utils.intent_router import (
     SimpleIntentRoute,
     route_simple_intents,
-    FRIDAY_SLEEP_PHRASES,
     is_negated_command,
 )
 from backend.utils.voice_phrases import (
@@ -32,80 +31,74 @@ from backend.utils.response_formatting import (
     join_action_responses as _format_join_action_responses,
     polish_action_response as _format_polish_action_response,
 )
+from backend.utils.friday_logging import get_request_id
+from backend.agent.constants import (
+    CONFIRMATION_TOOL_LABELS as _CONFIRMATION_TOOL_LABELS,
+    CONVERSATIONAL_MODES as _CONVERSATIONAL_MODES,
+    ORDINAL_INDEX as _ORDINAL_INDEX,
+)
+from backend.agent.workflows.screenshots import (
+    dispatch_legacy_screenshot_action as _workflow_dispatch_legacy_screenshot_action,
+    handle_screenshot as _workflow_handle_screenshot,
+    list_screenshots_summary as _workflow_list_screenshots_summary,
+)
+from backend.agent.workflows.local_io import (
+    handle_clipboard as _workflow_handle_clipboard,
+    handle_download as _workflow_handle_download,
+    handle_files as _workflow_handle_files,
+)
+from backend.agent.workflows.search import (
+    handle_realtime as _workflow_handle_realtime,
+    handle_search_request as _workflow_handle_search_request,
+    handle_youtube as _workflow_handle_youtube,
+)
+from backend.agent.workflows.code import (
+    clean_code_paste_prompt as _workflow_clean_code_paste_prompt,
+    code_preview as _workflow_code_preview,
+    code_request_prefers_file as _workflow_code_request_prefers_file,
+    code_request_prefers_paste as _workflow_code_request_prefers_paste,
+    handle_code as _workflow_handle_code,
+    handle_code_file as _workflow_handle_code_file,
+    handle_code_paste as _workflow_handle_code_paste,
+)
+from backend.agent.workflows.daily import (
+    handle_memory_recall as _workflow_handle_memory_recall,
+    handle_reminder as _workflow_handle_reminder,
+    handle_time as _workflow_handle_time,
+    handle_weather as _workflow_handle_weather,
+)
+from backend.agent.workflows.system import (
+    dispatch_legacy_system_action as _workflow_dispatch_legacy_system_action,
+    handle_system as _workflow_handle_system,
+)
+from backend.agent.workflows.automation import (
+    dispatch_legacy_automation_action as _workflow_dispatch_legacy_automation_action,
+    handle_automation as _workflow_handle_automation,
+)
+from backend.agent.workflows.app_control import (
+    dispatch_legacy_app_action as _workflow_dispatch_legacy_app_action,
+    dispatch_legacy_window_action as _workflow_dispatch_legacy_window_action,
+)
+from backend.agent.workflows.writing import (
+    generate_for_typing as _workflow_generate_for_typing,
+    handle_content as _workflow_handle_content,
+)
+from backend.agent.workflows.brain import (
+    action_matches_query as _workflow_action_matches_query,
+    dispatch_brain_detail as _workflow_dispatch_brain_detail,
+    dispatch_or_legacy as _workflow_dispatch_or_legacy,
+    execute_action as _workflow_execute_action,
+    execute_canonical_brain_action as _workflow_execute_canonical_brain_action,
+    handle_brain_actions as _workflow_handle_brain_actions,
+    handle_with_llm as _workflow_handle_with_llm,
+    validate_llm_actions as _workflow_validate_llm_actions,
+)
 
 logger = logging.getLogger(__name__)
 
 # Module-level store so both the voice agent and text agent share state.
 # Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
 _last_meaningful_response: str = ""
-
-SAFE_BRAIN_ACTION_PREFIXES = (
-    "open_app ",
-    "close_app ",
-    "system ",
-    "system_info ",
-    "realtime ",
-    "google search ",
-    "bing search ",
-    "youtube search ",
-    "download ",
-    "window ",
-    "screenshot ",
-    "code ",
-    "clipboard ",
-    "automation ",
-    "files ",
-    "FRIDAY_SLEEP",
-)
-
-# Action prefixes that are conversational — never passed to tool handlers
-NON_EXECUTABLE_PREFIXES = (
-    "general ",
-    "chat ",
-    "capability_query ",
-)
-
-# Brain modes that are purely conversational (no action to execute)
-_CONVERSATIONAL_MODES = frozenset({
-    "greeting",
-    "conversational_query",
-    "conversational_reference",
-})
-
-# Brain modes that should return the capabilities list directly
-_CAPABILITY_MODES = frozenset({"capability_query"})
-
-# Regex for detecting capability questions in LLM validation
-_CAPABILITY_QUERY_RE = re.compile(
-    r"\b(?:what\s+can\s+you|list\s+your|your\s+capabilities|what\s+do\s+you\s+do)\b"
-)
-
-# Single source of truth — imported from intent_router
-_SLEEP_PHRASES = FRIDAY_SLEEP_PHRASES
-_ORDINAL_INDEX = {
-    "first": 1,
-    "1st": 1,
-    "second": 2,
-    "2nd": 2,
-    "third": 3,
-    "3rd": 3,
-    "fourth": 4,
-    "4th": 4,
-    "fifth": 5,
-    "5th": 5,
-}
-
-_CONFIRMATION_TOOL_LABELS = {
-    "shutdown_pc": "shut down this computer",
-    "restart_pc": "restart this computer",
-    "write_file": "overwrite {target}",
-    "delete_file": "delete {target}",
-    "delete_screenshot": "delete the latest screenshot",
-    "delete_all_screenshots": "delete all screenshots",
-    "cancel_all_reminders": "cancel all pending reminders",
-    "press_key": "press {target}",
-    "press_hotkey": "press {target}",
-}
 
 class FridayAgent:
     """
@@ -338,10 +331,64 @@ class FridayAgent:
                     break
         return target.strip().strip("'\"")
 
-    def _confirmation_prompt(self, tool_name: str, args: str = "") -> str:
+    def _confirmation_preview_data(self, tool_name: str, args: str = "") -> Optional[Dict[str, Any]]:
+        if tool_name != "delete_file":
+            return None
+
+        target = self._confirmation_target(tool_name, args)
+        if not target:
+            return None
+
+        try:
+            from backend.tools.files import preview_delete_file
+
+            return preview_delete_file(target)
+        except Exception:
+            logger.debug("Could not build confirmation preview for %s", tool_name, exc_info=True)
+            return None
+
+    @staticmethod
+    def _format_confirmation_preview(preview: Optional[Dict[str, Any]]) -> str:
+        if not preview:
+            return ""
+
+        if not preview.get("success"):
+            error = str(preview.get("error") or "").strip()
+            return f" Preview failed: {error}." if error else ""
+
+        if preview.get("is_dir"):
+            direct_count = int(preview.get("child_count") or 0)
+            total_entries = int(preview.get("total_entries") or 0)
+            sample_children = [
+                str(name).strip()
+                for name in (preview.get("sample_children") or [])
+                if str(name).strip()
+            ][:3]
+            detail = (
+                f" Preview: folder with {direct_count} direct item(s) "
+                f"and {total_entries} total item(s)"
+            )
+            if sample_children:
+                detail += f", including {', '.join(sample_children)}"
+            return f"{detail}."
+
+        size = preview.get("size")
+        if isinstance(size, int):
+            return f" Preview: file size is {size} byte(s)."
+        return ""
+
+    def _confirmation_prompt(
+        self,
+        tool_name: str,
+        args: str = "",
+        *,
+        preview: Optional[Dict[str, Any]] = None,
+    ) -> str:
         action_label = self._describe_confirmation_action(tool_name, args)
+        preview_text = self._format_confirmation_preview(preview)
         return (
-            f"I can {action_label}, but I need your confirmation first. "
+            f"I can {action_label}, but I need your confirmation first."
+            f"{preview_text} "
             "Say yes to continue, or no to cancel."
         )
 
@@ -363,8 +410,15 @@ class FridayAgent:
         payload = raw_result[len("CONFIRMATION_REQUIRED:"):].strip()
         tool_name, _, args = payload.partition(":")
         tool_name = tool_name.strip()
-        prompt = self._confirmation_prompt(tool_name, args)
-        self.interactions.set_confirmation(prompt, pending_action, tool_name=tool_name, args=args)
+        preview = self._confirmation_preview_data(tool_name, args)
+        prompt = self._confirmation_prompt(tool_name, args, preview=preview)
+        self.interactions.set_confirmation(
+            prompt,
+            pending_action,
+            tool_name=tool_name,
+            args=args,
+            preview=preview,
+        )
         return prompt
 
     def _is_chat_intent(self, intent_name: str) -> bool:
@@ -387,6 +441,71 @@ class FridayAgent:
         except Exception as exc:
             logger.debug("[FridayAgent] Could not commit interaction to memory: %s", exc)
 
+    def _remember_repeatable_action(self, user_input: str, response: str, intent_name: str) -> None:
+        if not self._is_repeatable_intent(intent_name):
+            return
+        if self.pending_interaction_snapshot():
+            return
+        try:
+            self.assistant_state.record_repeatable_action(
+                query=user_input,
+                response=response,
+                intent=intent_name,
+            )
+        except Exception as exc:
+            logger.debug("[FridayAgent] Could not record repeatable action: %s", exc)
+
+    def _is_repeatable_intent(self, intent_name: str) -> bool:
+        if not intent_name or self._is_chat_intent(intent_name) or intent_name == "daily_workflow":
+            return False
+
+        allowed_exact = {
+            "screenshot take_screenshot",
+            "screenshot take_and_open_screenshot",
+            "screenshot describe_screen",
+            "screenshot open_latest_screenshot",
+            "screenshot list_screenshots",
+            "system get_time",
+            "system system_info summary",
+            "system system_info cpu",
+            "system system_info memory",
+            "system system_info battery",
+            "window get_active_window",
+            "window focus_address_bar",
+            "window copy_current_url",
+            "clipboard read_clipboard",
+            "clipboard clipboard_history",
+        }
+        allowed_prefixes = (
+            "open_app ",
+            "open_url ",
+            "search ",
+            "download download_from_query ",
+            "download find_download_candidates ",
+            "screenshot open_screenshot_index ",
+            "system adjust_volume ",
+            "system increase_volume",
+            "system decrease_volume",
+            "system adjust_brightness ",
+            "system increase_brightness",
+            "system decrease_brightness",
+            "system get_weather ",
+            "window switch_browser_tab ",
+            "window switch_to_browser_tab ",
+            "window open_new_browser_tab",
+            "window get_active_window",
+            "window reload_tab",
+            "window browser_back",
+            "window browser_forward",
+            "window browser_find_text ",
+            "window browser_zoom ",
+        )
+
+        actions = [part.strip() for part in intent_name.split(",") if part.strip()]
+        if not actions:
+            return False
+        return all(action in allowed_exact or action.startswith(allowed_prefixes) for action in actions)
+
     def clear_pending_interaction(self) -> None:
         self.interactions.clear()
 
@@ -401,6 +520,21 @@ class FridayAgent:
         pending = self.interactions.get(include_expired=True)
         if not pending:
             return None
+
+        if self._normalize_confirmation_text(user_input) in {
+            "what can i say",
+            "what can i say here",
+            "what should i say",
+            "what are my options",
+            "show voice commands",
+            "voice commands",
+            "voice help",
+            "command help",
+        }:
+            response = self._command_discovery_response()
+            if return_intent:
+                return response, "daily_workflow"
+            return response
 
         if self._normalize_confirmation_text(user_input) in {
             "what are you waiting for",
@@ -445,6 +579,28 @@ class FridayAgent:
             self._remember_interaction(user_input, response, "cancelled")
             if return_intent:
                 return response, "cancelled"
+            return response
+
+        if pending.interaction_type == "action_plan_confirmation":
+            actions = [
+                str(action).strip()
+                for action in (pending.payload.get("actions") or [])
+                if str(action).strip()
+            ]
+            self.clear_pending_interaction()
+
+            if resolution.cancelled:
+                response = "Cancelled. I won't run that plan."
+                self._remember_interaction(user_input, response, "plan_cancelled")
+                if return_intent:
+                    return response, "plan_cancelled"
+                return response
+
+            response = self._execute_action_plan(actions)
+            response = self._polish_action_response(response)
+            self._remember_interaction(user_input, response, "plan_confirmed")
+            if return_intent:
+                return response, "plan_confirmed"
             return response
 
         if pending.interaction_type == "code_destination":
@@ -511,7 +667,15 @@ class FridayAgent:
             return f"Please choose: {', '.join(labels)}."
         return pending.prompt or "Please answer the pending question."
 
-    def build_response_envelope(self, user_input: str, response: str, intent_name: str) -> Dict[str, Any]:
+    def build_response_envelope(
+        self,
+        user_input: str,
+        response: str,
+        intent_name: str,
+        *,
+        source: str = "text",
+        request_id: str = "",
+    ) -> Dict[str, Any]:
         pending = self.pending_interaction_snapshot()
         response_text = str(response or "")
         status = "completed"
@@ -525,6 +689,9 @@ class FridayAgent:
         choices = list(pending.get("choices", [])) if pending else []
         speech = self._voice_speech_text(response_text, status=status)
         artifacts = self._current_artifacts_for_response(intent_name)
+        current_request_id = request_id or get_request_id()
+        if current_request_id == "-":
+            current_request_id = ""
 
         envelope = {
             "text": response_text,
@@ -532,6 +699,8 @@ class FridayAgent:
             "speech": speech,
             "intent": intent_name,
             "status": status,
+            "source": source,
+            "request_id": current_request_id,
             "pending": pending,
             "requires_reply": status == "needs_input",
             "interaction_type": pending.get("type") if pending else None,
@@ -544,6 +713,8 @@ class FridayAgent:
             response=response_text,
             intent=intent_name,
             status=status,
+            source=source,
+            request_id=current_request_id,
         )
         for artifact in artifacts:
             if artifact.get("source") == "state":
@@ -556,8 +727,24 @@ class FridayAgent:
         return envelope
 
     def process_envelope(self, user_input: str, source: str = "text") -> Dict[str, Any]:
+        request_id = get_request_id()
+        started_at = time.perf_counter()
         response, intent_name = self.process(user_input, source=source, return_intent=True)
-        return self.build_response_envelope(user_input, response, intent_name)
+        processed_at = time.perf_counter()
+        envelope = self.build_response_envelope(
+            user_input,
+            response,
+            intent_name,
+            source=source,
+            request_id=request_id,
+        )
+        finished_at = time.perf_counter()
+        envelope["timing"] = {
+            "process_ms": round((processed_at - started_at) * 1000, 2),
+            "envelope_ms": round((finished_at - processed_at) * 1000, 2),
+            "total_ms": round((finished_at - started_at) * 1000, 2),
+        }
+        return envelope
 
     def _voice_speech_text(self, text: str, *, status: str = "completed") -> str:
         cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
@@ -565,10 +752,27 @@ class FridayAgent:
             return ""
         if status == "needs_input":
             return cleaned
-        if len(cleaned) <= 240:
+
+        # Voice responses are already a curated speech channel.  Do not clip
+        # normal long answers to the first sentence here; that made playback
+        # appear to stop after one line even though TTS was working correctly.
+        if "```" in cleaned or re.search(
+            r"\b(?:def|class|function|const|let|var|import|return)\b",
+            cleaned,
+        ):
+            try:
+                from backend.core.tts import prepare_text_for_tts
+
+                return prepare_text_for_tts(cleaned, summarize=True)
+            except Exception:
+                return "The code is ready. Say 'read the full response' if you'd like to hear the details."
+
+        try:
+            from backend.core.tts import clean_for_tts
+
+            return clean_for_tts(cleaned)
+        except Exception:
             return cleaned
-        first = re.split(r"(?<=[.!?])\s+", cleaned, maxsplit=1)[0].strip()
-        return first if 20 <= len(first) <= 240 else cleaned[:237].rstrip() + "..."
 
     def _current_artifacts_for_response(self, intent_name: str) -> List[Dict[str, Any]]:
         artifacts: List[Dict[str, Any]] = []
@@ -711,6 +915,7 @@ class FridayAgent:
                 logger.debug("[process] Stored last_meaningful_response (%d chars)", len(response))
 
             self._remember_interaction(user_input, response, intent_name)
+            self._remember_repeatable_action(user_input, response, intent_name)
 
             if return_intent:
                 return response, intent_name
@@ -755,6 +960,42 @@ class FridayAgent:
             return None
 
         if text in {
+            "what can i say",
+            "what can i say here",
+            "what should i say",
+            "what are my options",
+            "show voice commands",
+            "voice commands",
+            "voice help",
+            "command help",
+        }:
+            return self._command_discovery_response()
+
+        plan_query = self._extract_plan_preview_query(text)
+        if plan_query:
+            plan_response = self._preview_action_plan(plan_query)
+            if plan_response is not None:
+                return plan_response
+
+        ambiguous_prompts = {
+            "open": "What would you like me to open?",
+            "close": "What would you like me to close?",
+            "delete": "What would you like me to delete?",
+            "remove": "What would you like me to remove?",
+            "type": "What would you like me to type?",
+            "write": "What would you like me to write?",
+        }
+        if text in ambiguous_prompts:
+            return ambiguous_prompts[text]
+
+        if text in {"download that", "download it", "download this"}:
+            if not self._last_download_candidates and self._mem.last_download_candidates:
+                self._sync_agent_state_from_memory()
+            if self._last_download_candidates:
+                return "Which saved result should I download? Say download result 1, 2, or 3."
+            return "I need a saved search result first. Search for something, then say download result 1."
+
+        if text in {
             "what are you waiting for",
             "what are you waiting on",
             "repeat the question",
@@ -771,6 +1012,18 @@ class FridayAgent:
             return str(pending.get("prompt") or "I'm waiting for your reply.")
 
         if text in {
+            "repeat last command",
+            "repeat the last command",
+            "repeat last action",
+            "repeat that",
+            "do that again",
+            "do it again",
+            "run that again",
+            "again",
+        }:
+            return self._repeat_last_command()
+
+        if text in {
             "summarize what we just did",
             "summarize what we did",
             "what did we just do",
@@ -785,6 +1038,104 @@ class FridayAgent:
             return self._open_work_setup()
 
         return None
+
+    def _repeat_last_command(self) -> str:
+        snapshot = self.assistant_state.snapshot()
+        last = snapshot.get("last_repeatable_action") or {}
+        query = str(last.get("query") or "").strip()
+        intent = str(last.get("intent") or "").strip()
+
+        if not query or not self._is_repeatable_intent(intent):
+            return "I do not have a safe command to repeat yet."
+
+        response, repeated_intent = self.process(query, source=self._last_source or "text", return_intent=True)
+        if repeated_intent == "daily_workflow":
+            return "I do not have a safe command to repeat yet."
+        return f"Repeating: {query}. {response}"
+
+    def _extract_plan_preview_query(self, text: str) -> Optional[str]:
+        match = re.fullmatch(
+            r"(?:(?:preview|plan)\s+(?:this\s+)?(?:command\s+)?(?:to\s+)?|"
+            r"(?:show\s+me\s+|make\s+|create\s+)?(?:a\s+)?plan\s+(?:to\s+|for\s+)?)"
+            r"(?P<query>.+)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            return None
+        query = str(match.group("query") or "").strip()
+        return query or None
+
+    def _preview_action_plan(self, query: str) -> Optional[str]:
+        routes = route_simple_intents(query, source=self._last_source or "text")
+        routes = [route for route in routes if self._is_previewable_plan_action(route.canonical_action)]
+        if not routes:
+            return None
+
+        actions = [route.canonical_action for route in routes]
+        plans = [route.action_plan.as_dict() for route in routes]
+        labels = [self._format_plan_step_label(action) for action in actions]
+        lines = [f"{index}. {label}" for index, label in enumerate(labels, start=1)]
+
+        from backend.core.interaction_session import InteractionChoice
+
+        self.interactions.set(
+            "action_plan_confirmation",
+            "Plan preview:\n" + "\n".join(lines) + "\nSay yes to run this plan, or no to cancel.",
+            payload={"query": query, "actions": actions, "plans": plans},
+            choices=[
+                InteractionChoice(
+                    "yes",
+                    "Run plan",
+                    tuple(sorted((*_CONFIRMATION_AFFIRMATIVE, "execute plan", "run plan", "start plan"))),
+                    "Run these steps",
+                ),
+                InteractionChoice(
+                    "no",
+                    "Cancel",
+                    tuple(sorted((*_CONFIRMATION_NEGATIVE, "cancel plan", "stop plan", "never mind"))),
+                    "Do nothing",
+                ),
+            ],
+        )
+        return "Plan preview:\n" + "\n".join(lines) + "\nSay yes to run this plan, or no to cancel."
+
+    @staticmethod
+    def _is_previewable_plan_action(action: str) -> bool:
+        action = (action or "").strip()
+        if not action:
+            return False
+        if action in {"FRIDAY_SLEEP", "READ_FULL_RESPONSE"}:
+            return False
+        if action.startswith(("capability_query", "memory ")):
+            return False
+        return True
+
+    def _format_plan_step_label(self, action: str) -> str:
+        parts = shlex.split(action)
+        if not parts:
+            return "unknown action"
+        if parts[0] == "open_app" and len(parts) > 1:
+            return f"open {self._clean_action_label(' '.join(parts[1:]))}"
+        if parts[0] == "open_url" and len(parts) > 1:
+            return f"open {parts[1]}"
+        if parts[0] in {"search", "download", "screenshot", "system", "window", "clipboard", "automation"} and len(parts) > 1:
+            tool = self._clean_action_label(parts[1])
+            args = self._clean_action_label(" ".join(parts[2:]))
+            return f"{tool} {args}".strip()
+        return self._clean_action_label(action)
+
+    def _execute_action_plan(self, actions: List[str]) -> str:
+        responses: List[str] = []
+        for action in actions:
+            result = self._dispatch_or_legacy(action, confirmed=False)
+            if result is None:
+                result = self._execute_action(action, confirmed=False)
+            if result:
+                responses.append(result)
+            if self.has_pending_interaction():
+                break
+        return self._join_action_responses(responses) or "Nothing ran."
 
     def _summarize_recent_activity(self) -> str:
         events = self.assistant_state.snapshot().get("events", [])[:5]
@@ -829,6 +1180,76 @@ class FridayAgent:
             label = latest.get("label") or latest.get("kind") or "artifact"
             return f"Last thing I have is {label}."
         return "I do not have a task to continue right now."
+
+    def _command_discovery_response(self) -> str:
+        pending = self.pending_interaction_snapshot()
+        if pending:
+            prompt = str(pending.get("prompt") or "I'm waiting for your reply.").strip()
+            labels = [
+                str(choice.get("label") or choice.get("id") or "").strip()
+                for choice in (pending.get("choices") or [])
+                if choice.get("label") or choice.get("id")
+            ]
+            if labels:
+                return f"{prompt} You can say: {', '.join(labels)}."
+            return prompt
+
+        if not self._last_search_results and self._mem.last_search_results:
+            self._sync_agent_state_from_memory()
+        if not self._last_download_candidates and self._mem.last_download_candidates:
+            self._sync_agent_state_from_memory()
+        suggestions: List[str] = []
+        if self._last_search_results:
+            suggestions.append("open result 1")
+        if self._last_download_candidates:
+            suggestions.append("download result 1")
+        if self.last_screenshot_path:
+            suggestions.append("open the latest screenshot")
+        suggestions.extend(self._active_window_command_suggestions())
+
+        suggestions.extend([
+            "take a screenshot",
+            "describe screen",
+            "open chrome",
+            "search for python tutorial",
+            "set volume to 50",
+            "type hello world",
+            "read my clipboard",
+            "stop",
+        ])
+
+        deduped: List[str] = []
+        seen = set()
+        for suggestion in suggestions:
+            key = suggestion.lower()
+            if key not in seen:
+                seen.add(key)
+                deduped.append(suggestion)
+
+        return "You can say things like: " + "; ".join(deduped[:8]) + "."
+
+    def _active_window_command_suggestions(self) -> List[str]:
+        try:
+            tool = self.dispatcher.registry.get("get_active_window")
+            if not tool:
+                return []
+            result = tool.execute()
+            if not result.success or not isinstance(result.data, dict):
+                return []
+            title = str(result.data.get("title") or "").strip().lower()
+        except Exception:
+            logger.debug("Could not read active window for command discovery", exc_info=True)
+            return []
+
+        if not title:
+            return []
+        if any(name in title for name in ("chrome", "edge", "firefox", "brave")):
+            return ["open a new tab", "next tab", "reload page"]
+        if any(name in title for name in ("visual studio code", "vscode", " vs code", "code -")):
+            return ["type hello world", "press ctrl s", "read my clipboard"]
+        if any(name in title for name in ("file explorer", "explorer", "downloads")):
+            return ["list downloads", "copy selected files", "paste files here"]
+        return ["what window am I on"]
 
     def _open_work_setup(self) -> str:
         from backend.core.user_profile import get_profile
@@ -879,117 +1300,7 @@ class FridayAgent:
 
     def _dispatch_or_legacy(self, action: str, confirmed: bool = False) -> Optional[str]:
         """Prefer ToolDispatcher, with small legacy fallbacks for agent-only actions."""
-        action = (action or "").strip()
-        if not action:
-            return None
-
-        if action == "FRIDAY_SLEEP":
-            return "FRIDAY_SLEEP"
-
-        if action == "READ_FULL_RESPONSE":
-            global _last_meaningful_response
-            if _last_meaningful_response:
-                logger.info("[READ_FULL] Speaking full response (%d chars)", len(_last_meaningful_response))
-                from backend.core.tts import speak
-                speak(_last_meaningful_response, summarize=False)
-                return "Reading the full response."
-            return "There is no previous response to read."
-
-        if action.startswith("system_info "):
-            metric = action.replace("system_info", "", 1).strip() or "summary"
-            return self._format_system_info(metric)
-
-        if action.startswith("realtime "):
-            return self._handle_realtime(action.replace("realtime", "", 1).strip())
-
-        if action.startswith("weather"):
-            city = action[len("weather"):].strip()
-            return self._handle_weather(city)
-
-        if action.startswith("memory "):
-            return self._handle_memory_recall(action[len("memory "):].strip())
-
-        if action.startswith("reminder "):
-            return self._handle_reminder(action[len("reminder "):].strip(), confirmed=confirmed)
-
-        if action.startswith("bing search "):
-            return self._handle_search_request(
-                action[len("bing search "):].strip(),
-                provider="bing",
-                kind="web",
-            )
-
-        if action.startswith("google search "):
-            return self._handle_search_request(
-                action[len("google search "):].strip(),
-                provider="auto",
-                kind="web",
-            )
-
-        if action.startswith("youtube search "):
-            return self._handle_youtube(action[len("youtube search "):].strip())
-
-        if action in {"system get_date", "system get_day"}:
-            return self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
-
-        if action.startswith("files "):
-            return self._handle_files(action[len("files "):].strip())
-
-        if action == "search more_results":
-            return self._show_more_results()
-
-        if action.startswith("code "):
-            return self._handle_code(action[len("code "):].strip())
-
-        try:
-            if confirmed:
-                result = self.dispatcher.dispatch(action, confirmed=True)
-            else:
-                result = self.dispatcher.dispatch(action)
-        except Exception as exc:
-            logger.warning("[FridayAgent] Dispatcher failed for %s: %s", action, exc)
-            result = None
-
-        if result:
-            self._sync_agent_state_from_memory()
-            if result.startswith("CONFIRMATION_REQUIRED:"):
-                return self._handle_confirmation_required(result, action)
-            if result == "Success.":
-                if action.startswith("search ") and self._last_search_results:
-                    for_speech = getattr(self, '_last_source', 'text') == 'voice'
-                    return self._summarize_search_results(for_speech=for_speech)
-                if action.startswith("download download_from_query ") and self._last_download_candidates:
-                    for_speech = getattr(self, '_last_source', 'text') == 'voice'
-                    return self._summarize_download_candidates(self._last_download_candidates, for_speech=for_speech)
-                if action.startswith("download download_from_cache ") and self._last_downloaded_path:
-                    return f"Downloaded to: {self._last_downloaded_path}"
-            return self._polish_action_response(result)
-
-        if action.startswith("download "):
-            return self._handle_download(action[len("download "):].strip())
-
-        if action.startswith("system "):
-            legacy_result = self._handle_system(action.replace("system", "", 1).strip(), confirmed=confirmed)
-            if isinstance(legacy_result, str) and legacy_result.startswith("CONFIRMATION_REQUIRED:"):
-                return self._handle_confirmation_required(legacy_result, action)
-            return legacy_result
-
-        if action.startswith("clipboard "):
-            return self._handle_clipboard(action[len("clipboard "):].strip())
-
-        if action.startswith("automation "):
-            legacy_result = self._handle_automation(action[len("automation "):].strip(), confirmed=confirmed)
-            if isinstance(legacy_result, str) and legacy_result.startswith("CONFIRMATION_REQUIRED:"):
-                return self._handle_confirmation_required(legacy_result, action)
-            return legacy_result
-
-        if action.startswith("content "):
-            return self._handle_content(action[len("content "):].strip())
-
-        if action.startswith("screenshot "):
-            return self._handle_screenshot(action, confirmed=confirmed)
-
-        return self._execute_action(action, confirmed=confirmed)
+        return _workflow_dispatch_or_legacy(self, action, confirmed=confirmed)
 
     def _classify_with_brain(self, user_input: str):
         """Classify using the brain (model.py). Returns ClassificationDetail or None on failure."""
@@ -1001,107 +1312,21 @@ class FridayAgent:
             return None
 
     def _handle_brain_actions(self, action_lines: List[str]) -> str:
-        responses: List[str] = []
-        for action in action_lines:
-            result = self._execute_canonical_brain_action(action)
-            if result:
-                if result.startswith("CONFIRMATION_REQUIRED:"):
-                    result = self._handle_confirmation_required(result, action)
-                responses.append(result)
-        return self._join_action_responses(responses)
+        return _workflow_handle_brain_actions(self, action_lines)
 
     def _execute_canonical_brain_action(self, action: str) -> Optional[str]:
-        if action.startswith("google search "):
-            action = f"search search {action[len('google search '):].strip()}"
-
-        if action.startswith("bing search "):
-            action = f"search bing_search {action[len('bing search '):].strip()}"
-
-        if action.startswith("youtube search "):
-            action = f"search youtube_search {action[len('youtube search '):].strip()}"
-
-        if action.startswith("code "):
-            return self._handle_code(action[len("code "):].strip())
-
-        if action.startswith("weather"):
-            city = action[len("weather"):].strip()
-            return self._handle_weather(city)
-
-        return self._dispatch_or_legacy(action)
+        return _workflow_execute_canonical_brain_action(self, action)
 
     def _action_matches_query(self, action: str, query: str) -> bool:
-        try:
-            from backend.core.model import action_matches_prompt
-            return action_matches_prompt(action, query)
-        except Exception as exc:
-            logger.debug("[FridayAgent] Action safety check failed for %s: %s", action, exc)
-            return True
+        return _workflow_action_matches_query(action, query)
 
     def _dispatch_brain_detail(self, user_input: str, detail, source: str = "text") -> tuple:
         """Route a ClassificationDetail to the correct handler."""
-        mode = detail.mode
-        actions = list(detail.actions)
-
-        # Pure conversational — send straight to chatbot, no action execution
-        if mode in _CONVERSATIONAL_MODES:
-            return self._handle_chat(user_input), mode
-
-        # Capability question — return capabilities list without LLM call
-        if mode in _CAPABILITY_MODES:
-            return self._get_capabilities_response(), mode
-
-        # Low-confidence semantic result → chat is safer than a blind execution attempt
-        if detail.confidence == "low" and detail.mode == "semantic":
-            return self._handle_chat(user_input), "chat_low_confidence"
-
-        # Executable modes: direct_command, direct_query, mixed_or_multi, semantic
-        actionable = [
-            a for a in actions
-            if not any(a.startswith(pfx) for pfx in NON_EXECUTABLE_PREFIXES)
-            and a != "general"
-        ]
-        actionable = [
-            a for a in actionable
-            if self._action_matches_query(a, user_input)
-        ]
-
-        if actionable and all(
-            a == "FRIDAY_SLEEP" or a.startswith(SAFE_BRAIN_ACTION_PREFIXES)
-            for a in actionable
-        ):
-            return self._handle_brain_actions(actionable), ", ".join(actionable)
-
-        # All actions were conversational / general — go to chatbot
-        if not actionable:
-            return self._handle_chat(user_input), "chat"
-
-        # Mixed or unrecognized — let the full LLM handler decide
-        return self._handle_with_llm(user_input, source=source), "llm_brain"
+        return _workflow_dispatch_brain_detail(self, user_input, detail, source=source)
 
     def _validate_llm_actions(self, action_lines: List[str], query: str) -> List[str]:
         """Filter LLM-suggested actions that don't match the query intent."""
-        if not action_lines:
-            return action_lines
-        query_lower = query.lower()
-        validated = []
-        for action in action_lines:
-            action_lower = action.lower()
-            if not self._action_matches_query(action, query):
-                continue
-            # Screenshot: query must contain the word "screenshot"
-            if "screenshot" in action_lower or "take_screenshot" in action_lower:
-                if "screenshot" not in query_lower:
-                    continue
-            # Sleep: require an explicit sleep phrase
-            if "friday_sleep" in action_lower:
-                if not any(phrase in query_lower for phrase in _SLEEP_PHRASES):
-                    continue
-            # open_app: block if the query is clearly a capability question
-            if "open_app" in action_lower or action_lower.startswith("open "):
-                if _CAPABILITY_QUERY_RE.search(query_lower):
-                    continue
-            validated.append(action)
-        return validated
+        return _workflow_validate_llm_actions(self, action_lines, query)
 
     def _execute_deterministic_route(self, route: SimpleIntentRoute, confirmed: bool = False) -> Optional[str]:
         action = route.canonical_action
@@ -1176,343 +1401,23 @@ class FridayAgent:
     
     def _handle_time(self, query: str) -> str:
         """Handle time queries - completely free!"""
-        from datetime import datetime
-        
-        query_lower = query.lower()
-        now = datetime.now()
-        time_str = now.strftime("%I:%M %p")
-        date_str = now.strftime("%B %d, %Y")
-        day_str = now.strftime("%A")
-        
-        if "date" in query_lower or "month" in query_lower or "year" in query_lower:
-            return f"Today's date is {date_str}."
-        if "day" in query_lower or "today" in query_lower:
-            return f"Today is {day_str}."
-        return f"The current time is {time_str}."
+        return _workflow_handle_time(query)
     
     def _handle_reminder(self, action: str, confirmed: bool = False) -> str:
         """Handle reminder/timer set, list, and cancel commands."""
-        from backend.tools.reminders import (
-            add_reminder, list_reminders, cancel_reminder, cancel_all_reminders, parse_reminder_time,
-        )
-        from datetime import datetime
-
-        al = action.lower().strip()
-
-        # --- list ---
-        if al == "list":
-            pending = list_reminders()
-            if not pending:
-                return "No pending reminders, Boss."
-            lines = []
-            for r in pending:
-                try:
-                    fire_at = datetime.fromisoformat(r["fire_at"])
-                    time_str = fire_at.strftime("%I:%M %p, %b %d")
-                except Exception:
-                    time_str = r.get("fire_at", "?")
-                lines.append(f"• {r['message']} — {time_str}")
-            return "Pending reminders:\n" + "\n".join(lines)
-
-        # --- cancel ---
-        if al.startswith("cancel "):
-            ref = action[len("cancel "):].strip()
-            ref_lower = ref.lower().strip()
-            pending = list_reminders()
-            if ref_lower in {
-                "all",
-                "all reminder",
-                "all reminders",
-                "all alarm",
-                "all alarms",
-                "all timer",
-                "all timers",
-                "reminders",
-                "alarms",
-                "timers",
-            }:
-                if not pending:
-                    return "No pending reminders, Boss."
-                if not confirmed:
-                    return "CONFIRMATION_REQUIRED:cancel_all_reminders"
-                cancelled = cancel_all_reminders()
-                if cancelled == 1:
-                    return "Cancelled 1 pending reminder."
-                return f"Cancelled {cancelled} pending reminders."
-
-            # Try matching by id prefix or message keyword
-            matches = [
-                r for r in pending
-                if str(r.get("id", "")).startswith(ref) or ref_lower in str(r.get("message", "")).lower()
-            ]
-            if not matches:
-                return f"No reminder matching '{ref}' found, Boss."
-            if len(matches) > 1:
-                from backend.core.interaction_session import InteractionChoice
-
-                choices = []
-                payload_matches = []
-                for index, reminder in enumerate(matches[:5], start=1):
-                    reminder_id = str(reminder.get("id") or "")
-                    message = str(reminder.get("message") or "Reminder")
-                    try:
-                        fire_at = datetime.fromisoformat(str(reminder.get("fire_at")))
-                        time_str = fire_at.strftime("%I:%M %p, %b %d")
-                    except Exception:
-                        time_str = str(reminder.get("fire_at") or "?")
-                    choices.append(
-                        InteractionChoice(
-                            reminder_id,
-                            f"{index}. {message}",
-                            (str(index), message, reminder_id),
-                            time_str,
-                        )
-                    )
-                    payload_matches.append({
-                        "id": reminder_id,
-                        "message": message,
-                        "fire_at": reminder.get("fire_at"),
-                    })
-                choices.append(InteractionChoice("cancel", "Cancel", ("no", "never mind", "nevermind"), "Do nothing"))
-                prompt = f"I found {len(matches)} reminders matching '{ref}'. Which one should I cancel?"
-                self.interactions.set(
-                    "reminder_cancel_choice",
-                    prompt,
-                    payload={"ref": ref, "matches": payload_matches},
-                    choices=choices,
-                )
-                return prompt
-            target = matches[0]
-            cancel_reminder(target["id"])
-            return f"Cancelled reminder: {target['message']}."
-
-        # --- set / set_timer: parse the full original text for time ---
-        raw = action
-        if raw.lower().startswith("set_timer "):
-            raw = raw[len("set_timer "):]
-        elif raw.lower().startswith("set "):
-            raw = raw[len("set "):]
-
-        fire_at = parse_reminder_time(raw)
-        if not fire_at:
-            return (
-                "I couldn't figure out the time for that reminder, Boss. "
-                "Try: 'remind me to call John in 30 minutes' or 'set alarm at 9am'."
-            )
-
-        # Extract the message — strip time/trigger words
-        import re as _re
-        message = _re.sub(
-            r"\s*(in\s+\d+\s+(?:second|minute|hour|day)s?|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*",
-            " ", raw, flags=_re.IGNORECASE,
-        ).strip()
-        message = _re.sub(
-            r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+)?|"
-            r"remind\s+me\s+(?:to\s+)?|timer\s+for\s+)",
-            "", message, flags=_re.IGNORECASE,
-        ).strip() or raw.strip()
-
-        reminder = add_reminder(message, fire_at)
-        time_str = fire_at.strftime("%I:%M %p")
-        delta_s = (fire_at - datetime.now()).total_seconds()
-        if delta_s < 3600:
-            delta_str = f"in {int(delta_s // 60)} minute(s)"
-        else:
-            delta_str = f"at {time_str}"
-        return f"Reminder set {delta_str}: '{message}'. ID: {reminder['id']}."
+        return _workflow_handle_reminder(self, action, confirmed=confirmed)
 
     def _handle_memory_recall(self, action: str) -> str:
         """Handle memory recall commands — recent history or keyword search."""
-        if action.startswith("search "):
-            topic = action[len("search "):].strip()
-            matches = self._mem.find_past_conversation(topic, limit=5)
-            if not matches:
-                return f"I don't have any record of us discussing '{topic}', Boss."
-            lines = []
-            for entry in matches:
-                role = entry.get("role", "")
-                content = str(entry.get("content", ""))[:120].replace("\n", " ")
-                if role == "user":
-                    lines.append(f"You asked: {content}")
-                elif role == "assistant":
-                    lines.append(f"I said: {content}")
-            return "Here's what I found:\n" + "\n".join(lines)
-
-        # Default: return recent exchanges
-        recent = self._mem.recent_interactions(limit=6)
-        if not recent:
-            return "No conversation history yet this session, Boss."
-        lines = []
-        for entry in recent:
-            role = entry.get("role", "")
-            content = str(entry.get("content", ""))[:100].replace("\n", " ")
-            if role == "user":
-                lines.append(f"You: {content}")
-            elif role == "assistant":
-                lines.append(f"Me: {content}")
-        return "Here's what we talked about recently:\n" + "\n".join(lines)
+        return _workflow_handle_memory_recall(self, action)
 
     def _handle_weather(self, query: str) -> str:
         """Handle weather queries - free using wttr.in"""
-        import requests
-        
-        # Extract city from query
-        query_lower = query.lower()
-        city = ""
-        
-        # Common patterns: "weather in London", "weather London", "temperature in Mumbai"
-        for word in ["in", "at", "for"]:
-            if word in query_lower:
-                parts = query_lower.split(word)
-                if len(parts) > 1:
-                    city = parts[1].strip()
-                    break
-        
-        # Clean city name
-        city = city.replace("weather", "").replace("temperature", "").replace("how is", "").replace("what is", "").strip()
-        
-        # Default to empty for current location
-        location = city if city else ""
-        
-        try:
-            url = f"https://wttr.in/{location}?format=j1"
-            resp = requests.get(url, timeout=10)
-            if resp.status_code == 200:
-                data = resp.json()
-                current = data.get("current_condition", [{}])[0]
-                
-                temp_c = current.get("temp_C", "N/A")
-                temp_f = current.get("temp_F", "N/A")
-                weather = current.get("weatherDesc", [{}])[0].get("value", "Unknown")
-                humidity = current.get("humidity", "N/A")
-                location_name = data.get("nearest_area", [{}])[0].get("areaName", [{}])[0].get("value", location or "Your location")
-                
-                return f"Weather in {location_name}: {weather}. Temperature: {temp_c}°C ({temp_f}°F). Humidity: {humidity}%."
-            else:
-                return "Could not fetch weather data."
-        except Exception:
-            logger.exception("Weather error")
-            return "Weather service is currently unavailable."
+        return _workflow_handle_weather(query)
     
     def _handle_system(self, action: str, confirmed: bool = False) -> str:
         """Handle system control commands."""
-        from backend.tools.system import (
-            adjust_volume, adjust_brightness, mute_audio,
-            lock_pc, sleep_pc, system_info
-        )
-        
-        action_lower = action.lower()
-        
-        if any(w in action_lower for w in ["volume", "mute", "sound"]):
-            if "unmute" in action_lower:
-                result = mute_audio(False)
-                return "Audio unmuted." if result.get("success") else self._friendly_error_response(result.get("error"))
-            
-            if "mute" in action_lower:
-                result = mute_audio(True)
-                return "Audio muted." if result.get("success") else self._friendly_error_response(result.get("error"))
-            
-            # Parse volume level
-            match = re.search(r'(\d+)', action)
-            if match:
-                level = int(match.group(1))
-                result = adjust_volume(level)
-                return f"Volume set to {level}%." if result.get("success") else self._friendly_error_response(result.get("error"))
-            
-            # Check for increase/decrease (relative adjustment)
-            if "increase" in action_lower or "up" in action_lower or "louder" in action_lower or "raise" in action_lower:
-                from backend.tools.system import get_volume_level
-                current = get_volume_level()
-                new_level = min(100, current + 10)
-                result = adjust_volume(new_level)
-                return (
-                    f"Volume increased to {new_level}%."
-                    if result.get("success")
-                    else self._friendly_error_response(result.get("error"))
-                )
-            
-            if "decrease" in action_lower or "down" in action_lower or "quieter" in action_lower or "lower" in action_lower:
-                from backend.tools.system import get_volume_level
-                current = get_volume_level()
-                new_level = max(0, current - 10)
-                result = adjust_volume(new_level)
-                return (
-                    f"Volume decreased to {new_level}%."
-                    if result.get("success")
-                    else self._friendly_error_response(result.get("error"))
-                )
-        
-        if "brightness" in action_lower or "brighten" in action_lower or "dim" in action_lower:
-            match = re.search(r'(\d+)', action)
-            if match:
-                level = int(match.group(1))
-                result = adjust_brightness(level)
-                return f"Brightness set to {level}%." if result.get("success") else self._friendly_error_response(result.get("error"))
-            
-            if "increase" in action_lower or "up" in action_lower or "brighten" in action_lower or "brighter" in action_lower:
-                from backend.tools.system import get_brightness_level
-                current = get_brightness_level()
-                new_level = min(100, current + 10)
-                result = adjust_brightness(new_level)
-                return (
-                    f"Brightness increased to {new_level}%."
-                    if result.get("success")
-                    else self._friendly_error_response(result.get("error"))
-                )
-            
-            if "decrease" in action_lower or "down" in action_lower or "dim" in action_lower or "darker" in action_lower:
-                from backend.tools.system import get_brightness_level
-                current = get_brightness_level()
-                new_level = max(0, current - 10)
-                result = adjust_brightness(new_level)
-                return (
-                    f"Brightness decreased to {new_level}%."
-                    if result.get("success")
-                    else self._friendly_error_response(result.get("error"))
-                )
-        
-        # Check for confirmation-required actions
-        if "shutdown" in action_lower or "shut down" in action_lower:
-            return self.dispatcher.dispatch("system shutdown_pc", confirmed=confirmed)
-        
-        if "restart" in action_lower or "reboot" in action_lower:
-            return self.dispatcher.dispatch("system restart_pc", confirmed=confirmed)
-        
-        if "lock" in action_lower:
-            result = lock_pc()
-            return "Screen locked." if result.get("success") else self._friendly_error_response(result.get("error"))
-        
-        if "sleep" in action_lower:
-            sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "good night"]
-            if any(phrase in action_lower for phrase in sleep_phrases):
-                return "FRIDAY_SLEEP"
-            result = sleep_pc()
-            return "Putting the PC to sleep." if result.get("success") else self._friendly_error_response(result.get("error"))
-        
-        if "info" in action_lower or "system" in action_lower:
-            info = system_info()
-            if info.get("success"):
-                return (f"System: {info['platform']} | "
-                       f"CPU: {info['cpu_percent']}% | "
-                       f"RAM: {info['memory_percent']}% | "
-                       f"Battery: {info.get('battery', 'N/A')}%")
-        
-        if action_lower == "get_time" or action_lower in ["time", "what time", "tell me the time"]:
-            from datetime import datetime
-            now = datetime.now()
-            return f"The current time is {now.strftime('%I:%M %p')}."
-        
-        if action_lower == "get_date" or "date" in action_lower:
-            from datetime import datetime
-            now = datetime.now()
-            return f"Today's date is {now.strftime('%B %d, %Y')}."
-
-        if action_lower == "get_day" or "day" in action_lower:
-            from datetime import datetime
-            now = datetime.now()
-            return f"Today is {now.strftime('%A')}."
-        
-        return "System command not recognized."
+        return _workflow_handle_system(self, action, confirmed=confirmed)
     
     def _remember_search_results(self, query: str, results: List[Dict[str, Any]]) -> None:
         self._last_search_query = query
@@ -1734,1037 +1639,106 @@ class FridayAgent:
         return filtered_candidates[requested_index - 1], None
 
     def _handle_search_request(self, query: str, *, provider: str = "auto", kind: str = "web") -> str:
-        from backend.tools.search import file_search, image_search, search
-
-        cleaned_query = query.strip()
-        if not cleaned_query:
-            return "Search query is missing."
-
-        if kind == "image":
-            result = image_search(cleaned_query, provider=provider, max_results=5)
-        elif kind == "file":
-            result = file_search(
-                cleaned_query,
-                provider=provider,
-                max_results=5,
-                file_ext=self._extract_requested_extension(cleaned_query),
-            )
-        else:
-            result = search(cleaned_query, kind="web", provider=provider, max_results=5)
-
-        if not result.get("success"):
-            return self._friendly_error_response(result.get("error", "No results found."), context="search")
-
-        self._remember_search_results(cleaned_query, result.get("results", []))
-        # Use short speech response for voice, full for text
-        for_speech = getattr(self, '_last_source', 'text') == 'voice'
-        return self._summarize_search_results(for_speech=for_speech)
+        return _workflow_handle_search_request(self, query, provider=provider, kind=kind)
     
     def _handle_realtime(self, query: str) -> str:
         """Handle realtime/search queries."""
-        from backend.tools.search import news_search, wikipedia_search
-        
-        query_lower = query.strip().lower()
-
-        if query_lower in {"show more results", "more results", "show more"}:
-            return self._summarize_search_results(show_more=True)
-
-        if query_lower.startswith("image search "):
-            return self._handle_search_request(query[len("image search "):].strip(), kind="image")
-
-        if query_lower.startswith("file search "):
-            return self._handle_search_request(query[len("file search "):].strip(), kind="file")
-        
-        # Catch time queries (misclassified as realtime)
-        if any(kw in query_lower for kw in ["time", "clock", "what time"]):
-            return self._handle_time(query)
-
-        if any(kw in query_lower for kw in ["date", "what day", "today"]):
-            return self._handle_time(query)
-        
-        # Catch weather queries (misclassified as realtime)
-        if any(kw in query_lower for kw in ["weather", "temperature", "forecast", "sunny", "rainy"]):
-            return self._handle_weather(query)
-        
-        # Check for Wikipedia — fall back to web search if Wikipedia has no article
-        if "who is" in query_lower or "what is" in query_lower or "explain" in query_lower:
-            topic = query_lower.replace("who is", "").replace("what is", "").replace("explain", "").strip()
-            result = wikipedia_search(topic)
-            if result.get("success"):
-                return result["summary"]
-            # Wikipedia had nothing — do a web search on the topic instead
-            return self._handle_search_request(topic, provider="auto", kind="web")
-        
-        # Check for news
-        if "news" in query_lower:
-            result = news_search(query_lower.replace("news", "").strip())
-            if result.get("success"):
-                if result["results"]:
-                    return f"Top news: {result['results'][0]['title']}"
-        
-        normalized_query = query.strip()
-        if query_lower.startswith("search for "):
-            normalized_query = query[11:].strip()
-        elif query_lower.startswith("search "):
-            normalized_query = query[7:].strip()
-
-        return self._handle_search_request(normalized_query, provider="auto", kind="web")
+        return _workflow_handle_realtime(self, query)
     
     def _handle_youtube(self, query: str) -> str:
         """Handle YouTube search - opens in browser."""
-        from backend.tools.search import youtube_search_and_open
-        
-        query = query.strip()
-        result = youtube_search_and_open(query)
-        
-        if result.get("success"):
-            return f"Opened YouTube search for '{query}' in browser."
-        
-        return f"No videos found. {result.get('error', '')}"
+        return _workflow_handle_youtube(query)
     
     def _handle_screenshot(self, action: str, confirmed: bool = False) -> str:
         """Handle screenshot commands."""
-        from backend.tools.screenshot import take_screenshot, take_region_screenshot, list_screenshots, open_screenshot
-        
-        action_lower = action.lower()
-        
-        # Handle canonical actions from intent router
-        if "list_screenshots" in action:
-            return self._handle_list_screenshots()
-        
-        if "take_and_open" in action:
-            result = take_screenshot()
-            if result.get("success"):
-                self.last_screenshot_path = result.get("path")
-                open_screenshot()
-                return "Screenshot taken and opening."
-            return "Screenshot failed."
-        
-        if "open_last" in action or (action == "screenshot open_last_screenshot"):
-            result = open_screenshot()
-            if result.get("success"):
-                return "Opening latest screenshot."
-            return "No screenshots found."
-        
-        if "close_viewer" in action:
-            from backend.tools.apps import close_window
-            result = close_window()
-            if result.get("success"):
-                return "Closed screenshot viewer."
-            return "No screenshot viewer to close."
-        
-        # Delete all screenshots
-        if "delete_all" in action:
-            return self.dispatcher.dispatch("screenshot delete_all_screenshots", confirmed=confirmed)
-        
-        # Delete screenshot - requires explicit "delete" + "screenshot"
-        if "delete" in action_lower and "screenshot" in action_lower:
-            return self.dispatcher.dispatch("screenshot delete_screenshot", confirmed=confirmed)
-        
-        # Open screenshot - requires explicit "open" + "screenshot"
-        if "open" in action_lower and "screenshot" in action_lower:
-            result = open_screenshot()
-            if result.get("success"):
-                return "Opening screenshot."
-            return "No screenshot to open."
-        
-        # Only take screenshot if explicitly requested
-        if "take" in action_lower or "capture" in action_lower or action_lower.strip() == "screenshot":
-            result = take_screenshot()
-            if result.get("success"):
-                return "Screenshot taken."
-            return "Screenshot failed."
-        
-        # Default - don't take screenshot for ambiguous commands
-        return "Did not take screenshot. Use 'take a screenshot' to capture."
+        return _workflow_handle_screenshot(self, action, confirmed=confirmed)
     
     def _handle_list_screenshots(self) -> str:
         """Handle listing all screenshots with details."""
-        from backend.tools.screenshot import list_screenshots
-        result = list_screenshots()
-        if result.get("success"):
-            files = result.get("files", [])
-            count = result.get("count", 0)
-            if count == 0:
-                return "No screenshots found."
-            
-            lines = [f"Found {count} screenshot(s):"]
-            for f in files:
-                idx = f.get("index", "?")
-                name = f.get("name", "unknown")
-                lines.append(f"{idx}. {name}")
-            return "\n".join(lines)
-        return "Failed to list screenshots."
+        return _workflow_list_screenshots_summary()
     
     def _handle_clipboard(self, action: str) -> str:
         """Handle clipboard commands."""
-        from backend.tools.clipboard import read_clipboard, write_clipboard, get_clipboard_history
-
-        action_lower = action.lower().strip()
-
-        if action_lower in {"history", "log", "past"}:
-            history = get_clipboard_history()
-            if history:
-                entries = list(history)[-5:]
-                lines = "\n".join(f"  {i+1}. {e[:80]}" for i, e in enumerate(entries))
-                return f"Recent clipboard items:\n{lines}"
-            return "No clipboard history available."
-
-        if action_lower.startswith(("write ", "copy ", "write_clipboard ")):
-            payload = re.sub(r"^(?:write_clipboard|write|copy)\s+", "", action, flags=re.IGNORECASE).strip()
-            if not payload:
-                return "No text provided to copy."
-            result = write_clipboard(payload)
-            if isinstance(result, dict):
-                if result.get("success"):
-                    return f"Copied to clipboard: {payload[:80]}"
-                return self._friendly_error_response(result.get("error"))
-            if result:
-                return f"Copied to clipboard: {payload[:80]}"
-            return self._friendly_error_response("clipboard write failed")
-
-        # Default: read clipboard
-        content = read_clipboard()
-        if content:
-            preview = content[:300]
-            suffix = "…" if len(content) > 300 else ""
-            return f"Clipboard contains: {preview}{suffix}"
-        return "Clipboard is empty."
+        return _workflow_handle_clipboard(self, action)
     
     def _handle_files(self, action: str) -> str:
         """Handle file operations (user-safe directories only)."""
-        import os
-        from pathlib import Path
-        from backend.tools.files import list_directory, create_directory
-
-        action_lower = action.lower().strip()
-
-        _DIR_MAP = {
-            "downloads": Path.home() / "Downloads",
-            "documents": Path.home() / "Documents",
-            "desktop":   Path.home() / "Desktop",
-            "pictures":  Path.home() / "Pictures",
-            "music":     Path.home() / "Music",
-            "videos":    Path.home() / "Videos",
-        }
-
-        # list <dir>
-        if action_lower.startswith("list"):
-            tail = action_lower[4:].strip()
-            target_path = _DIR_MAP.get(tail, _DIR_MAP["downloads"])
-            result = list_directory(str(target_path))
-            if result.get("success"):
-                items = result.get("items", [])
-                if not items:
-                    return f"No files found in {target_path.name}."
-                names = [i["name"] for i in items[:15]]
-                total = len(result["items"])
-                suffix = f" (showing 15 of {total})" if total > 15 else ""
-                return f"Files in {target_path.name}{suffix}: {', '.join(names)}"
-            return self._friendly_error_response(result.get("error"))
-
-        # create folder <name> — only inside Downloads by default
-        if action_lower.startswith(("create folder", "make folder", "new folder")):
-            folder_name = re.sub(
-                r"^(?:create|make|new)\s+folder\s*", "", action, flags=re.IGNORECASE
-            ).strip()
-            # Defense-in-depth: reject folder names with path separators
-            if not folder_name or any(c in folder_name for c in (os.sep, "/", "\\", "..")):
-                return "Invalid folder name."
-            target = str(Path.home() / "Downloads" / folder_name)
-            result = create_directory(target)
-            if result.get("success"):
-                return f"Created folder '{folder_name}' in Downloads."
-            return self._friendly_error_response(result.get("error"))
-
-        return "File command not recognised. Try: 'list downloads', 'list desktop', 'create folder my project'."
+        return _workflow_handle_files(self, action)
     
     def _handle_download(self, action: str) -> str:
         """Handle download commands."""
-        from backend.tools.downloader import (
-            download_candidate,
-            download_file,
-            download_youtube,
-            find_download_candidates,
-        )
-        
-        action = action.strip()
-        action_lower = action.lower()
-
-        if not action:
-            return "Download query is missing."
-
-        if action_lower.startswith("download_from_query "):
-            action = action[len("download_from_query "):].strip()
-            action_lower = action.lower()
-
-        if action_lower.startswith("download_from_cache "):
-            raw_index = action[len("download_from_cache "):].strip()
-            from backend.tools.downloader import download_from_cache
-            result = download_from_cache(raw_index)
-            if result.get("success"):
-                self._remember_downloaded_path(result.get("path"))
-                if result.get("message"):
-                    return result["message"]
-                filename = result.get("filename") or result.get("title") or "file"
-                path = result.get("path") or "Downloads"
-                return f"Downloaded {filename} to {path}."
-            return self._friendly_error_response(result.get("error", "Unknown error"), context="download")
-
-        if action_lower.startswith("query "):
-            action = action[6:].strip()
-            action_lower = action.lower()
-
-        if "result " in action_lower or re.search(r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\b", action_lower):
-            candidate, error = self._resolve_download_candidate_reference(action_lower)
-            if error:
-                return error
-            result = download_candidate(candidate)
-            if result.get("success"):
-                self._remember_downloaded_path(result.get("path"))
-                if result.get("message"):
-                    return result["message"]
-                return f"Downloaded {result.get('filename')} to {result.get('path')}."
-            return self._friendly_error_response(result.get("error"), context="download")
-        
-        # URL-based download — detect YouTube by the URL itself, not the surrounding text
-        if "http://" in action_lower or "https://" in action_lower:
-            urls = re.findall(r'https?://[^\s]+', action)
-            if urls:
-                url = urls[0]
-                if "youtube.com" in url or "youtu.be" in url:
-                    result = download_youtube(url)
-                    if result.get("success"):
-                        self._remember_downloaded_path(result.get("path"))
-                        return f"Downloaded {result.get('title')}."
-                    return self._friendly_error_response(result.get("error"), context="download")
-                result = download_file(url)
-                if result.get("success"):
-                    self._remember_downloaded_path(result.get("path"))
-                    return f"Downloaded {result.get('filename')} to {result.get('path')}."
-                return self._friendly_error_response(result.get("error"), context="download")
-        
-        content_kind = self._infer_download_kind(action)
-        requested_ext = self._extract_requested_extension(action)
-        result = find_download_candidates(
-            action,
-            content_kind=content_kind,
-            file_ext=requested_ext,
-            provider="auto",
-            max_results=5,
-        )
-        if not result.get("success"):
-            return self._friendly_error_response(result.get("error", "No candidates found."), context="download")
-
-        self._remember_download_candidates(action, result.get("candidates", []))
-        for_speech = getattr(self, '_last_source', 'text') == 'voice'
-        return self._summarize_download_candidates(result.get("candidates", []), for_speech=for_speech)
+        return _workflow_handle_download(self, action)
     
     def _generate_for_typing(self, prompt: str) -> str:
         """Generate polished prose to paste/type into the active app."""
-        from backend.core.llm import chat_completion
-        from backend.tools.search import wikipedia_search
-
-        prompt = re.sub(
-            r"\s+(?:(?:and|then)\s+)*(?:type|paste|insert|put|write)\s+"
-            r"(?:(?:it|that|this|the\s+(?:draft|text|content|email|application))\s+)?"
-            r"(?:here|in\s+(?:this|the)\s+\w+|into\s+(?:this|the)\s+\w+|on\s+(?:this|the)\s+\w+)\s*$",
-            "",
-            prompt,
-            flags=re.IGNORECASE,
-        ).strip()
-        p = prompt.lower()
-        context = ""
-
-        # Research-heavy prompts: try to get wiki context first.
-        # "about X", "history of X", "overview of X", "summary of X", "explanation of X"
-        research_triggers = ("about ", "history of ", "overview of ", "summary of ",
-                             "explanation of ", "explain ", "what is ", "who is ")
-        is_research = any(p.startswith(t) or f" {t}" in p for t in research_triggers)
-
-        if is_research:
-            # Extract the core topic by stripping common lead-ins
-            topic = p
-            for lead in ("about the ", "about ", "the history of ", "history of ",
-                         "summary of ", "overview of ", "explanation of ",
-                         "explain ", "what is ", "who is "):
-                if topic.startswith(lead):
-                    topic = topic[len(lead):]
-                    break
-            # Strip trailing qualifiers like "in detail", "briefly", etc.
-            topic = re.sub(r"\s+(?:briefly|in detail|in short|in brief)\s*$", "", topic.strip())
-            wiki = wikipedia_search(topic)
-            if wiki.get("success"):
-                context = f"Reference information: {wiki['summary']}\n\n"
-
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are a practical writing assistant for computer automation. Generate polished "
-                    "text that can be pasted directly into the active field. Return ONLY the final text: "
-                    "no preamble, no explanation, no markdown fences, and no labels like 'Here is'. "
-                    "For emails, include a subject line only when the user asks for one or when it is "
-                    "clearly useful; otherwise write the body. For applications, letters, notices, and "
-                    "formal requests, use a clean professional format with greeting, short paragraphs, "
-                    "and closing. If key personal details are missing, use tasteful placeholders like "
-                    "[Your Name] instead of inventing facts."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"{context}Write the following for me to type: {prompt}",
-            },
-        ]
-        result = chat_completion(messages=messages, temperature=0.7, max_tokens=1500, stream=False)
-        cleaned = (result or "").strip()
-        if cleaned.lower().startswith("error:"):
-            logger.warning("Writing generation failed: %s", cleaned[:200])
-            return ""
-        return cleaned
+        return _workflow_generate_for_typing(prompt)
 
     def _handle_content(self, action: str) -> str:
         """Generate written content for display in FRIDAY instead of typing it."""
-        prompt = re.sub(r"^generate\s+", "", action.strip(), flags=re.IGNORECASE).strip()
-        if not prompt:
-            return "What would you like me to write?"
-        generated = self._generate_for_typing(prompt)
-        if not generated:
-            return "Could not generate the draft — the LLM returned an empty response."
-        return generated
+        return _workflow_handle_content(self, action)
 
     def _handle_automation(self, action: str, confirmed: bool = False) -> str:
         """Handle keyboard hotkeys and GUI automation (click, type, scroll, find-click)."""
-        from backend.tools.automation import (
-            press_hotkey, press_key,
-            mouse_click, mouse_double_click, mouse_right_click, mouse_move,
-            type_text, type_via_clipboard, mouse_scroll, find_and_click,
-        )
-
-        _SUPPORTED_HOTKEYS: dict[str, tuple] = {
-            "ctrl+c": ("ctrl", "c"),
-            "ctrl+v": ("ctrl", "v"),
-            "ctrl+x": ("ctrl", "x"),
-            "ctrl+z": ("ctrl", "z"),
-            "ctrl+y": ("ctrl", "y"),
-            "ctrl+a": ("ctrl", "a"),
-            "ctrl+f": ("ctrl", "f"),
-            "ctrl+s": ("ctrl", "s"),
-            "ctrl+n": ("ctrl", "n"),
-            "ctrl+t": ("ctrl", "t"),
-            "ctrl+w": ("ctrl", "w"),
-            "ctrl+shift+t": ("ctrl", "shift", "t"),
-            "ctrl+shift+esc": ("ctrl", "shift", "esc"),
-            "alt+tab": ("alt", "tab"),
-            "win+l": ("win", "l"),
-            "win+d": ("win", "d"),
-            "win+shift+s": ("win", "shift", "s"),
-            "space": ("space",),
-        }
-
-        a = action.strip()
-        al = a.lower()
-
-        # type text — literal
-        if al.startswith("type_text "):
-            text = a[len("type_text "):].strip()
-            result = type_text(text, interval=0.02)
-            return f"Typed: {text}" if result.get("success") else self._friendly_error_response(result.get("error"))
-
-        # type generate — LLM/wiki-backed content, pasted via clipboard for speed
-        if al.startswith("type_generate "):
-            prompt = a[len("type_generate "):].strip()
-            generated = self._generate_for_typing(prompt)
-            if not generated:
-                return "Could not generate text — LLM returned an empty response."
-            result = type_via_clipboard(generated)
-            if result.get("success"):
-                preview = generated[:60].replace("\n", " ")
-                restored = " Clipboard restored." if result.get("clipboard_restored") else ""
-                return f"Generated and typed ({len(generated)} chars): {preview}{'...' if len(generated) > 60 else ''}.{restored}"
-            return self._friendly_error_response(result.get("error"))
-
-        # mouse click / double-click / right-click / move — with optional x y coords
-        for prefix, fn, label in [
-            ("mouse_double_click", mouse_double_click, "Double-clicked"),
-            ("mouse_right_click",  mouse_right_click,  "Right-clicked"),
-            ("mouse_click",        mouse_click,         "Clicked"),
-            ("mouse_move",         mouse_move,          "Moved the mouse"),
-        ]:
-            if al.startswith(prefix):
-                rest = a[len(prefix):].strip()
-                parts = rest.split()
-                try:
-                    x, y = int(parts[0]), int(parts[1])
-                    result = fn(x, y)
-                    return f"{label}." if result.get("success") else self._friendly_error_response(result.get("error"))
-                except (IndexError, ValueError):
-                    result = fn()
-                    return f"{label}." if result.get("success") else self._friendly_error_response(result.get("error"))
-
-        # scroll
-        if al.startswith("mouse_scroll "):
-            parts = al[len("mouse_scroll "):].split()
-            direction = parts[0] if parts else "down"
-            try:
-                clicks = int(parts[1]) if len(parts) > 1 else 3
-            except ValueError:
-                clicks = 3
-            result = mouse_scroll(direction, clicks)
-            return f"Scrolled {direction}." if result.get("success") else self._friendly_error_response(result.get("error"))
-
-        # OCR find-and-click
-        for prefix, kwargs, label in [
-            ("find_double_click ", {"double_click": True}, "Double-clicked on"),
-            ("find_right_click ",  {"right_click": True},  "Right-clicked on"),
-            ("find_click ",        {},                      "Clicked on"),
-        ]:
-            command = prefix.strip()
-            if al == command or al.startswith(f"{command} "):
-                target = a[len(command):].strip()
-                if not target:
-                    return "What should I click on?"
-                result = find_and_click(target, **kwargs)
-                if result.get("success"):
-                    return f"{label} {self._clean_action_label(target)}."
-                return f"Could not find {self._clean_action_label(target) or 'that'} on screen."
-
-        # press single key
-        if al.startswith("press_key "):
-            key = al[len("press_key "):].strip()
-            if key in {"delete", "del"} and not confirmed:
-                return f"CONFIRMATION_REQUIRED:press_key:{key}"
-            result = press_key(key)
-            return f"Pressed {key}." if result.get("success") else self._friendly_error_response(result.get("error"))
-
-        # hotkeys (safe list)
-        combo = al
-        for pfx in ("hotkey ", "press_hotkey "):
-            if combo.startswith(pfx):
-                combo = combo[len(pfx):].strip()
-                break
-        keys = _SUPPORTED_HOTKEYS.get(combo)
-        if keys:
-            if combo == "ctrl+x" and not confirmed:
-                return "CONFIRMATION_REQUIRED:press_hotkey:ctrl+x"
-            result = press_hotkey(*keys)
-            return f"Pressed {combo.upper()}." if result.get("success") else self._friendly_error_response(result.get("error"))
-
-        return (
-            f"Automation command '{action}' not recognised. "
-            "Supported: type <text>, click, double click, right click, "
-            "click on <element>, scroll up/down, press ctrl+c, etc."
-        )
+        return _workflow_handle_automation(self, action, confirmed=confirmed)
 
     @staticmethod
     def _code_request_prefers_paste(query: str) -> bool:
-        q = (query or "").lower()
-        return bool(re.search(
-            r"\b(?:here|at\s+(?:the\s+)?cursor|where\s+(?:the\s+)?cursor\s+is)\b|"
-            r"\b(?:type|paste|insert|put|write)\s+"
-            r"(?:(?:it|that|this|the\s+(?:code|script|function|program))\s+)?"
-            r"(?:here|at\s+(?:the\s+)?cursor|in\s+(?:this|the|current)\s+editor|"
-            r"into\s+(?:this|the|current)\s+editor)\b|"
-            r"\b(?:in|into|on)\s+(?:this|the|current)\s+"
-            r"(?:window|field|box|document|page|app|application|editor|notepad|word|gmail|email)\b",
-            q,
-        ))
+        return _workflow_code_request_prefers_paste(query)
 
     @staticmethod
     def _code_request_prefers_file(query: str) -> bool:
-        q = (query or "").lower()
-        extension = r"\.(?:py|js|ts|jsx|tsx|java|cpp|c|cs|html|css|ps1|bat|cmd|sh|sql)\b"
-        return bool(re.search(
-            r"\b(?:save|saved|saving)\b|"
-            r"\b(?:write|create|make|generate|build|put|store)\s+"
-            r"(?:it\s+|the\s+code\s+)?(?:to|into|in|as)\s+"
-            r"(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:script\s+|code\s+)?file\b|"
-            r"\b(?:create|make|write|generate|build)\s+"
-            r"(?:a\s+|an\s+|the\s+)?(?:new\s+)?"
-            r"(?:(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql)\s+)?"
-            r"(?:script\s+|code\s+)?file\b|"
-            r"\b(?:script|code|program|module|class|function)\s+file\b|"
-            r"\b(?:to|into|in|as|called|named)\s+[\w.-]+" + extension,
-            q,
-        ))
+        return _workflow_code_request_prefers_file(query)
 
     @staticmethod
     def _clean_code_paste_prompt(query: str) -> str:
-        return re.sub(
-            r"\s+(?:(?:and|then)\s+)*(?:type|paste|insert|put|write)\s+"
-            r"(?:(?:it|that|this|the\s+(?:code|script|function|program))\s+)?"
-            r"(?:here|in\s+(?:this|the)\s+\w+|into\s+(?:this|the)\s+\w+|on\s+(?:this|the)\s+\w+)\s*$",
-            "",
-            query,
-            flags=re.IGNORECASE,
-        ).strip()
+        return _workflow_clean_code_paste_prompt(query)
 
     @staticmethod
     def _code_preview(code: str, language: str) -> str:
-        lines = (code or "").splitlines()
-        preview = "\n".join(lines[:12])
-        if len(lines) > 12:
-            preview += f"\n... ({len(lines) - 12} more lines)"
-        return f"```{language}\n{preview}\n```" if preview else ""
+        return _workflow_code_preview(code, language)
     
     def _handle_code(self, query: str) -> str:
         """Handle code generation using the hybrid CodingAgent."""
-        try:
-            from backend.core.coding_agent import get_coding_agent
-            agent = get_coding_agent()
-
-            if query.lower().startswith("paste "):
-                return self._handle_code_paste(query[len("paste "):].strip(), agent)
-
-            mode = agent.detect_mode(query)
-
-            if mode == "plan":
-                result = agent.plan(query)
-                if result.success:
-                    footer = (
-                        f"\n\n---\n*Plan saved to `{result.plan_file_path}`*"
-                        if result.plan_file_path else ""
-                    )
-                    return result.markdown + footer
-                return f"Could not generate plan: {result.error}"
-
-            if self._code_request_prefers_file(query):
-                return self._handle_code_file(query, agent)
-
-            if self._code_request_prefers_paste(query):
-                return self._handle_code_paste(query, agent)
-
-            return self._code_destination_prompt(query)
-        except Exception:
-            logger.exception("_handle_code error")
-            return self._handle_chat(query)
+        return _workflow_handle_code(self, query)
 
     def _handle_code_file(self, query: str, agent=None) -> str:
         """Generate code and save it to a file without executing it."""
-        try:
-            if agent is None:
-                from backend.core.coding_agent import get_coding_agent
-                agent = get_coding_agent()
-
-            if hasattr(agent, "save_generated_code"):
-                result = agent.save_generated_code(query)
-            else:
-                result = agent.generate_code(query)
-                if result.success:
-                    result.file_path = agent._save_code(result.code, query, result.language)
-
-            if not result.success:
-                return f"Could not create the code file: {result.error or 'unknown error'}"
-            if not result.file_path:
-                return "Generated the code, but could not save it to a file."
-
-            preview = self._code_preview(result.code, result.language)
-            response = f"Done - saved to `{result.file_path}`."
-            self.assistant_state.record_artifact(
-                "code",
-                {"path": result.file_path, "language": result.language, "query": query},
-                label=result.file_path,
-            )
-            return f"{response}\n\n{preview}" if preview else response
-        except Exception:
-            logger.exception("_handle_code_file error")
-            return "Could not create the code file."
+        return _workflow_handle_code_file(self, query, agent)
 
     def _handle_code_paste(self, query: str, agent=None) -> str:
         """Generate code and paste it at the cursor without executing or saving."""
-        try:
-            from backend.tools.automation import type_via_clipboard
-
-            if agent is None:
-                from backend.core.coding_agent import get_coding_agent
-                agent = get_coding_agent()
-
-            prompt = self._clean_code_paste_prompt(query)
-            if not prompt:
-                return "What code would you like me to write here?"
-
-            result = agent.generate_code(prompt)
-            if not result.success:
-                return f"Could not generate paste-ready code: {result.error or 'unknown error'}"
-            code = (result.code or "").strip()
-            if not code:
-                return "Could not generate paste-ready code — the coding model returned an empty response."
-
-            paste_result = type_via_clipboard(code)
-            if paste_result.get("success"):
-                restored = " Clipboard restored." if paste_result.get("clipboard_restored") else ""
-                return f"Generated and pasted {result.language} code ({len(code)} chars).{restored}"
-            return f"Generated code but paste failed: {paste_result.get('error')}"
-        except Exception:
-            logger.exception("_handle_code_paste error")
-            return "Could not generate and paste code."
+        return _workflow_handle_code_paste(self, query, agent)
     
     def _handle_with_llm(self, query: str, source: str = "text") -> str:
         """
         Use LLM brain to process query with tool context.
         This allows the LLM to better understand user intent.
         """
-        from backend.core.llm import chat_completion
-        from backend.utils.prompts import FRIDAY_PERSONA
-        from backend.core.user_profile import get_profile
-        from datetime import datetime
-
-        now = datetime.now()
-        current_date = now.strftime("%A, %B %d, %Y")
-        current_time = now.strftime("%I:%M %p")
-
-        profile_snippet = get_profile().context_snippet()
-        persona = FRIDAY_PERSONA
-        if profile_snippet:
-            persona = persona.rstrip() + f"\n\n{profile_snippet}"
-
-        tool_context = f"""
-Current Date/Time: {current_date} at {current_time}
-
-You are a smart computer assistant. Your job is to understand user intent and execute the right action.
-
-IMPORTANT: Only use actions when the user explicitly requests a specific action. For questions, answers, or general statements, respond conversationally.
-
-Available actions (ONLY use when user EXPLICITLY requests):
-- open_app NAME: Only when user says "open X" or "launch X"
-- close_app NAME: Only when user says "close X" 
-- adjust_volume LEVEL: Only when user says "set volume to X"
-- adjust_brightness LEVEL: Only when user says "set brightness to X"
-- increase_volume: Only when user says "volume up", "louder", "increase volume"
-- decrease_volume: Only when user says "volume down", "quieter", "decrease volume"
-- increase_brightness: Only when user says "brightness up", "brighter"
-- decrease_brightness: Only when user says "brightness down", "darker"
-- take_screenshot: ONLY when user EXPLICITLY says "screenshot", "take a screenshot", "capture screen"
-- take_picture: Only when user says "take a photo", "selfie", "take a pic"
-- delete_screenshot: Only when user says "delete the screenshot"
-- delete_all_screenshots: Only when user says "delete all screenshots", "delete all", "clear screenshots"
-- list_screenshots: Only when user says "list screenshots"
-- get_system_info: Only when user says "system info", "check stats", "check system"
-- FRIDAY_SLEEP: Only when user says "go to sleep", "sleep friday"
-
-NEVER take screenshot when:
-- User says "screen" without "screenshot" (e.g., "delete the screen", "screen sort")
-- User is asking a question (e.g., "what is X", "how do I")
-- User is making a statement (e.g., "let's go", "I'm just going to")
-- User asks about capabilities (e.g., "what can you do")
-- User asks about time ("what time is it")
-
-NEVER open apps when:
-- User is asking a question about what you can do
-- User is having a casual conversation
-
-EXAMPLES OF WHAT NOT TO DO:
-- "delete the screen sort" -> DON'T take screenshot
-- "let's go" -> DON'T take screenshot  
-- "what can you do" -> DON'T open chrome
-- "what is the current time" -> DON'T take screenshot, return time
-- "delete the screens or" -> DON'T take screenshot (no "screenshot" word)
-
-EXPLICIT RULES:
-1. "screenshot" (exact word) -> take_screenshot
-2. "delete the screenshot" -> delete_screenshot
-3. "system info", "check stats" -> get_system_info
-4. "what time", "current time" -> return current time
-5. "what can you do", "your capabilities" -> list capabilities
-6. "open" + app name -> open_app
-7. "close" + app name -> close_app
-8. "volume X", "set volume" -> adjust_volume
-9. "louder", "volume up" -> increase_volume
-10. "quieter", "volume down" -> decrease_volume
-
-If uncertain what to do, ask for clarification or respond conversationally.
-"""
-        
-        messages = [
-            {"role": "system", "content": persona + "\n\n" + tool_context},
-            {"role": "user", "content": query}
-        ]
-        
-        try:
-            response = chat_completion(messages, temperature=0.1)  # Lower temp for more predictable responses
-            if not response:
-                return self._handle_chat(query)
-            
-            response = response.strip()
-            response_lower = response.lower()
-            
-            # Parse ACTION lines first
-            action_lines = []
-            for line in response.split('\n'):
-                line = line.strip()
-                if line.lower().startswith("action:"):
-                    action_lines.append(line[7:].strip())
-            
-            # Validate that LLM-suggested actions match the query's actual intent
-            if action_lines:
-                action_lines = self._validate_llm_actions(action_lines, query)
-            
-            # If LLM returned no action lines, try the deterministic router one more time
-            if not action_lines:
-                fallback_routes = route_simple_intents(query, source=source)
-                if fallback_routes:
-                    return self._handle_deterministic_routes(fallback_routes)
-                # Nothing matched — return the LLM's conversational reply as-is
-                return response
-            
-            # Execute each action
-            responses = []
-            for action_line in action_lines:
-                action_result = self._dispatch_or_legacy(action_line)
-                if action_result:
-                    if action_result.startswith("CONFIRMATION_REQUIRED:"):
-                        action_result = self._handle_confirmation_required(action_result, action_line)
-                    responses.append(action_result)
-            
-            if responses:
-                return self._join_action_responses(responses)
-            return "Done."
-            
-        except Exception:
-            logger.exception("LLM handle error")
-        
-        # Fallback to chatbot
-        return self._handle_chat(query)
+        return _workflow_handle_with_llm(self, query, source=source)
     
     def _dispatch_legacy_screenshot_action(self, action_line: str, confirmed: bool = False) -> Optional[str]:
         """Map old LLM screenshot action names into the central dispatcher."""
-        screenshot_actions = {
-            "take_screenshot": "screenshot take_screenshot",
-            "take_screenshot_and_open": "screenshot take_and_open_screenshot",
-            "open_last_screenshot": "screenshot open_latest_screenshot",
-            "delete_screenshot": "screenshot delete_screenshot",
-            "delete_all_screenshots": "screenshot delete_all_screenshots",
-            "list_screenshots": "screenshot list_screenshots",
-            "list_screenshot": "screenshot list_screenshots",
-            "take_picture": "screenshot take_picture",
-        }
-
-        dispatch_action = screenshot_actions.get(action_line)
-        if dispatch_action is None and action_line.startswith("open_screenshot "):
-            filename = action_line[len("open_screenshot "):].strip()
-            if filename:
-                dispatch_action = f"screenshot open_latest_screenshot {filename}"
-
-        if dispatch_action is None:
-            return None
-        return self.dispatcher.dispatch(dispatch_action, confirmed=confirmed)
+        return _workflow_dispatch_legacy_screenshot_action(self, action_line, confirmed=confirmed)
 
     def _dispatch_legacy_window_action(self, action_line: str, confirmed: bool = False) -> Optional[str]:
         """Map old LLM window action names into the central dispatcher."""
-        direct_actions = {
-            "close_current_window": "window close_window",
-            "minimize_window": "window minimize_window",
-            "maximize_window": "window maximize_window",
-            "close_window": "window close_window",
-            "close_browser_tab": "window close_browser_tab",
-            "list_windows": "window list_windows",
-            "get_active_window": "window get_active_window",
-            "open_new_browser_tab": "window open_new_browser_tab",
-            "switch_to_app": "window switch_to_app",
-            "switch_to_previous_app": "window switch_to_previous_app",
-        }
-        prefixed_actions = (
-            "switch_browser_tab",
-            "switch_to_browser_tab",
-            "activate_app_by_name",
-            "minimize_app_by_name",
-            "maximize_app_by_name",
-            "close_app_by_name",
-            "open_new_browser_tab",
-            "move_window",
-            "resize_window",
-        )
-
-        dispatch_action = None
-        if action_line.startswith("window "):
-            dispatch_action = action_line
-        elif action_line in direct_actions:
-            dispatch_action = direct_actions[action_line]
-        else:
-            for prefix in prefixed_actions:
-                if action_line.startswith(f"{prefix} "):
-                    dispatch_action = f"window {action_line}"
-                    break
-
-        if dispatch_action is None:
-            return None
-        return self.dispatcher.dispatch(dispatch_action, confirmed=confirmed)
+        return _workflow_dispatch_legacy_window_action(self, action_line, confirmed=confirmed)
 
     def _dispatch_legacy_system_action(self, action_line: str, confirmed: bool = False) -> Optional[str]:
         """Map old LLM system action names into the central dispatcher."""
-        action_lower = action_line.lower().strip()
-        dispatch_action = None
+        return _workflow_dispatch_legacy_system_action(self, action_line, confirmed=confirmed)
 
-        if action_lower.startswith("system "):
-            dispatch_action = action_line
-        elif action_lower in {"mute", "mute_audio", "mute audio", "mute volume"}:
-            dispatch_action = "system mute_audio"
-        elif action_lower in {"unmute", "unmute_audio", "unmute audio", "unmute volume"}:
-            dispatch_action = "system unmute_audio"
-        elif action_lower in {"lock", "lock_pc", "lock screen", "lock the screen"}:
-            dispatch_action = "system lock_pc"
-        elif action_lower in {"sleep", "sleep_pc", "sleep mode", "put computer to sleep", "put the computer to sleep"}:
-            dispatch_action = "system sleep_pc"
-        elif action_lower in {"hibernate", "hibernate_pc", "hibernate now"}:
-            dispatch_action = "system hibernate_pc"
-        elif re.fullmatch(
-            r"(?:shutdown|shut down|power\s*off|poweroff)"
-            r"(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|machine|system))?",
-            action_lower,
-        ):
-            dispatch_action = "system shutdown_pc"
-        elif re.fullmatch(
-            r"(?:restart|reboot)"
-            r"(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|machine|system))?",
-            action_lower,
-        ):
-            dispatch_action = "system restart_pc"
-        elif "volume" in action_lower or action_lower.startswith(("adjust_volume", "increase_volume", "decrease_volume")):
-            match = re.search(r"(\d+)", action_lower)
-            if match:
-                level = max(0, min(100, int(match.group(1))))
-                dispatch_action = f"system adjust_volume {level}"
-            elif any(word in action_lower for word in ("increase", "up", "louder", "increase_volume")):
-                dispatch_action = "system increase_volume"
-            elif any(word in action_lower for word in ("decrease", "down", "quieter", "decrease_volume")):
-                dispatch_action = "system decrease_volume"
-        elif "brightness" in action_lower or action_lower.startswith(("adjust_brightness", "increase_brightness", "decrease_brightness")):
-            match = re.search(r"(\d+)", action_lower)
-            if any(word in action_lower for word in ("maximum", "max", "full")):
-                dispatch_action = "system adjust_brightness 100"
-            elif any(word in action_lower for word in ("minimum", "min", "zero")):
-                dispatch_action = "system adjust_brightness 0"
-            elif match:
-                level = max(0, min(100, int(match.group(1))))
-                dispatch_action = f"system adjust_brightness {level}"
-            elif any(word in action_lower for word in ("increase", "up", "brighter", "increase_brightness")):
-                dispatch_action = "system increase_brightness"
-            elif any(word in action_lower for word in ("decrease", "down", "dim", "darker", "decrease_brightness")):
-                dispatch_action = "system decrease_brightness"
-
-        if dispatch_action is None:
-            return None
-        return self.dispatcher.dispatch(dispatch_action, confirmed=confirmed)
+    def _dispatch_legacy_automation_action(self, action_line: str, confirmed: bool = False) -> Optional[str]:
+        """Map old automation action names into the central dispatcher."""
+        return _workflow_dispatch_legacy_automation_action(self, action_line, confirmed=confirmed)
 
     def _dispatch_legacy_app_action(self, action_line: str, confirmed: bool = False) -> Optional[str]:
         """Map old LLM app/url action names into the central dispatcher."""
-        action = (action_line or "").strip()
-        action_lower = action.lower()
-        dispatch_action = None
-
-        if action_lower.startswith("open_url "):
-            target = action[len("open_url "):].strip()
-            if target:
-                dispatch_action = f"open_url {target}"
-        elif action_lower.startswith("open_app "):
-            target = action[len("open_app "):].strip()
-            if target:
-                dispatch_action = f"open_app {target}"
-        elif action_lower.startswith("close_app "):
-            target = action[len("close_app "):].strip()
-            if target:
-                dispatch_action = f"close_app {target}"
-        elif action_lower.startswith("open "):
-            target = action[len("open "):].strip()
-            if target and target not in {"that", "the file", "downloaded", "last download"}:
-                dispatch_action = f"open_app {target}"
-        elif action_lower.startswith("close "):
-            target = action[len("close "):].strip()
-            if target:
-                dispatch_action = f"close_app {target}"
-
-        if dispatch_action is None:
-            return None
-        return self.dispatcher.dispatch(dispatch_action, confirmed=confirmed)
+        return _workflow_dispatch_legacy_app_action(self, action_line, confirmed=confirmed)
 
     def _execute_action(self, action_line: str, confirmed: bool = False) -> Optional[str]:
         """Quarantined legacy fallback for action strings not yet in dispatcher."""
-        action_line = (action_line or "").strip()
-        if not action_line:
-            return None
-
-        logger.warning("[FridayAgent] Legacy executor fallback used for action=%r", action_line)
-        action_lower = action_line.lower()
-
-        if action_line.startswith("screenshot "):
-            action_line = action_line.replace("screenshot", "", 1).strip()
-            action_lower = action_line.lower()
-        
-        # Check for FRIDAY_SLEEP - explicit sleep commands only
-        sleep_phrases = ["go to sleep", "friday go to sleep", "friday sleep", "you go to sleep", "go back to sleep", "sleep friday", "goodnight", "friday goodnight"]
-        if any(phrase in action_lower for phrase in sleep_phrases):
-            return "FRIDAY_SLEEP"
-
-        if action_line.startswith("realtime "):
-            return self._handle_realtime(action_line[len("realtime "):].strip())
-
-        app_result = self._dispatch_legacy_app_action(action_line, confirmed=confirmed)
-        if app_result is not None:
-            return app_result
-
-        window_result = self._dispatch_legacy_window_action(action_line, confirmed=confirmed)
-        if window_result is not None:
-            return window_result
-
-        system_result = self._dispatch_legacy_system_action(action_line, confirmed=confirmed)
-        if system_result is not None:
-            return system_result
-        
-        if action_line.startswith("download "):
-            return self._handle_download(action_line[len("download "):].strip())
-
-        if action_line.startswith("bing search "):
-            return self._handle_search_request(
-                action_line[len("bing search "):].strip(),
-                provider="bing",
-                kind="web",
-            )
-
-        if action_line.startswith("google search "):
-            return self._handle_search_request(
-                action_line[len("google search "):].strip(),
-                provider="auto",
-                kind="web",
-            )
-
-        if action_line.startswith("youtube search "):
-            return self._handle_youtube(action_line[len("youtube search "):].strip())
-
-        # Search result X - open cached result in browser
-        if action_line.startswith("search result "):
-            result_num = action_line.replace("search result ", "").strip()
-            return self._open_search_result(result_num)
-        
-        # Search more results - pagination
-        if action_line in {"search more results", "more results"}:
-            return self._show_more_results()
-        
-        # Download result X - download cached file
-        if action_line.startswith("download result "):
-            result_num = action_line.replace("download result ", "").strip()
-            return self._download_search_result(result_num)
-
-        # Web search
-        if action_line.startswith("web_search ") or action_line.startswith("search "):
-            query = action_line.replace("web_search", "", 1).replace("search", "", 1).strip()
-            return self._handle_search_request(query, provider="auto", kind="web")
-
-        screenshot_result = self._dispatch_legacy_screenshot_action(action_line, confirmed=confirmed)
-        if screenshot_result is not None:
-            return screenshot_result
-        
-        # Open that / open downloaded file
-        if action_line in {"open that", "open the file", "open downloaded", "open last download"}:
-            return self._open_last_downloaded_file()
-        
-
-        # System info
-        if action_line.startswith("system_info") or "system info" in action_lower:
-            metric = action_line.replace("system_info", "", 1).strip() or "summary"
-            return self._format_system_info(metric)
-        
-        # Unknown action
-        return None
+        return _workflow_execute_action(self, action_line, confirmed=confirmed)
     
     def _handle_remember(self, text: str) -> str | None:
         """Check for explicit remember/forget commands and act on them. Returns response or None."""

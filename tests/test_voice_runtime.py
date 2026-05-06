@@ -110,6 +110,31 @@ class VoiceRuntimeTests(unittest.TestCase):
             },
         )
 
+    @mock.patch("backend.core.voice_runtime.SpeechToText")
+    @mock.patch.dict(os.environ, {"VOICE_WAKE_SENSITIVITY": "8"}, clear=False)
+    def test_voice_runtime_uses_shared_wake_word_policy(self, mock_stt):
+        class FakeWakeStt:
+            def __init__(self):
+                self.stopped = False
+
+            def start_listening(self, callback, mode="wake"):
+                callback("hey frieday", 0.92)
+
+            def stop(self):
+                self.stopped = True
+
+        class FakeCommandStt:
+            def stop(self):
+                pass
+
+        wake_stt = FakeWakeStt()
+        mock_stt.side_effect = [wake_stt, FakeCommandStt()]
+
+        runtime = VoiceRuntime()
+
+        self.assertTrue(runtime.wait_for_trigger())
+        self.assertTrue(wake_stt.stopped)
+
 
 class SpeechToTextRuntimeTests(unittest.TestCase):
     def _build_stt(self):

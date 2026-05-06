@@ -99,6 +99,15 @@ def _seconds_until(dt: datetime) -> float:
     return max(0.0, (dt - datetime.now()).total_seconds())
 
 
+def _start_timer(reminder_id: str, message: str, fire_at: datetime) -> threading.Timer:
+    delay = _seconds_until(fire_at)
+    timer = threading.Timer(delay, _fire_reminder, args=(reminder_id, message))
+    timer.daemon = True
+    timer.start()
+    _active_timers[reminder_id] = timer
+    return timer
+
+
 # ---------------------------------------------------------------------------
 # Fire callback
 # ---------------------------------------------------------------------------
@@ -151,10 +160,7 @@ def add_reminder(message: str, fire_at: datetime) -> dict[str, Any]:
         reminders.append(reminder)
         _save(reminders)
 
-    timer = threading.Timer(delay, _fire_reminder, args=(rid, message))
-    timer.daemon = True
-    timer.start()
-    _active_timers[rid] = timer
+    _start_timer(rid, message, fire_at)
     logger.info("[Reminder] Scheduled '%s' in %.0fs (id=%s)", message, delay, rid)
     return reminder
 
@@ -180,6 +186,34 @@ def cancel_reminder(reminder_id: str) -> bool:
         reminders = [r for r in reminders if r.get("id") != reminder_id]
         _save(reminders)
         return len(reminders) < before
+
+
+def reschedule_reminder(reminder_id: str, fire_at: datetime) -> dict[str, Any] | None:
+    """Move a pending reminder to a new fire time and re-arm its timer."""
+    target: dict[str, Any] | None = None
+    with _store_lock:
+        reminders = _load()
+        for reminder in reminders:
+            if reminder.get("id") == reminder_id and not reminder.get("fired"):
+                reminder["fire_at"] = fire_at.isoformat()
+                reminder["updated_at"] = datetime.now().isoformat()
+                target = dict(reminder)
+                break
+        if target is None:
+            return None
+        _save(reminders)
+
+    timer = _active_timers.pop(reminder_id, None)
+    if timer:
+        timer.cancel()
+    _start_timer(reminder_id, str(target.get("message") or "Reminder"), fire_at)
+    logger.info("[Reminder] Rescheduled id=%s to %s", reminder_id, fire_at.isoformat())
+    return target
+
+
+def snooze_reminder(reminder_id: str, minutes: int = 10) -> dict[str, Any] | None:
+    """Snooze a pending reminder by a relative number of minutes."""
+    return reschedule_reminder(reminder_id, datetime.now() + timedelta(minutes=max(1, minutes)))
 
 
 def cancel_all_reminders(include_fired: bool = False) -> int:

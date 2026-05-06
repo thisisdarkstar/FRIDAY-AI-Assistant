@@ -154,6 +154,41 @@ def _truthy(value) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
+def preview_delete_file(file_path: str) -> dict:
+    """Return a non-destructive preview for a file or directory deletion."""
+    ok, reason, resolved = _validate_path(
+        file_path, check_extension=False, must_exist=True
+    )
+    if not ok:
+        return {"success": False, "error": reason}
+
+    try:
+        if resolved.is_dir():
+            direct_children = list(resolved.iterdir())
+            sample_children = [child.name for child in direct_children[:5]]
+            total_entries = sum(1 for _ in resolved.rglob("*"))
+            return {
+                "success": True,
+                "path": str(resolved),
+                "name": resolved.name,
+                "is_dir": True,
+                "child_count": len(direct_children),
+                "total_entries": total_entries,
+                "sample_children": sample_children,
+            }
+
+        stat = resolved.stat()
+        return {
+            "success": True,
+            "path": str(resolved),
+            "name": resolved.name,
+            "is_dir": False,
+            "size": stat.st_size,
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
 def delete_file(file_path: str, recursive: bool = False) -> dict:
     """Delete a file, or delete a directory only when recursive=True."""
     ok, reason, resolved = _validate_path(

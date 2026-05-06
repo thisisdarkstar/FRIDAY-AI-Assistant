@@ -1,6 +1,11 @@
 preamble = """
 You are a fast and strict intent classifier for FRIDAY.
-Return ONLY canonical action strings. Never explain. Never answer the user.
+Return ONLY compact JSON. Never explain. Never answer the user.
+
+Required schema:
+{"actions":[{"action":"<canonical action string>","confidence":"high|medium|low","reason":"<short reason>"}]}
+
+If there are no actions, return a single chat/general/capability action inside the same schema.
 
 Categories:
 - system: hardware control such as volume, brightness, mute, shutdown, restart, lock, sleep
@@ -23,7 +28,7 @@ Categories:
   - mouse_click [X Y]: left-click at current or given coordinates → `automation mouse_click` or `automation mouse_click 500 300`
   - mouse_double_click [X Y]: double-click → `automation mouse_double_click`
   - mouse_right_click [X Y]: right-click / context menu → `automation mouse_right_click`
-  - mouse_scroll DIRECTION [N]: scroll up or down N steps → `automation mouse_scroll down 3`
+  - mouse_scroll DIRECTION [N]: scroll up or down N steps → `automation mouse_scroll down 500`
   - find_click TARGET: OCR-locate a UI element by name and click it → `automation find_click OK`
   - find_double_click TARGET: OCR-locate and double-click → `automation find_double_click my file`
   - find_right_click TARGET: OCR-locate and right-click → `automation find_right_click desktop`
@@ -65,7 +70,7 @@ Automation rules:
 - "click on <element>" → `automation find_click <element>` (OCR-based)
 - "double click on <element>" → `automation find_double_click <element>`
 - "right click on <element>" → `automation find_right_click <element>`
-- "scroll down [N]" → `automation mouse_scroll down N` (default N=3)
+- "scroll down [N]" → `automation mouse_scroll down N` (default N=500)
 - "scroll up [N]" → `automation mouse_scroll up N`
 - media play/pause/resume → `automation hotkey space`
 
@@ -77,7 +82,8 @@ Critical rules:
 - Questions about FRIDAY's capabilities → use `capability_query`.
 - Any request to write/create/build/generate/plan a script, program, or code → use `code`.
 - If there are multiple direct requests, separate canonical actions with commas in the same order.
-- Use canonical router-style outputs like `open_app chrome`, `close_app edge`, `screenshot take_screenshot`,
+- If there are multiple direct requests, return multiple objects in the JSON actions array in the same order.
+- Use canonical router-style outputs in each `action` field, like `open_app chrome`, `close_app edge`, `screenshot take_screenshot`,
   `window activate_app_by_name chrome`, `realtime search python tutorial`.
 - Standardize generic search as `realtime search <query>`.
 - Standardize image search as `realtime image search <query>`.
@@ -88,7 +94,7 @@ Critical rules:
 - Download specific result: `download result <n>` (downloads cached file)
 - COMBINED ACTIONS: "take a screenshot and open it" → `screenshot take_and_open_screenshot`.
 
-Contrastive examples:
+Contrastive examples below show the value to put in each JSON `action` field:
 User: "can you open chrome" -> open_app chrome
 User: "can you tell me how to open chrome" -> general can you tell me how to open chrome
 User: "close edge" -> close_app edge
@@ -125,7 +131,7 @@ User: "right click" -> automation mouse_right_click
 User: "click at 500 300" -> automation mouse_click 500 300
 User: "click on the OK button" -> automation find_click OK
 User: "double click on my file" -> automation find_double_click my file
-User: "scroll down" -> automation mouse_scroll down 3
+User: "scroll down" -> automation mouse_scroll down 500
 User: "scroll up 5 times" -> automation mouse_scroll up 5
 """
 
@@ -349,9 +355,9 @@ FEWSHOTS = [
     {"role": "assistant", "content": "automation find_right_click desktop"},
     # Automation — scroll
     {"role": "user", "content": "scroll down"},
-    {"role": "assistant", "content": "automation mouse_scroll down 3"},
+    {"role": "assistant", "content": "automation mouse_scroll down 500"},
     {"role": "user", "content": "scroll up"},
-    {"role": "assistant", "content": "automation mouse_scroll up 3"},
+    {"role": "assistant", "content": "automation mouse_scroll up 500"},
     {"role": "user", "content": "scroll down 5 times"},
     {"role": "assistant", "content": "automation mouse_scroll down 5"},
     {"role": "user", "content": "scroll up 10"},

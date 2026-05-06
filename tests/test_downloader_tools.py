@@ -290,7 +290,78 @@ def test_download_file_sanitizes_filename_and_writes_file(monkeypatch, tmp_path)
 
     assert result["success"] is True
     assert result["filename"] == "bad_name_.pdf"
+    assert result["final_url"] == "https://example.com/report"
+    assert result["mime"] == "application/pdf"
+    assert len(result["sha256"]) == 64
     assert Path(result["path"]).exists()
+
+
+def test_download_file_blocks_dangerous_redirect_extension(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        downloader,
+        "_preflight",
+        lambda url: {
+            "url": url,
+            "content_type": "application/pdf",
+            "content_length": 4,
+        },
+    )
+    monkeypatch.setattr(
+        downloader.requests,
+        "get",
+        lambda *args, **kwargs: _FakeResponse(
+            "https://evil.example.com/payload.exe",
+            {"content-type": "application/octet-stream", "content-length": "4"},
+            [b"data"],
+        ),
+    )
+
+    result = downloader.download_file(
+        "https://example.com/report.pdf",
+        save_path=str(tmp_path),
+        expected_kind="file",
+        allowed_extensions={"pdf"},
+    )
+
+    assert result["success"] is False
+    assert "dangerous URL type: exe" in result["error"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_download_file_blocks_dangerous_content_disposition_filename(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        downloader,
+        "_preflight",
+        lambda url: {
+            "url": url,
+            "content_type": "application/octet-stream",
+            "content_length": 4,
+        },
+    )
+    monkeypatch.setattr(
+        downloader.requests,
+        "get",
+        lambda *args, **kwargs: _FakeResponse(
+            "https://example.com/download",
+            {
+                "content-type": "application/octet-stream",
+                "content-disposition": 'attachment; filename="payload.exe"',
+                "content-length": "4",
+            },
+            [b"data"],
+        ),
+    )
+
+    result = downloader.download_file(
+        "https://example.com/download",
+        save_path=str(tmp_path),
+        expected_kind="file",
+        allowed_extensions={"pdf"},
+    )
+
+    assert result["success"] is False
+    assert "dangerous filename type: exe" in result["error"]
+    assert not list(tmp_path.iterdir())
 
 
 def test_download_from_cache_routes_through_download_candidate(monkeypatch) -> None:

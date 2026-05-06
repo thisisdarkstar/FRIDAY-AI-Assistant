@@ -4,7 +4,7 @@ Tool Registry - Central registration for all tools
 
 import logging
 import inspect
-from typing import Dict, Any, Callable, List, Optional, Type
+from typing import Dict, Any, Callable, List, Optional, Type, Literal
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -36,8 +36,36 @@ class DelayArgs(BaseModel):
     delay: int = Field(0, ge=0, description="Delay in seconds before running the action")
 
 
+class LevelArgs(BaseModel):
+    level: int = Field(..., ge=0, le=100, description="Target level from 0 to 100")
+
+
+class AmountArgs(BaseModel):
+    amount: int = Field(10, ge=1, le=100, description="Relative adjustment amount")
+
+
+class MuteArgs(BaseModel):
+    mute: bool = Field(True, description="Whether audio should be muted")
+
+
+class AppNameArgs(BaseModel):
+    app_name: str = Field(..., min_length=1, description="Application name")
+
+
+class UrlArgs(BaseModel):
+    url: str = Field(..., min_length=1, description="URL to open")
+
+
+class WeatherArgs(BaseModel):
+    location: str = Field("", description="Weather location")
+
+
 class FilePathArgs(BaseModel):
     file_path: str = Field(..., min_length=1, description="Target file path")
+
+
+class EncodingFilePathArgs(FilePathArgs):
+    encoding: str = Field("utf-8", min_length=1, description="Text encoding")
 
 
 class WriteFileArgs(FilePathArgs):
@@ -53,6 +81,33 @@ class ScreenshotDeleteArgs(BaseModel):
     filename: Optional[str] = Field(None, description="Screenshot filename; defaults to latest")
 
 
+class ScreenshotSaveArgs(BaseModel):
+    save_path: Optional[str] = Field(None, description="Destination path")
+
+
+class ScreenshotOpenArgs(BaseModel):
+    filename: Optional[str] = Field(None, description="Screenshot filename; defaults to latest")
+
+
+class ScreenshotIndexArgs(BaseModel):
+    index: int = Field(..., ge=1, description="One-based screenshot index, newest first")
+
+
+class RegionScreenshotArgs(BaseModel):
+    x: int = Field(..., description="Region left coordinate")
+    y: int = Field(..., description="Region top coordinate")
+    width: int = Field(..., gt=0, description="Region width")
+    height: int = Field(..., gt=0, description="Region height")
+    save_path: Optional[str] = Field(None, description="Destination path")
+
+
+class ScreenDescriptionArgs(BaseModel):
+    x: Optional[int] = Field(None, description="Optional region left coordinate")
+    y: Optional[int] = Field(None, description="Optional region top coordinate")
+    width: Optional[int] = Field(None, gt=0, description="Optional region width")
+    height: Optional[int] = Field(None, gt=0, description="Optional region height")
+
+
 class PressKeyArgs(BaseModel):
     key: str = Field(..., min_length=1, description="Keyboard key to press")
 
@@ -61,10 +116,32 @@ class PressHotkeyArgs(BaseModel):
     keys: List[str] = Field(..., min_length=1, description="Keyboard shortcut keys")
 
 
+class MouseScrollArgs(BaseModel):
+    direction: Literal["up", "down"] = Field("down", description="Scroll direction")
+    clicks: int = Field(500, ge=1, le=1500, description="Scroll wheel steps")
+
+
+class MousePointArgs(BaseModel):
+    x: Optional[int] = Field(None, description="Screen x coordinate")
+    y: Optional[int] = Field(None, description="Screen y coordinate")
+
+
+class MouseMoveArgs(BaseModel):
+    x: int = Field(..., description="Screen x coordinate")
+    y: int = Field(..., description="Screen y coordinate")
+    duration: float = Field(0, ge=0, description="Move duration in seconds")
+
+
+class TypeTextArgs(BaseModel):
+    text: str = Field(..., min_length=1, description="Text to type")
+    interval: float = Field(0, ge=0, description="Delay between keystrokes")
+
+
 class OcrClickArgs(BaseModel):
     text: str = Field(..., min_length=1, description="Visible screen text to click")
     double_click: bool = Field(False, description="Double click instead of single click")
     right_click: bool = Field(False, description="Right click instead of single click")
+    preview: bool = Field(False, description="Return click target metadata without clicking")
 
 
 class CloseAppArgs(BaseModel):
@@ -73,6 +150,40 @@ class CloseAppArgs(BaseModel):
 
 class CloseWindowArgs(BaseModel):
     title: Optional[str] = Field(None, description="Window title; defaults to active window")
+
+
+class MoveWindowArgs(CloseWindowArgs):
+    x: int = Field(0, description="New left coordinate")
+    y: int = Field(0, description="New top coordinate")
+
+
+class ResizeWindowArgs(CloseWindowArgs):
+    width: int = Field(800, gt=0, description="New window width")
+    height: int = Field(600, gt=0, description="New window height")
+
+
+class DirectionArgs(BaseModel):
+    direction: Literal["next", "previous"] = Field("next", description="Direction")
+
+
+class BrowserTabNumberArgs(BaseModel):
+    number: int = Field(..., ge=1, le=9, description="Browser tab number")
+
+
+class OpenNewBrowserTabArgs(BaseModel):
+    url: str = Field("", description="Optional URL for the new tab")
+
+
+class BrowserFindArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Text to find on the current page")
+
+
+class BrowserZoomArgs(BaseModel):
+    direction: Literal["in", "out", "reset"] = Field("in", description="Zoom direction")
+
+
+class OptionalAppNameArgs(BaseModel):
+    app_name: Optional[str] = Field(None, description="Application name")
 
 
 class DownloadFileArgs(BaseModel):
@@ -93,8 +204,76 @@ class DownloadFromQueryArgs(BaseModel):
     provider: str = Field("auto", min_length=1, description="Search provider")
 
 
+class FindDownloadCandidatesArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Download search query")
+    content_kind: str = Field("file", min_length=1, description="Content kind, such as file or image")
+    file_ext: Optional[str] = Field(None, description="Requested file extension")
+    provider: str = Field("auto", min_length=1, description="Search provider")
+    max_results: int = Field(5, ge=1, le=10, description="Maximum candidates to return")
+
+
 class DownloadFromCacheArgs(BaseModel):
     index: int = Field(..., ge=1, description="One-based candidate index")
+
+
+class DownloadCandidateArgs(BaseModel):
+    candidate: Dict[str, Any] = Field(..., description="Resolved download candidate")
+    save_path: Optional[str] = Field(None, description="Destination directory")
+    filename: Optional[str] = Field(None, description="Optional output filename")
+
+
+class YouTubeDownloadArgs(BaseModel):
+    url: str = Field(..., min_length=1, description="YouTube URL")
+    format: str = Field("mp4", min_length=1, description="Output format")
+    quality: str = Field("best", min_length=1, description="Download quality")
+
+
+class SearchArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Search query")
+    max_results: Optional[int] = Field(None, ge=1, le=20, description="Maximum results")
+    provider: Optional[str] = Field(None, description="Search provider")
+
+
+class BingSearchArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Search query")
+    kind: str = Field("web", min_length=1, description="Search kind")
+    max_results: Optional[int] = Field(None, ge=1, le=20, description="Maximum results")
+
+
+class ImageSearchArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Image search query")
+    max_results: Optional[int] = Field(None, ge=1, le=20, description="Maximum results")
+    provider: Optional[str] = Field(None, description="Search provider")
+
+
+class FileSearchArgs(ImageSearchArgs):
+    file_ext: Optional[str] = Field(None, description="Requested file extension")
+
+
+class WikipediaSearchArgs(BaseModel):
+    query: str = Field(..., min_length=1, description="Wikipedia query")
+    sentences: int = Field(3, ge=1, le=10, description="Number of summary sentences")
+
+
+class NewsSearchArgs(BaseModel):
+    query: str = Field("", description="News query")
+    max_results: Optional[int] = Field(None, ge=1, le=20, description="Maximum results")
+
+
+class SearchResultArgs(BaseModel):
+    result_ref: str = Field(..., min_length=1, description="Result index or reference")
+
+
+class ClipboardTextArgs(BaseModel):
+    text: str = Field(..., description="Clipboard text")
+
+
+class DirectoryPathArgs(BaseModel):
+    dir_path: Optional[str] = Field(None, description="Directory path")
+
+
+class RequiredDirectoryPathArgs(BaseModel):
+    dir_path: str = Field(..., min_length=1, description="Directory path")
 
 
 def _model_fields(schema_model: Type[BaseModel]) -> Dict[str, Any]:
@@ -243,6 +422,21 @@ class Tool:
         if name == "minimize_window": return "Window minimized."
         if name == "maximize_window": return "Window maximized."
         if name == "close_window": return "Window closed."
+        if name == "reload_tab": return "Reloading page."
+        if name == "browser_back": return "Going back."
+        if name == "browser_forward": return "Going forward."
+        if name == "focus_address_bar": return "Address bar focused."
+        if name == "browser_find_text":
+            query = clean_action_label(kwargs.get("query") or "that")
+            return f"Searching this page for {query}."
+        if name == "copy_current_url": return "Copied current page URL."
+        if name == "browser_zoom":
+            direction = kwargs.get("direction") or "in"
+            if direction == "out":
+                return "Zooming out."
+            if direction == "reset":
+                return "Resetting zoom."
+            return "Zooming in."
         if name == "activate_app_by_name":
             app = kwargs.get("app_name") or "the application"
             return f"Switching to {app}."
@@ -257,6 +451,8 @@ class Tool:
         if name == "lock_pc": return "PC locked."
         if name == "sleep_pc": return "Putting the PC to sleep."
         if name == "take_screenshot": return "Screenshot taken."
+        if name in {"open_latest_screenshot", "open_screenshot_index"}:
+            return "Opening screenshot."
 
         # GUI automation
         if name == "mouse_click": return "Clicked."
@@ -376,14 +572,14 @@ def register_all_tools():
     
     # System tools
     from backend.tools import system
-    registry.register("adjust_volume", system.adjust_volume, "Set system volume (0-100)", "system")
-    registry.register("increase_volume", system.increase_volume, "Increase volume", "system")
-    registry.register("decrease_volume", system.decrease_volume, "Decrease volume", "system")
-    registry.register("adjust_brightness", system.adjust_brightness, "Set screen brightness (0-100)", "system")
-    registry.register("increase_brightness", system.increase_brightness, "Increase brightness", "system")
-    registry.register("decrease_brightness", system.decrease_brightness, "Decrease brightness", "system")
-    registry.register("mute_audio", system.mute_audio, "Mute audio", "system")
-    registry.register("unmute_audio", system.unmute_audio, "Unmute audio", "system")
+    registry.register("adjust_volume", system.adjust_volume, "Set system volume (0-100)", "system", arg_schema=LevelArgs)
+    registry.register("increase_volume", system.increase_volume, "Increase volume", "system", arg_schema=AmountArgs)
+    registry.register("decrease_volume", system.decrease_volume, "Decrease volume", "system", arg_schema=AmountArgs)
+    registry.register("adjust_brightness", system.adjust_brightness, "Set screen brightness (0-100)", "system", arg_schema=LevelArgs)
+    registry.register("increase_brightness", system.increase_brightness, "Increase brightness", "system", arg_schema=AmountArgs)
+    registry.register("decrease_brightness", system.decrease_brightness, "Decrease brightness", "system", arg_schema=AmountArgs)
+    registry.register("mute_audio", system.mute_audio, "Mute audio", "system", arg_schema=MuteArgs)
+    registry.register("unmute_audio", system.unmute_audio, "Unmute audio", "system", arg_schema=EmptyArgs)
     registry.register(
         "shutdown_pc",
         system.shutdown_pc,
@@ -400,54 +596,63 @@ def register_all_tools():
         requires_confirmation=True,
         arg_schema=DelayArgs,
     )
-    registry.register("lock_pc", system.lock_pc, "Lock the screen", "system")
-    registry.register("sleep_pc", system.sleep_pc, "Put computer to sleep", "system")
-    registry.register("hibernate_pc", system.hibernate_pc, "Hibernate the computer", "system")
-    registry.register("system_info", system.system_info, "Get system information", "system")
-    registry.register("get_time", system.get_time, "Get current time and date", "system")
-    registry.register("get_weather", system.get_weather, "Get weather for a location", "system")
+    registry.register("lock_pc", system.lock_pc, "Lock the screen", "system", arg_schema=EmptyArgs)
+    registry.register("sleep_pc", system.sleep_pc, "Put computer to sleep", "system", arg_schema=EmptyArgs)
+    registry.register("hibernate_pc", system.hibernate_pc, "Hibernate the computer", "system", arg_schema=EmptyArgs)
+    registry.register("system_info", system.system_info, "Get system information", "system", arg_schema=EmptyArgs)
+    registry.register("get_time", system.get_time, "Get current time and date", "system", arg_schema=EmptyArgs)
+    registry.register("get_weather", system.get_weather, "Get weather for a location", "system", arg_schema=WeatherArgs)
     
     # App tools
     from backend.tools import apps
-    registry.register("open_app", apps.open_app, "Open an application", "apps")
+    registry.register("open_app", apps.open_app, "Open an application", "apps", arg_schema=AppNameArgs)
     registry.register("close_app", apps.close_app, "Close an application", "apps", arg_schema=CloseAppArgs)
-    registry.register("open_url", apps.open_url, "Open URL in browser", "apps")
-    registry.register("list_installed_apps", apps.list_installed_apps, "List all installed apps", "apps")
+    registry.register("open_url", apps.open_url, "Open URL in browser", "apps", arg_schema=UrlArgs)
+    registry.register("list_installed_apps", apps.list_installed_apps, "List all installed apps", "apps", arg_schema=EmptyArgs)
     
     # Window tools
     from backend.tools import window
-    registry.register("minimize_window", window.minimize_window, "Minimize window", "window")
-    registry.register("maximize_window", window.maximize_window, "Maximize window", "window")
+    registry.register("minimize_window", window.minimize_window, "Minimize window", "window", arg_schema=CloseWindowArgs)
+    registry.register("maximize_window", window.maximize_window, "Maximize window", "window", arg_schema=CloseWindowArgs)
     registry.register("close_window", window.close_window, "Close window", "window", arg_schema=CloseWindowArgs)
-    registry.register("move_window", window.move_window, "Move window", "window")
-    registry.register("resize_window", window.resize_window, "Resize window", "window")
-    registry.register("list_windows", window.list_windows, "List all windows", "window")
-    registry.register("get_active_window", window.get_active_window, "Get active window", "window")
-    registry.register("close_browser_tab", window.close_browser_tab, "Close current browser tab", "window")
-    registry.register("switch_browser_tab", window.switch_browser_tab, "Switch to next/previous browser tab", "window")
-    registry.register("switch_to_browser_tab", window.switch_to_browser_tab, "Switch to specific browser tab (1-9)", "window")
-    registry.register("open_new_browser_tab", window.open_new_browser_tab, "Open new browser tab", "window")
-    registry.register("close_app_by_name", window.close_app_by_name, "Close app by name", "window")
-    registry.register("minimize_app_by_name", window.minimize_app_by_name, "Minimize app by name", "window")
-    registry.register("maximize_app_by_name", window.maximize_app_by_name, "Maximize app by name", "window")
-    registry.register("switch_to_app", window.switch_to_app, "Switch to next application", "window")
-    registry.register("switch_to_previous_app", window.switch_to_previous_app, "Switch to previous application", "window")
-    registry.register("activate_app_by_name", window.activate_app_by_name, "Activate (bring to front) app by name", "window")
+    registry.register("move_window", window.move_window, "Move window", "window", arg_schema=MoveWindowArgs)
+    registry.register("resize_window", window.resize_window, "Resize window", "window", arg_schema=ResizeWindowArgs)
+    registry.register("list_windows", window.list_windows, "List all windows", "window", arg_schema=EmptyArgs)
+    registry.register("get_active_window", window.get_active_window, "Get active window", "window", arg_schema=EmptyArgs)
+    registry.register("close_browser_tab", window.close_browser_tab, "Close current browser tab", "window", arg_schema=EmptyArgs)
+    registry.register("reload_tab", window.reload_tab, "Reload current browser tab or page", "window", arg_schema=EmptyArgs)
+    registry.register("browser_back", window.browser_back, "Navigate back in active browser or Explorer window", "window", arg_schema=EmptyArgs)
+    registry.register("browser_forward", window.browser_forward, "Navigate forward in active browser or Explorer window", "window", arg_schema=EmptyArgs)
+    registry.register("focus_address_bar", window.focus_address_bar, "Focus browser or Explorer address bar", "window", arg_schema=EmptyArgs)
+    registry.register("browser_find_text", window.browser_find_text, "Find text on current browser page", "window", arg_schema=BrowserFindArgs)
+    registry.register("copy_current_url", window.copy_current_url, "Copy current browser URL or Explorer path", "window", arg_schema=EmptyArgs)
+    registry.register("browser_zoom", window.browser_zoom, "Zoom current browser page", "window", arg_schema=BrowserZoomArgs)
+    registry.register("switch_browser_tab", window.switch_browser_tab, "Switch to next/previous browser tab", "window", arg_schema=DirectionArgs)
+    registry.register("switch_to_browser_tab", window.switch_to_browser_tab, "Switch to specific browser tab (1-9)", "window", arg_schema=BrowserTabNumberArgs)
+    registry.register("open_new_browser_tab", window.open_new_browser_tab, "Open new browser tab", "window", arg_schema=OpenNewBrowserTabArgs)
+    registry.register("close_app_by_name", window.close_app_by_name, "Close app by name", "window", arg_schema=AppNameArgs)
+    registry.register("minimize_app_by_name", window.minimize_app_by_name, "Minimize app by name", "window", arg_schema=AppNameArgs)
+    registry.register("maximize_app_by_name", window.maximize_app_by_name, "Maximize app by name", "window", arg_schema=AppNameArgs)
+    registry.register("switch_to_app", window.switch_to_app, "Switch to next application", "window", arg_schema=OptionalAppNameArgs)
+    registry.register("switch_to_previous_app", window.switch_to_previous_app, "Switch to previous application", "window", arg_schema=EmptyArgs)
+    registry.register("activate_app_by_name", window.activate_app_by_name, "Activate (bring to front) app by name", "window", arg_schema=AppNameArgs)
     
     # Clipboard
     from backend.tools import clipboard
-    registry.register("read_clipboard", clipboard.read_clipboard, "Read clipboard content", "clipboard")
-    registry.register("write_clipboard", clipboard.write_clipboard, "Write to clipboard", "clipboard")
-    registry.register("clipboard_history", clipboard.get_clipboard_history, "Get clipboard history", "clipboard")
-    registry.register("copy_files", clipboard.copy_files, "Copy files to clipboard", "clipboard")
-    registry.register("paste_files", clipboard.paste_files, "Paste files from clipboard", "clipboard")
+    registry.register("read_clipboard", clipboard.read_clipboard, "Read clipboard content", "clipboard", arg_schema=EmptyArgs)
+    registry.register("write_clipboard", clipboard.write_clipboard, "Write to clipboard", "clipboard", arg_schema=ClipboardTextArgs)
+    registry.register("clipboard_history", clipboard.get_clipboard_history, "Get clipboard history", "clipboard", arg_schema=EmptyArgs)
+    registry.register("copy_files", clipboard.copy_files, "Copy files to clipboard", "clipboard", arg_schema=EmptyArgs)
+    registry.register("paste_files", clipboard.paste_files, "Paste files from clipboard", "clipboard", arg_schema=EmptyArgs)
     
     # Screenshot
     from backend.tools import screenshot
-    registry.register("take_screenshot", screenshot.take_screenshot, "Take screenshot", "screenshot")
-    registry.register("take_region_screenshot", screenshot.take_region_screenshot, "Take region screenshot", "screenshot")
-    registry.register("take_and_open_screenshot", screenshot.take_and_open_screenshot, "Take screenshot and open it", "screenshot")
-    registry.register("open_latest_screenshot", screenshot.open_screenshot, "Open the latest screenshot", "screenshot")
+    registry.register("take_screenshot", screenshot.take_screenshot, "Take screenshot", "screenshot", arg_schema=ScreenshotSaveArgs)
+    registry.register("take_region_screenshot", screenshot.take_region_screenshot, "Take region screenshot", "screenshot", arg_schema=RegionScreenshotArgs)
+    registry.register("describe_screen", screenshot.describe_screen, "Describe screen or region using local OCR", "screenshot", arg_schema=ScreenDescriptionArgs)
+    registry.register("take_and_open_screenshot", screenshot.take_and_open_screenshot, "Take screenshot and open it", "screenshot", arg_schema=EmptyArgs)
+    registry.register("open_latest_screenshot", screenshot.open_screenshot, "Open the latest screenshot", "screenshot", arg_schema=ScreenshotOpenArgs)
+    registry.register("open_screenshot_index", screenshot.open_screenshot_index, "Open a screenshot by index", "screenshot", arg_schema=ScreenshotIndexArgs)
     registry.register(
         "delete_screenshot",
         screenshot.delete_screenshot,
@@ -457,6 +662,14 @@ def register_all_tools():
         arg_schema=ScreenshotDeleteArgs,
     )
     registry.register(
+        "delete_screenshot_index",
+        screenshot.delete_screenshot_index,
+        "Delete a screenshot by index",
+        "screenshot",
+        requires_confirmation=True,
+        arg_schema=ScreenshotIndexArgs,
+    )
+    registry.register(
         "delete_all_screenshots",
         screenshot.delete_all_screenshots,
         "Delete all screenshots",
@@ -464,24 +677,24 @@ def register_all_tools():
         requires_confirmation=True,
         arg_schema=EmptyArgs,
     )
-    registry.register("list_screenshots", screenshot.list_screenshots, "List all screenshots", "screenshot")
-    registry.register("take_picture", screenshot.take_picture, "Open camera", "screenshot")
+    registry.register("list_screenshots", screenshot.list_screenshots, "List all screenshots", "screenshot", arg_schema=EmptyArgs)
+    registry.register("take_picture", screenshot.take_picture, "Open camera", "screenshot", arg_schema=EmptyArgs)
     
     # Automation
     from backend.tools import automation
-    registry.register("mouse_click", automation.mouse_click, "Click mouse", "automation")
-    registry.register("mouse_double_click", automation.mouse_double_click, "Double click", "automation")
-    registry.register("mouse_right_click", automation.mouse_right_click, "Right click", "automation")
-    registry.register("mouse_move", automation.mouse_move, "Move mouse", "automation")
-    registry.register("type_text", automation.type_text, "Type text", "automation")
+    registry.register("mouse_click", automation.mouse_click, "Click mouse", "automation", arg_schema=MousePointArgs)
+    registry.register("mouse_double_click", automation.mouse_double_click, "Double click", "automation", arg_schema=MousePointArgs)
+    registry.register("mouse_right_click", automation.mouse_right_click, "Right click", "automation", arg_schema=MousePointArgs)
+    registry.register("mouse_move", automation.mouse_move, "Move mouse", "automation", arg_schema=MouseMoveArgs)
+    registry.register("type_text", automation.type_text, "Type text", "automation", arg_schema=TypeTextArgs)
     registry.register("press_key", automation.press_key, "Press key", "automation", arg_schema=PressKeyArgs)
     registry.register("press_hotkey", automation.press_hotkey, "Press hotkey", "automation", arg_schema=PressHotkeyArgs)
-    registry.register("mouse_scroll", automation.mouse_scroll, "Scroll mouse wheel", "automation")
+    registry.register("mouse_scroll", automation.mouse_scroll, "Scroll mouse wheel", "automation", arg_schema=MouseScrollArgs)
     registry.register("find_and_click", automation.find_and_click, "OCR find text and click it", "automation", arg_schema=OcrClickArgs)
     
     # Files
     from backend.tools import files
-    registry.register("read_file", files.read_file, "Read file", "files")
+    registry.register("read_file", files.read_file, "Read file", "files", arg_schema=EncodingFilePathArgs)
     registry.register("write_file", files.write_file, "Write file", "files", arg_schema=WriteFileArgs)
     registry.register(
         "delete_file",
@@ -491,15 +704,15 @@ def register_all_tools():
         requires_confirmation=True,
         arg_schema=DeleteFileArgs,
     )
-    registry.register("list_directory", files.list_directory, "List directory", "files")
-    registry.register("create_directory", files.create_directory, "Create directory", "files")
-    registry.register("file_exists", files.file_exists, "Check if file exists", "files")
+    registry.register("list_directory", files.list_directory, "List directory", "files", arg_schema=DirectoryPathArgs)
+    registry.register("create_directory", files.create_directory, "Create directory", "files", arg_schema=RequiredDirectoryPathArgs)
+    registry.register("file_exists", files.file_exists, "Check if file exists", "files", arg_schema=FilePathArgs)
     
     # Download
     from backend.tools import downloader
     registry.register("download_file", downloader.download_file, "Download file from URL", "download", arg_schema=DownloadFileArgs)
-    registry.register("find_download_candidates", downloader.find_download_candidates, "Find downloadable files or images from a query", "download")
-    registry.register("download_candidate", downloader.download_candidate, "Download a previously resolved candidate", "download")
+    registry.register("find_download_candidates", downloader.find_download_candidates, "Find downloadable files or images from a query", "download", arg_schema=FindDownloadCandidatesArgs)
+    registry.register("download_candidate", downloader.download_candidate, "Download a previously resolved candidate", "download", arg_schema=DownloadCandidateArgs)
     registry.register(
         "download_from_query",
         downloader.download_from_query,
@@ -507,8 +720,8 @@ def register_all_tools():
         "download",
         arg_schema=DownloadFromQueryArgs,
     )
-    registry.register("download_youtube", downloader.download_youtube, "Download YouTube video", "download")
-    registry.register("get_download_path", downloader.get_download_path, "Get download path", "download")
+    registry.register("download_youtube", downloader.download_youtube, "Download YouTube video", "download", arg_schema=YouTubeDownloadArgs)
+    registry.register("get_download_path", downloader.get_download_path, "Get download path", "download", arg_schema=EmptyArgs)
     registry.register(
         "download_from_cache",
         downloader.download_from_cache,
@@ -529,15 +742,15 @@ def register_all_tools():
         news_search,
         open_search_result
     )
-    registry.register("search", search_func, "Unified free-provider search", "search")
-    registry.register("web_search", web_search, "Search the web", "search")
-    registry.register("bing_search", bing_search, "Search Bing", "search")
-    registry.register("image_search", image_search, "Search images", "search")
-    registry.register("file_search", file_search, "Search downloadable files", "search")
-    registry.register("youtube_search", youtube_search, "Search YouTube", "search")
-    registry.register("wikipedia_search", wikipedia_search, "Search Wikipedia", "search")
-    registry.register("news_search", news_search, "Search news", "search")
-    registry.register("open_search_result", open_search_result, "Open a search result from last search (index or 'first')", "search")
+    registry.register("search", search_func, "Unified free-provider search", "search", arg_schema=BingSearchArgs)
+    registry.register("web_search", web_search, "Search the web", "search", arg_schema=SearchArgs)
+    registry.register("bing_search", bing_search, "Search Bing", "search", arg_schema=BingSearchArgs)
+    registry.register("image_search", image_search, "Search images", "search", arg_schema=ImageSearchArgs)
+    registry.register("file_search", file_search, "Search downloadable files", "search", arg_schema=FileSearchArgs)
+    registry.register("youtube_search", youtube_search, "Search YouTube", "search", arg_schema=SearchArgs)
+    registry.register("wikipedia_search", wikipedia_search, "Search Wikipedia", "search", arg_schema=WikipediaSearchArgs)
+    registry.register("news_search", news_search, "Search news", "search", arg_schema=NewsSearchArgs)
+    registry.register("open_search_result", open_search_result, "Open a search result from last search (index or 'first')", "search", arg_schema=SearchResultArgs)
     
     logger.info("Registered %d tools", len(registry.list_tool_names()))
     return registry
