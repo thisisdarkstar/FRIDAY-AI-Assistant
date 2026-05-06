@@ -309,6 +309,7 @@ class ToolDispatcher:
             "filename",
             "index",
             "file_path",
+            "description",
         }:
             if tool.name == "press_hotkey":
                 return {first_param: self._split_hotkey(raw_value)}

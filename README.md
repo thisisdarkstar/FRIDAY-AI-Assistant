@@ -11,6 +11,9 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 - Window and browser-tab controls
 - Screenshots, clipboard actions, and basic file tools
 - Full GUI automation: type literal text, generate-and-type content (emails, essays, topic text), click/double-click/right-click at cursor or coordinates, scroll, and OCR-based "click on element" by screen text
+- DOM browser automation via Playwright CDP: navigate pages, click elements, type text, take in-browser screenshots, evaluate JavaScript, and extract page text — targeting an existing Chrome or Edge window on port 9222
+- App-context hotkey routing: 65 mapped commands across browser, VS Code, file explorer, media player, and terminal, dispatching the correct hotkeys based on the focused application
+- Vision screen understanding: describe the full screen or a region using a vision LLM, and locate UI elements by natural-language description
 - Web, image, file, video, news, and Wikipedia search
 - Safe download candidate resolution with file-type and size checks
 - Live weather queries via voice or text ("what's the weather in Mumbai", "is it raining today")
@@ -125,6 +128,44 @@ The codebase uses separate environment controls for wake-word STT and command ST
   - Safe keyboard hotkeys and keys: `ctrl+c/v/x/z/y/a/f/s/n/t/w`, `ctrl+shift+t/esc`, `alt+tab`, `win+l/d`, `win+shift+s`, `space`, `enter`, `backspace`, `tab`, `shift+tab`, `esc`, `delete`, arrows, `home/end`, `page up/down`
 - Select-and-delete UI file flows
 
+### DOM browser automation
+
+FRIDAY can connect to an existing Chrome or Edge browser window via Chrome DevTools Protocol (CDP) and automate it without moving the system pointer:
+
+- Navigate to a URL (`browser_navigate`)
+- Click a CSS or text selector (`browser_click`)
+- Type into a focused element (`browser_type`)
+- Take a screenshot of the current page (`browser_screenshot`)
+- Evaluate arbitrary JavaScript (`browser_evaluate`)
+- Extract visible page text (`browser_get_text`)
+- Find a DOM element and return its bounding box (`browser_find_element`)
+
+The CDP connection defaults to `http://localhost:9222`. Launch Chrome or Edge with `--remote-debugging-port=9222` to enable it.
+
+### App-context workflows
+
+`backend/agent/workflows/app_context.py` maps 65 natural-language commands to application-specific hotkeys via an `APP_COMMAND_MAP` dict keyed by `(app_tag, normalized_command)`. When the focused window is recognized, FRIDAY dispatches the matching hotkey sequence rather than a generic fallback.
+
+Supported app contexts: browser, VS Code, file explorer, media player, terminal.
+
+Example mappings:
+
+- `(browser, new tab)` → `ctrl+t`
+- `(vscode, open terminal)` → `` ctrl+` ``
+- `(explorer, go up)` → `alt+up`
+- `(media, play pause)` → `space`
+
+### Vision screen understanding
+
+Two tools in `backend/tools/screenshot.py` add vision-model screen comprehension:
+
+- `describe_screen_with_vision(question=None, x=None, y=None, width=None, height=None)` — captures the full screen or a bounding-box region, encodes it as base64 PNG, and asks a vision LLM to describe it or answer a specific question
+- `find_element_with_vision(description)` — asks a vision LLM to locate a UI element by natural-language description and returns normalized screen coordinates
+
+Responses are cached for 10 seconds with a SHA256 key over the image bytes and prompt, so repeated queries on a static screen skip redundant LLM calls. Low-confidence locate results (below 0.75) are flagged for confirmation before any click action.
+
+The vision model is configured separately with `VISION_MODEL` in `.env` and falls back to `LLM_MODEL` / `MODEL_NAME` if not set.
+
 ### Coding agent
 
 The project includes a separate coding workflow in `backend/core/coding_agent.py`:
@@ -192,6 +233,7 @@ Important variables:
 - `LLM_TEMPERATURE`
 - `LLM_MAX_TOKENS`
 - `LLM_TIMEOUT`
+- `VISION_MODEL` — model used for vision screen understanding; falls back to `LLM_MODEL` then `MODEL_NAME` if not set
 
 Local defaults in code point at:
 
@@ -283,7 +325,21 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 Friday-Assistant/
 ├── backend
 │   ├── agent
+│   │   ├── workflows
+│   │   │   ├── __init__.py
+│   │   │   ├── app_context.py
+│   │   │   ├── app_control.py
+│   │   │   ├── automation.py
+│   │   │   ├── brain.py
+│   │   │   ├── code.py
+│   │   │   ├── daily.py
+│   │   │   ├── local_io.py
+│   │   │   ├── screenshots.py
+│   │   │   ├── search.py
+│   │   │   ├── system.py
+│   │   │   └── writing.py
 │   │   ├── __init__.py
+│   │   ├── constants.py
 │   │   ├── friday_agent.py
 │   │   └── tool_dispatcher.py
 │   ├── config
@@ -292,6 +348,7 @@ Friday-Assistant/
 │   │   └── llm_config.py
 │   ├── core
 │   │   ├── __init__.py
+│   │   ├── action_plan.py
 │   │   ├── assistant_state.py
 │   │   ├── chatbot.py
 │   │   ├── coding_agent.py
@@ -307,6 +364,7 @@ Friday-Assistant/
 │   │   ├── __init__.py
 │   │   ├── apps.py
 │   │   ├── automation.py
+│   │   ├── browser.py
 │   │   ├── clipboard.py
 │   │   ├── code.py
 │   │   ├── downloader.py
@@ -329,6 +387,7 @@ Friday-Assistant/
 │   │   ├── intent_router.py
 │   │   ├── notify.py
 │   │   ├── prompts.py
+│   │   ├── response_formatting.py
 │   │   ├── voice_normalization.py
 │   │   ├── voice_phrases.py
 │   │   └── voices.py
@@ -338,29 +397,62 @@ Friday-Assistant/
 ├── friday_gui
 │   └── desktop_gui.py
 ├── frontend
+│   ├── routes
+│   │   ├── __init__.py
+│   │   ├── client.py
+│   │   ├── command.py
+│   │   ├── config.py
+│   │   ├── health.py
+│   │   ├── screenshots.py
+│   │   ├── search.py
+│   │   ├── session.py
+│   │   ├── system.py
+│   │   ├── tts.py
+│   │   └── voice.py
 │   ├── static
 │   │   ├── css
 │   │   │   └── style.css
 │   │   └── js
-│   │       └── app.js
+│   │       ├── activity.js
+│   │       ├── app-core.js
+│   │       ├── app.js
+│   │       ├── bootstrap.js
+│   │       ├── diagnostics.js
+│   │       ├── screenshots.js
+│   │       ├── settings.js
+│   │       ├── system-status.js
+│   │       ├── ui.js
+│   │       ├── voice-transcript.js
+│   │       ├── voice-tts.js
+│   │       └── voice-visualizer.js
 │   ├── templates
 │   │   └── index.html
 │   └── __init__.py
 ├── tests
+│   ├── fixtures
+│   │   ├── __init__.py
+│   │   └── voice_fixtures.py
 │   ├── __init__.py
+│   ├── test_action_plan.py
+│   ├── test_app_context_workflows.py
+│   ├── test_barge_in_simulation.py
+│   ├── test_browser_automation.py
 │   ├── test_coding_agent.py
 │   ├── test_config_api.py
 │   ├── test_core_state.py
 │   ├── test_downloader_tools.py
 │   ├── test_friday_agent_brain_alignment.py
 │   ├── test_intent_routing_comprehensive.py
+│   ├── test_reminder_lifecycle.py
 │   ├── test_runtime_environment.py
-│   ├── test_search_tools.py
 │   ├── test_tool_dispatcher_memory.py
 │   ├── test_tts_utilities.py
+│   ├── test_vision_screen.py
 │   ├── test_voice_api.py
+│   ├── test_voice_destructive_simulation.py
 │   ├── test_voice_normalization.py
-│   └── test_voice_runtime.py
+│   ├── test_voice_runtime.py
+│   └── test_wake_phrase_simulation.py
 ├── .gitignore
 ├── .pyre_configuration
 ├── README.md
@@ -373,13 +465,19 @@ Friday-Assistant/
 
 Current test modules include coverage for:
 
-- Intent routing — 781 tests covering all 27 categories: system, volume/brightness, window, tab, screenshot, clipboard, files, search, download, automation (type/click/scroll/OCR), weather, reminders, memory recall, and adversarial/negation cases
+- Intent routing — comprehensive tests covering all 27 categories: system, volume/brightness, window, tab, screenshot, clipboard, files, search, download, automation (type/click/scroll/OCR), weather, reminders, memory recall, and adversarial/negation cases
 - Agent/brain alignment
 - Tool dispatcher memory behavior
 - Search and downloader tools
 - STT/TTS utilities
 - Voice normalization, runtime, and API flows
 - Coding-agent behavior
+- Browser automation — CDP connection, navigation, click, type, screenshot, evaluate, and element-find tools
+- App-context workflows — hotkey dispatch for all 5 app contexts across 65 command mappings
+- Voice simulation fixtures — barge-in, destructive action confirmation, wake-phrase, and voice API flows
+- Vision screen understanding — describe and find-element tools, caching, region validation, and intent routing
+- Reminder lifecycle — create, list, cancel, restore, and toast notification flows
+- Config API — settings endpoint read/write and API key masking
 
 Run the suite with:
 
@@ -387,10 +485,16 @@ Run the suite with:
 .\pyenv\Scripts\python.exe -m pytest
 ```
 
-Useful focused checks after routing or logging changes:
+Useful focused checks after routing or tool changes:
 
 ```bash
 .\pyenv\Scripts\python.exe -m pytest tests\test_clipboard_tools.py tests\test_friday_agent_brain_alignment.py tests\test_tool_dispatcher_memory.py tests\test_voice_api.py tests\test_intent_routing_comprehensive.py
+```
+
+Focused checks for new capability areas:
+
+```bash
+.\pyenv\Scripts\python.exe -m pytest tests\test_browser_automation.py tests\test_app_context_workflows.py tests\test_vision_screen.py tests\test_reminder_lifecycle.py
 ```
 
 ## Troubleshooting

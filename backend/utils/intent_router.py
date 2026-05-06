@@ -622,6 +622,107 @@ def _route_capabilities_command(text: str) -> SimpleIntentRoute | None:
     return None
 
 
+def _route_browser_dom_command(text: str) -> SimpleIntentRoute | None:
+    """Route DOM/CDP browser commands that require a real browser session."""
+    # "what page am I on", "what site is this"
+    if text in {
+        "what page am i on",
+        "what page is this",
+        "what site am i on",
+        "what site is this",
+        "what url is this",
+        "what is the current url",
+        "current page",
+        "current url",
+        "current tab url",
+    }:
+        return _make_route(
+            category="browser",
+            canonical_action="browser_get_page_info",
+            normalized_text=text,
+            matched_rule="browser_get_page_info",
+        )
+
+    # "check browser connection", "is browser connected"
+    if text in {
+        "check browser connection",
+        "is browser connected",
+        "browser status",
+        "browser connection",
+    }:
+        return _make_route(
+            category="browser",
+            canonical_action="browser_connect_check",
+            normalized_text=text,
+            matched_rule="browser_connect_check",
+        )
+
+    # "go to <url>", "navigate to <url>", "open <url>" (url-looking target)
+    _nav_match = re.fullmatch(
+        r"(?:go\s+to|navigate\s+to|open\s+url)\s+(?P<url>\S+)",
+        text,
+    )
+    if _nav_match:
+        url = _nav_match.group("url")
+        return _make_route(
+            category="browser",
+            canonical_action=f"browser_navigate {url}",
+            target=url,
+            normalized_text=text,
+            matched_rule="browser_navigate",
+        )
+
+    # "click the <text> button/link/…" using DOM
+    _click_match = re.fullmatch(
+        r"(?:dom\s+)?click\s+(?:the\s+)?(?P<text>.+?)\s+(?:button|link|element|option|tab|item)",
+        text,
+    )
+    if _click_match:
+        elem_text = _click_match.group("text").strip()
+        return _make_route(
+            category="browser",
+            canonical_action=f"browser_click_selector {elem_text}",
+            target=elem_text,
+            normalized_text=text,
+            matched_rule="browser_click_selector",
+        )
+
+    # "fill in <label> with <value>", "type <value> in <label>"
+    _fill_match = re.fullmatch(
+        r"(?:fill\s+(?:in\s+)?|type\s+in\s+)(?:the\s+)?(?P<label>.+?)\s+(?:with|field)\s+(?P<value>.+)",
+        text,
+    )
+    if _fill_match:
+        label = _fill_match.group("label").strip()
+        value = _fill_match.group("value").strip()
+        return _make_route(
+            category="browser",
+            canonical_action=f"browser_fill_field {label} field={value}",
+            target=label,
+            normalized_text=text,
+            matched_rule="browser_fill_field",
+        )
+
+    # "read the page", "read page content", "get page text"
+    if text in {
+        "read the page",
+        "read page",
+        "read page content",
+        "get page text",
+        "get page content",
+        "read this page",
+        "what does the page say",
+    }:
+        return _make_route(
+            category="browser",
+            canonical_action="browser_get_page_text",
+            normalized_text=text,
+            matched_rule="browser_get_page_text",
+        )
+
+    return None
+
+
 def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
     if (
         text in {
@@ -648,6 +749,46 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
             canonical_action="screenshot describe_screen",
             normalized_text=text,
             matched_rule="describe_screen",
+        )
+
+    # Vision-powered description phrases
+    _vision_describe_phrases = {
+        "what do you see",
+        "what can you see",
+        "what do you see on my screen",
+        "what do i have open",
+        "describe what you see",
+        "describe what you can see",
+        "look at my screen",
+        "analyse my screen",
+        "analyze my screen",
+    }
+    if text in _vision_describe_phrases or re.fullmatch(
+        r"(?:use\s+vision\s+to\s+)?describe\s+(?:what(?:s|\s+is)\s+on\s+)?(?:my\s+|the\s+|this\s+)?screen\s+(?:in\s+detail|with\s+vision|using\s+(?:ai|vision))",
+        text,
+    ):
+        return _make_route(
+            category="screenshot",
+            canonical_action="screenshot describe_screen_with_vision",
+            normalized_text=text,
+            matched_rule="describe_screen_with_vision",
+        )
+
+    # Vision-powered element finding: "find the save button", "locate the close icon"
+    _vision_find_match = re.fullmatch(
+        r"(?:find|locate|where\s+is)\s+(?:the\s+)?(?P<element>.+?)"
+        r"\s+(?:button|icon|link|field|input|box|menu|checkbox|option|tab|item|element)",
+        text,
+    )
+    if _vision_find_match:
+        element = _vision_find_match.group("element").strip()
+        full_element = text  # pass full phrase so vision LLM has full context
+        return _make_route(
+            category="screenshot",
+            canonical_action=f"find_element_with_vision {full_element}",
+            target=element,
+            normalized_text=text,
+            matched_rule="find_element_with_vision",
         )
 
     # Combined take + open patterns
@@ -2381,6 +2522,7 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
         _route_tab_command,
         _route_window_command,
         _route_screenshot_command,
+        _route_browser_dom_command,
         _route_weather_command,
         _route_reminder_command,
         _route_system_info_command,

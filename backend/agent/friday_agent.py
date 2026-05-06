@@ -516,6 +516,20 @@ class FridayAgent:
             return None
         return self.interactions.snapshot()
 
+    def _try_app_context_override(self, user_input: str) -> str | None:
+        """Return a response if user_input is a known app-context command, else None."""
+        try:
+            from backend.agent.workflows.app_context import (
+                resolve_app_command,
+                dispatch_app_context_command,
+            )
+            result = resolve_app_command(user_input)
+            if result is not None:
+                return dispatch_app_context_command(result)
+        except Exception:
+            pass
+        return None
+
     def _handle_pending_session(self, user_input: str, return_intent: bool):
         pending = self.interactions.get(include_expired=True)
         if not pending:
@@ -874,6 +888,14 @@ class FridayAgent:
                 if return_intent:
                     return daily_response, "daily_workflow"
                 return daily_response
+
+            # 0. App-context override — instant hotkey dispatch for context-aware
+            #    commands ("next tab" in Chrome, "run" in VS Code, etc.)
+            app_ctx = self._try_app_context_override(user_input)
+            if app_ctx is not None:
+                if return_intent:
+                    return app_ctx, "app_context"
+                return app_ctx
 
             # 1. Deterministic routing — no LLM needed for well-formed commands
             routes = route_simple_intents(user_input, source=source)

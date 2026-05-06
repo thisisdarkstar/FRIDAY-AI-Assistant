@@ -108,6 +108,36 @@ class ScreenDescriptionArgs(BaseModel):
     height: Optional[int] = Field(None, gt=0, description="Optional region height")
 
 
+class VisionDescribeArgs(BaseModel):
+    x: Optional[int] = Field(None, description="Optional region left coordinate")
+    y: Optional[int] = Field(None, description="Optional region top coordinate")
+    width: Optional[int] = Field(None, gt=0, description="Optional region width")
+    height: Optional[int] = Field(None, gt=0, description="Optional region height")
+    question: Optional[str] = Field(None, description="Specific question to answer about the screen")
+
+
+class VisionFindArgs(BaseModel):
+    description: str = Field(..., min_length=1, description="Natural-language description of the UI element to find")
+
+
+class BrowserNavigateArgs(BaseModel):
+    url: str = Field(..., min_length=1, description="URL to navigate to (http/https or bare domain)")
+
+
+class BrowserClickArgs(BaseModel):
+    text: str = Field(..., min_length=1, description="Visible text or ARIA label of the element to click")
+    selector_hint: Optional[str] = Field(None, description="Optional CSS or ARIA selector")
+
+
+class BrowserFillArgs(BaseModel):
+    label: str = Field(..., min_length=1, description="Label or placeholder text of the input field")
+    value: str = Field(..., description="Value to type into the field")
+
+
+class BrowserRunJsArgs(BaseModel):
+    script: str = Field(..., min_length=1, description="JavaScript expression to evaluate in the page")
+
+
 class PressKeyArgs(BaseModel):
     key: str = Field(..., min_length=1, description="Keyboard key to press")
 
@@ -602,7 +632,14 @@ def register_all_tools():
     registry.register("system_info", system.system_info, "Get system information", "system", arg_schema=EmptyArgs)
     registry.register("get_time", system.get_time, "Get current time and date", "system", arg_schema=EmptyArgs)
     registry.register("get_weather", system.get_weather, "Get weather for a location", "system", arg_schema=WeatherArgs)
-    
+    registry.register(
+        "get_foreground_app_info",
+        system.get_foreground_app_info,
+        "Get the active foreground window's app name, title, and context tag",
+        "system",
+        arg_schema=EmptyArgs,
+    )
+
     # App tools
     from backend.tools import apps
     registry.register("open_app", apps.open_app, "Open an application", "apps", arg_schema=AppNameArgs)
@@ -637,6 +674,59 @@ def register_all_tools():
     registry.register("switch_to_previous_app", window.switch_to_previous_app, "Switch to previous application", "window", arg_schema=EmptyArgs)
     registry.register("activate_app_by_name", window.activate_app_by_name, "Activate (bring to front) app by name", "window", arg_schema=AppNameArgs)
     
+    # DOM / CDP Browser automation (requires playwright + --remote-debugging-port)
+    from backend.tools import browser as browser_mod
+    registry.register(
+        "browser_connect_check",
+        browser_mod.browser_connect_check,
+        "Check whether a CDP browser session is reachable",
+        "browser",
+        arg_schema=EmptyArgs,
+    )
+    registry.register(
+        "browser_get_page_info",
+        browser_mod.browser_get_page_info,
+        "Get the URL, title, and domain of the active browser tab",
+        "browser",
+        arg_schema=EmptyArgs,
+    )
+    registry.register(
+        "browser_navigate",
+        browser_mod.browser_navigate,
+        "Navigate the active browser tab to a URL",
+        "browser",
+        arg_schema=BrowserNavigateArgs,
+    )
+    registry.register(
+        "browser_click_selector",
+        browser_mod.browser_click_selector,
+        "Click a DOM element by visible text or selector",
+        "browser",
+        arg_schema=BrowserClickArgs,
+    )
+    registry.register(
+        "browser_fill_field",
+        browser_mod.browser_fill_field,
+        "Fill a form input field identified by label or placeholder",
+        "browser",
+        arg_schema=BrowserFillArgs,
+    )
+    registry.register(
+        "browser_get_page_text",
+        browser_mod.browser_get_page_text,
+        "Return the visible body text of the active browser page",
+        "browser",
+        arg_schema=EmptyArgs,
+    )
+    registry.register(
+        "browser_run_js",
+        browser_mod.browser_run_js,
+        "Run JavaScript in the active browser page",
+        "browser",
+        requires_confirmation=True,
+        arg_schema=BrowserRunJsArgs,
+    )
+
     # Clipboard
     from backend.tools import clipboard
     registry.register("read_clipboard", clipboard.read_clipboard, "Read clipboard content", "clipboard", arg_schema=EmptyArgs)
@@ -650,6 +740,20 @@ def register_all_tools():
     registry.register("take_screenshot", screenshot.take_screenshot, "Take screenshot", "screenshot", arg_schema=ScreenshotSaveArgs)
     registry.register("take_region_screenshot", screenshot.take_region_screenshot, "Take region screenshot", "screenshot", arg_schema=RegionScreenshotArgs)
     registry.register("describe_screen", screenshot.describe_screen, "Describe screen or region using local OCR", "screenshot", arg_schema=ScreenDescriptionArgs)
+    registry.register(
+        "describe_screen_with_vision",
+        screenshot.describe_screen_with_vision,
+        "Describe the screen or a region using the vision LLM",
+        "screenshot",
+        arg_schema=VisionDescribeArgs,
+    )
+    registry.register(
+        "find_element_with_vision",
+        screenshot.find_element_with_vision,
+        "Find a UI element on screen using natural language and vision LLM",
+        "screenshot",
+        arg_schema=VisionFindArgs,
+    )
     registry.register("take_and_open_screenshot", screenshot.take_and_open_screenshot, "Take screenshot and open it", "screenshot", arg_schema=EmptyArgs)
     registry.register("open_latest_screenshot", screenshot.open_screenshot, "Open the latest screenshot", "screenshot", arg_schema=ScreenshotOpenArgs)
     registry.register("open_screenshot_index", screenshot.open_screenshot_index, "Open a screenshot by index", "screenshot", arg_schema=ScreenshotIndexArgs)

@@ -359,3 +359,94 @@ def get_time() -> str:
 
 def get_weather(location: str = "") -> str:
     return _controller.get_weather(location)
+
+
+# ---------------------------------------------------------------------------
+# Foreground app context
+# ---------------------------------------------------------------------------
+
+_APP_TAG_MAP: dict[str, str] = {
+    # Browsers
+    "chrome": "browser",
+    "msedge": "browser",
+    "firefox": "browser",
+    "opera": "browser",
+    "brave": "browser",
+    # Editors / IDEs
+    "code": "vscode",
+    "code - insiders": "vscode",
+    "devenv": "vscode",
+    "pycharm": "vscode",
+    "idea": "vscode",
+    "notepad": "editor",
+    "notepad++": "editor",
+    "wordpad": "editor",
+    # File Explorer
+    "explorer": "explorer",
+    # Media players
+    "vlc": "media",
+    "wmplayer": "media",
+    "mpc-hc": "media",
+    "mpc-be": "media",
+    "spotify": "media",
+    "groove": "media",
+    "films & tv": "media",
+    # Office
+    "winword": "office",
+    "excel": "office",
+    "powerpnt": "office",
+    "onenote": "office",
+    "outlook": "office",
+    # Terminal
+    "windowsterminal": "terminal",
+    "wt": "terminal",
+    "cmd": "terminal",
+    "powershell": "terminal",
+    "pwsh": "terminal",
+}
+
+
+def get_foreground_app_info() -> dict:
+    """Return the active foreground window's process name, title, and app tag."""
+    try:
+        import win32gui
+        import win32process
+        import psutil
+
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            return {"success": False, "error": "No foreground window"}
+
+        window_title = win32gui.GetWindowText(hwnd) or ""
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+
+        try:
+            proc = psutil.Process(pid)
+            exe_name = proc.name() or ""
+            exe_path = ""
+            try:
+                exe_path = proc.exe()
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            exe_name = ""
+            exe_path = ""
+
+        exe_stem = exe_name.lower().replace(".exe", "")
+        app_tag = _APP_TAG_MAP.get(exe_stem, "generic")
+
+        return {
+            "success": True,
+            "app_name": exe_stem,
+            "exe_name": exe_name,
+            "exe_path": exe_path,
+            "window_title": window_title,
+            "pid": pid,
+            "app_tag": app_tag,
+        }
+
+    except ImportError:
+        return {"success": False, "error": "pywin32 or psutil not installed"}
+    except Exception as exc:
+        logger.warning("get_foreground_app_info failed: %s", exc)
+        return {"success": False, "error": str(exc)}
