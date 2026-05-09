@@ -124,12 +124,12 @@ def test_browser_command_includes_audio_ducking_safe_flag(monkeypatch, tmp_path)
     monkeypatch.setattr(app_window, "CHROME_PATH", chrome)
     monkeypatch.setattr(app_window, "EDGE_PATHS", ())
 
-    command = app_window.browser_command("http://localhost:5173")
+    command = app_window.browser_command("http://localhost:9999")
 
     assert command is not None
     assert str(chrome) == command[0]
     assert "--disable-features=WebRtcAllowInputVolumeAdjustment" in command
-    assert "--app=http://localhost:5173" in command
+    assert "--app=http://localhost:9999" in command
 
 
 def test_main_no_longer_references_missing_face_auth_runner():

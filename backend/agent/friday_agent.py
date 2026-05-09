@@ -13,7 +13,8 @@ import logging
 import re
 import shlex
 import time
-from typing import Dict, Any, Optional, List
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, Any, Optional, List, Generator, Iterator
 
 from backend.utils.intent_router import (
     SimpleIntentRoute,
@@ -95,6 +96,13 @@ from backend.agent.workflows.brain import (
 )
 
 logger = logging.getLogger(__name__)
+
+_PARALLEL_SAFE_ACTIONS = frozenset({
+    "open_app", "close_app", "open_url",
+    "system_mute", "system_unmute", "system_increase_volume",
+    "system_decrease_volume", "system_adjust_volume",
+    "system_increase_brightness", "system_decrease_brightness", "system_adjust_brightness",
+})
 
 # Module-level store so both the voice agent and text agent share state.
 # Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
@@ -863,16 +871,40 @@ class FridayAgent:
             stream: If True, returns a generator of speakable chunks.
         """
         if stream:
-            response, intent_name = self.process(
-                user_input,
-                source=source,
-                return_intent=True,
-                stream=False,
-            )
-            generator = self._stream_response_chunks(response)
-            if return_intent:
-                return generator, intent_name
-            return generator
+            self._last_source = source
+            self._mem.last_source = source
+
+            pending_result = self._handle_pending_session(user_input, return_intent)
+            if pending_result is not None:
+                return self._stream_response_chunks(pending_result), ""
+
+            daily_response = self._handle_daily_workflow(user_input)
+            if daily_response is not None:
+                return self._stream_response_chunks(daily_response), "daily_workflow"
+
+            app_ctx = self._try_app_context_override(user_input)
+            if app_ctx is not None:
+                return self._stream_response_chunks(app_ctx), "app_context"
+
+            routes = route_simple_intents(user_input, source=source)
+            if routes:
+                response = self._handle_deterministic_routes(routes, confirmed=False)
+                intent_name = ", ".join(route.canonical_action for route in routes)
+                return self._stream_response_chunks(response), intent_name
+
+            if is_negated_command(user_input):
+                intent_name = "negated_command"
+                return self._stream_response_chat(user_input), intent_name
+
+            detail = self._classify_with_brain(user_input)
+            if detail is not None:
+                response, intent_name = self._dispatch_brain_detail(user_input, detail, source=source)
+            else:
+                response = self._handle_with_llm(user_input, source=source)
+                intent_name = "llm_fallback"
+
+            response = self._polish_action_response(response)
+            return self._stream_response_chunks(response), intent_name
 
         # Store source for speech optimization
         self._last_source = source
@@ -950,14 +982,33 @@ class FridayAgent:
             return err_msg
 
     def _handle_deterministic_routes(self, routes: List[SimpleIntentRoute], confirmed: bool = False) -> str:
-        responses: List[str] = []
-        for route in routes:
-            result = self._execute_deterministic_route(route, confirmed=confirmed)
-            if result:
-                # Check for confirmation required
-                if result.startswith("CONFIRMATION_REQUIRED:"):
-                    result = self._handle_confirmation_required(result, route.canonical_action)
-                responses.append(result)
+        parallel_safe = all(
+            any(route.canonical_action.startswith(prefix) for prefix in _PARALLEL_SAFE_ACTIONS)
+            for route in routes
+        )
+        if len(routes) <= 1 or not parallel_safe:
+            responses: List[str] = []
+            for route in routes:
+                result = self._execute_deterministic_route(route, confirmed=confirmed)
+                if result:
+                    if result.startswith("CONFIRMATION_REQUIRED:"):
+                        result = self._handle_confirmation_required(result, route.canonical_action)
+                    responses.append(result)
+            return self._join_action_responses(responses)
+
+        def exec_route(route: SimpleIntentRoute) -> Optional[str]:
+            return self._execute_deterministic_route(route, confirmed=confirmed)
+
+        with ThreadPoolExecutor(max_workers=min(len(routes), 4)) as ex:
+            futures = {ex.submit(exec_route, route): route for route in routes}
+            responses: List[str] = []
+            for future in as_completed(futures):
+                route = futures[future]
+                result = future.result()
+                if result:
+                    if result.startswith("CONFIRMATION_REQUIRED:"):
+                        result = self._handle_confirmation_required(result, route.canonical_action)
+                    responses.append(result)
         return self._join_action_responses(responses)
 
     def _stream_response_chunks(self, response: str):
@@ -975,6 +1026,16 @@ class FridayAgent:
             chunk = chunk.strip()
             if chunk:
                 yield chunk
+
+    def _stream_response_chunks_from_generator(self, generator) -> Generator[str, None, None]:
+        """Forward chunks from a streaming generator through the TTS chunker."""
+        collected = []
+        for chunk in generator:
+            if chunk and chunk.strip():
+                collected.append(chunk)
+            yield chunk
+        full_response = "".join(collected)
+        self._mem.commit_interaction("", full_response)
 
     def _handle_daily_workflow(self, user_input: str) -> Optional[str]:
         text = self._normalize_confirmation_text(user_input)
@@ -1793,7 +1854,6 @@ class FridayAgent:
 
     def _handle_chat(self, query: str) -> str:
         """Handle general conversation."""
-        # Check for remember/forget before passing to chatbot
         remember_response = self._handle_remember(query)
         if remember_response is not None:
             return remember_response
@@ -1803,6 +1863,19 @@ class FridayAgent:
         except Exception as e:
             logger.exception("Chatbot error")
             return self._friendly_error_response(e)
+
+    def _stream_response_chat(self, query: str) -> Generator[str, None, None]:
+        """Stream chatbot response as speakable chunks."""
+        remember_response = self._handle_remember(query)
+        if remember_response is not None:
+            yield from self._stream_response_chunks(remember_response)
+            return
+        try:
+            generator = self.chatbot.chat(query, stream=True)
+            yield from self._stream_response_chunks_from_generator(generator)
+        except Exception as e:
+            logger.exception("Chatbot error")
+            yield self._friendly_error_response(e)
 
 
 # Factory function

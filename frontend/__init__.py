@@ -107,8 +107,8 @@ def _settings_env_path() -> str:
 def _dashboard_cors_origins() -> list[str]:
     configured = os.getenv("FRIDAY_CORS_ORIGINS", "")
     origins = {
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
+        "http://localhost:9999",
+        "http://127.0.0.1:9999",
     }
     for item in configured.split(","):
         origin = item.strip().rstrip("/")
@@ -124,9 +124,9 @@ def dashboard_bind_host() -> str:
 
 def dashboard_bind_port() -> int:
     try:
-        return int(os.getenv("FRIDAY_DASHBOARD_PORT", "5173"))
+        return int(os.getenv("FRIDAY_DASHBOARD_PORT", "9999"))
     except (TypeError, ValueError):
-        return 5173
+        return 9999
 
 
 def dashboard_url(host: str | None = None, port: int | None = None) -> str:

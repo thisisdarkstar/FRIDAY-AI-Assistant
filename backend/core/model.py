@@ -30,9 +30,12 @@ from typing import Any, List, TypedDict
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from cachetools import TTLCache
+from threading import Lock
+
 from backend.utils.friday_logging import configure_named_logger
 from backend.utils.intent_router import normalize_intent_text, route_simple_intents
-from backend.utils.prompts import FEWSHOTS, preamble
+from backend.utils.prompts import FEWSHOTS, FEWSHOTS_TURBO, preamble
 from backend.core.action_plan import ActionPlan, action_plans_from_canonical
 
 # =============================================================================
@@ -124,15 +127,80 @@ def _build_client() -> OpenAI:
 client = _build_client()
 
 
+# =============================================================================
+# CLASSIFICATION CACHE
+# =============================================================================
+
+_classify_cache: TTLCache = TTLCache(maxsize=256, ttl=300)
+_classify_lock = Lock()
+
+
+def _cached_classify(prompt: str, history_key: str = "") -> str | None:
+    key = (prompt.lower().strip(), history_key)
+    with _classify_lock:
+        return _classify_cache.get(key)
+
+
+def _store_classify(prompt: str, result: str, history_key: str = "") -> None:
+    key = (prompt.lower().strip(), history_key)
+    with _classify_lock:
+        _classify_cache[key] = result
+
+
+# =============================================================================
+# CLASSIFIER MODE
+# =============================================================================
+
+_CLASSIFIER_MODE = os.getenv("FRIDAY_CLASSIFIER_MODE", "turbo")
+
+
+# =============================================================================
+# PRE-BUILT BASE MESSAGES
+# =============================================================================
+
+def _build_fewshot_messages(fewshots: list[dict]) -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    for item in fewshots:
+        role = item.get("role")
+        content = item.get("content", "")
+        if role == "assistant":
+            content = _actions_to_json_content(content)
+        messages.append({"role": role, "content": content})
+    return messages
+
+
+if _CLASSIFIER_MODE == "full":
+    _base_fewshots = FEWSHOTS
+else:
+    _base_fewshots = FEWSHOTS_TURBO
+
+_BASE_MESSAGES_BUILT = False
+_BASE_MESSAGES: list[ChatMessage] = []
+
+
+def _ensure_base_messages() -> list[ChatMessage]:
+    global _BASE_MESSAGES_BUILT, _BASE_MESSAGES
+    if not _BASE_MESSAGES_BUILT:
+        _BASE_MESSAGES = [
+            {"role": "system", "content": preamble},
+            *_build_fewshot_messages(_base_fewshots),
+        ]
+        _BASE_MESSAGES_BUILT = True
+    return _BASE_MESSAGES
+
+
 def reload_model_config(env_path: str | Path | None = None) -> None:
-    """Reload classifier settings and rebuild its cached OpenAI client."""
-    global CONFIG, client
+    global CONFIG, client, _CLASSIFIER_MODE, _base_fewshots, _BASE_MESSAGES_BUILT, _BASE_MESSAGES
     if env_path:
         load_dotenv(env_path, override=True)
     else:
         load_dotenv(override=True)
     CONFIG = _build_config()
     client = _build_client()
+    _CLASSIFIER_MODE = os.getenv("FRIDAY_CLASSIFIER_MODE", "turbo")
+    _base_fewshots = FEWSHOTS if _CLASSIFIER_MODE == "full" else FEWSHOTS_TURBO
+    _BASE_MESSAGES_BUILT = False
+    _BASE_MESSAGES = _ensure_base_messages()
     logger.info(
         "Model classifier config reloaded model=%s endpoint=%s",
         CONFIG["model_name"],
@@ -1025,28 +1093,33 @@ def _classify_multi_segments(text: str) -> List[str]:
 
 
 def _invoke_llm_classifier(prompt_text: str, history: List[dict] | None = None) -> str:
-    messages: List[ChatMessage] = [
-        {"role": "system", "content": preamble},
-        *_structured_fewshot_messages(),
-    ]
-    
-    # Inject history if available (limit to last 5 for efficiency)
+    history_key = "".join(
+        f"{m['role']}:{m['content']}" for m in (history or [])[-5:]
+    )
+    cached = _cached_classify(prompt_text, history_key)
+    if cached is not None:
+        logger.info("LLM Classification cache hit: %s", prompt_text[:50])
+        return cached
+
+    messages: List[ChatMessage] = list(_ensure_base_messages())
+
     if history:
         for msg in history[-5:]:
             messages.append({"role": msg["role"], "content": msg["content"]})
-    
+
     messages.append({"role": "user", "content": prompt_text})
 
     result = client.chat.completions.create(
         model=CONFIG["model_name"],
         messages=messages,
         temperature=0.0,
-        max_tokens=160,
+        max_tokens=40,
         stream=False,
     )
 
     content = result.choices[0].message.content.strip() if result.choices else ""
     logger.info("LLM Classification Raw: %s", content)
+    _store_classify(prompt_text, content, history_key)
     return content
 
 

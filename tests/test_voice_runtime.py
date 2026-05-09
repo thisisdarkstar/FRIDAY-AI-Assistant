@@ -90,7 +90,7 @@ class VoiceRuntimeTests(unittest.TestCase):
 
         self.assertIsNotNone(runtime.wake_stt)
         self.assertIsNotNone(runtime.command_stt)
-        self.assertEqual(mock_stt.call_count, 2)
+        self.assertEqual(mock_stt.call_count, 3)
         self.assertEqual(
             mock_stt.call_args_list[0].kwargs,
             {
@@ -105,6 +105,15 @@ class VoiceRuntimeTests(unittest.TestCase):
             {
                 "mode": "command",
                 "model_size": "small.en",
+                "device": "cpu",
+                "compute_type": "int8",
+            },
+        )
+        self.assertEqual(
+            mock_stt.call_args_list[2].kwargs,
+            {
+                "mode": "command",
+                "model_size": "tiny.en",
                 "device": "cpu",
                 "compute_type": "int8",
             },
@@ -127,8 +136,12 @@ class VoiceRuntimeTests(unittest.TestCase):
             def stop(self):
                 pass
 
+        class FakeTinyStt:
+            def stop(self):
+                pass
+
         wake_stt = FakeWakeStt()
-        mock_stt.side_effect = [wake_stt, FakeCommandStt()]
+        mock_stt.side_effect = [wake_stt, FakeCommandStt(), FakeTinyStt()]
 
         runtime = VoiceRuntime()
 

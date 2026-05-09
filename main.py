@@ -199,11 +199,14 @@ def run_text_mode():
             if user_input.lower() in ['exit', 'quit', 'q', 'bye']:
                 print("\nFriday: Goodbye, Boss!")
                 break
-            
+
             # Process the input
             with request_context(prefix="text"):
-                result = agent.process(user_input, return_intent=False)
-            print(f"Friday: {result}\n")
+                result = agent.process(user_input, return_intent=False, stream=True)
+            for chunk in result:
+                print(f"Friday: {chunk}", end="", flush=True)
+            print()
+            print()
             
         except KeyboardInterrupt:
             print("\n\nFriday: Goodbye, Boss!")

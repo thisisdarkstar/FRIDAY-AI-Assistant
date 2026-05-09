@@ -8,6 +8,7 @@ import logging
 import os
 from typing import Callable
 
+import numpy as np
 from backend.core.stt import SpeechToText
 from backend.utils.voice_normalization import contains_wake_word
 
@@ -56,6 +57,16 @@ class VoiceRuntime:
         self.wake_stt = SpeechToText(mode="wake", **wake_config)
         self.command_stt = SpeechToText(mode="command", **command_config)
 
+        self._use_tiny_for_action = os.getenv("FRIDAY_TINY_STT_FOR_ACTION", "1") == "1"
+        self._tiny_stt = SpeechToText(
+            mode="command",
+            model_size="tiny.en",
+            device=command_config["device"],
+            compute_type=command_config["compute_type"],
+        ) if self._use_tiny_for_action else None
+        if self._tiny_stt:
+            logger.info("Two-stage STT enabled: tiny.en for action commands")
+
     def wait_for_trigger(self, trigger_word: str = "friday", confidence_threshold: float | None = None) -> bool:
         threshold = (
             confidence_threshold
@@ -100,6 +111,19 @@ class VoiceRuntime:
             on_speech_onset=on_speech_onset,
         )
 
+    def transcribe_with_tiny(self, audio_data: np.ndarray, callback: Callable[[str, float], None]) -> None:
+        """Transcribe using tiny.en model for low-latency action command detection.
+
+        If the transcribed text looks like it needs high accuracy (chat/content/code),
+        the caller should re-transcribe using self.command_stt.
+        """
+        if self._tiny_stt is None:
+            return
+        job = self._tiny_stt._build_transcription_job(callback, self._tiny_stt._current_session_token())
+        self._tiny_stt._transcription_executor.submit(self._tiny_stt._transcribe_audio, audio_data, job)
+
     def stop(self):
         self.wake_stt.stop()
         self.command_stt.stop()
+        if self._tiny_stt:
+            self._tiny_stt.stop()

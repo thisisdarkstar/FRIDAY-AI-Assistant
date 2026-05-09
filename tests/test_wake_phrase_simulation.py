@@ -130,8 +130,12 @@ class VoiceRuntimeWakeTriggerTests(unittest.TestCase):
             def stop(self):
                 pass
 
+        class _FakeTinyStt:
+            def stop(self):
+                pass
+
         with mock.patch("backend.core.voice_runtime.SpeechToText") as mock_stt:
-            mock_stt.side_effect = [_FakeWakeStt(), _FakeCommandStt()]
+            mock_stt.side_effect = [_FakeWakeStt(), _FakeCommandStt(), _FakeTinyStt()]
             runtime = VoiceRuntime()
         return runtime
 
@@ -169,8 +173,12 @@ class VoiceRuntimeWakeTriggerTests(unittest.TestCase):
             def stop(self):
                 pass
 
+        class _FakeTinyStt:
+            def stop(self):
+                pass
+
         with mock.patch("backend.core.voice_runtime.SpeechToText") as mock_stt:
-            mock_stt.side_effect = [_LowConfStt(), _FakeCommandStt()]
+            mock_stt.side_effect = [_LowConfStt(), _FakeCommandStt(), _FakeTinyStt()]
             runtime = VoiceRuntime()
 
         # wait_for_trigger will return False if the transcript never caused a
@@ -194,8 +202,12 @@ class VoiceRuntimeWakeTriggerTests(unittest.TestCase):
             def stop(self):
                 pass
 
+        class _FakeTinyStt:
+            def stop(self):
+                pass
+
         with mock.patch("backend.core.voice_runtime.SpeechToText") as mock_stt:
-            mock_stt.side_effect = [_FakeStt(), _FakeCommandStt()]
+            mock_stt.side_effect = [_FakeStt(), _FakeCommandStt(), _FakeTinyStt()]
             runtime = VoiceRuntime()
 
         self.assertTrue(runtime.wait_for_trigger(trigger_word="jarvis"))
@@ -220,8 +232,12 @@ class VoiceRuntimeWakeTriggerTests(unittest.TestCase):
             def stop(self):
                 pass
 
+        class _FakeTinyStt:
+            def stop(self):
+                pass
+
         with mock.patch("backend.core.voice_runtime.SpeechToText") as mock_stt:
-            mock_stt.side_effect = [_FakeStt(), _FakeCommandStt()]
+            mock_stt.side_effect = [_FakeStt(), _FakeCommandStt(), _FakeTinyStt()]
             runtime = VoiceRuntime()
 
         result = runtime.wait_for_trigger()

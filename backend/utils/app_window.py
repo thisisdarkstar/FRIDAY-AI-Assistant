@@ -10,7 +10,7 @@ from typing import Any
 
 from backend.utils.audio_ducking import ensure_windows_audio_ducking_disabled
 
-DEFAULT_APP_URL = "http://localhost:5173"
+DEFAULT_APP_URL = "http://localhost:9999"
 CHROME_PATH = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 EDGE_PATHS = (
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),

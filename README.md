@@ -46,7 +46,7 @@ Notes:
 
 - `-v` is the voice path and is the default if no mode flag is provided.
 - `-u` currently launches the web dashboard in an app-style browser window.
-- The Flask dashboard runs on `http://localhost:5173`.
+- The Flask dashboard runs on `http://localhost:9999`.
 
 ## Voice pipeline
 

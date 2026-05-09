@@ -21,7 +21,7 @@ os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
 def start_flask():
     from frontend import create_app
     app = create_app()
-    app.run(host='0.0.0.0', port=5173, debug=False, threaded=True, use_reloader=False)
+    app.run(host='0.0.0.0', port=9999, debug=False, threaded=True, use_reloader=False)
 
 
 def main():
@@ -48,7 +48,7 @@ def main():
     import requests
     for i in range(10):
         try:
-            r = requests.get('http://127.0.0.1:5173/api/system', timeout=2)
+            r = requests.get('http://127.0.0.1:9999/api/system', timeout=2)
             if r.status_code == 200:
                 print("Server ready!")
                 break
@@ -62,7 +62,7 @@ def main():
     
     # Open Chrome in app mode
     try:
-        open_app_window('http://localhost:5173', new_window=True)
+        open_app_window('http://localhost:9999', new_window=True)
         print("FRIDAY desktop is now open!")
         
         # Keep server running, listen for quit command

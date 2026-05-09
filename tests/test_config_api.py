@@ -177,8 +177,8 @@ def test_dashboard_server_defaults_to_localhost(monkeypatch):
     monkeypatch.delenv("FRIDAY_DASHBOARD_PORT", raising=False)
 
     assert frontend.dashboard_bind_host() == "127.0.0.1"
-    assert frontend.dashboard_bind_port() == 5173
-    assert frontend.dashboard_url("0.0.0.0", 5173) == "http://localhost:5173"
+    assert frontend.dashboard_bind_port() == 9999
+    assert frontend.dashboard_url("0.0.0.0", 9999) == "http://localhost:9999"
 
 
 def test_delete_all_screenshots_api_requires_confirmation():
@@ -412,11 +412,11 @@ def test_local_dashboard_origin_can_write():
     response = client.post(
         "/api/action/unknown",
         json={},
-        headers={**_write_headers(), "Origin": "http://localhost:5173"},
+        headers={**_write_headers(), "Origin": "http://localhost:9999"},
     )
 
     assert response.status_code == 400
-    assert response.headers.get("Access-Control-Allow-Origin") == "http://localhost:5173"
+    assert response.headers.get("Access-Control-Allow-Origin") == "http://localhost:9999"
 
 
 def test_write_api_requires_dashboard_token():

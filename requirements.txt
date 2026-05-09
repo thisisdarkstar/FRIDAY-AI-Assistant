@@ -30,3 +30,4 @@ pyperclip
 flask>=3.0.0
 flask-cors>=4.0.0
 win10toast>=0.9
+cachetools>=5.3.0,<6.0.0
