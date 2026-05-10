@@ -268,8 +268,20 @@ TARGET_ALIASES = {
 }
 
 CONVERSATIONAL_REFERENCE_PATTERNS = (
-    ("tell_me_how", re.compile(r"\b(?:can|could|would|will)\s+you\s+tell\s+me\s+how\s+to\b")),
-    ("how_to_action", re.compile(r"\b(?:how to|how do i|how can i)\s+(?:open|close|switch|take|capture|set|change|adjust|search|find)\b")),
+    ("tell_me_how", re.compile(
+        r"\b(?:(?:can|could|would|will)\s+you\s+)?tell\s+me\s+how\s+(?:to|i\s+can|i\s+could|one\s+(?:can|could))\b"
+        r"|\b(?:can|could|would|will)\s+you\s+tell\s+me\s+how\s+to\b"
+    )),
+    ("how_to_action", re.compile(
+        r"\b(?:how\s+to|how\s+do\s+i|how\s+can\s+i|how\s+would\s+i|how\s+do\s+you)\s+"
+        r"(?:open|close|switch|take|capture|set|change|adjust|search|find|"
+        r"install|uninstall|update|upgrade|enable|disable|configure|setup|fix|use|access|get|run)\b"
+    )),
+    ("how_can_i_procedural", re.compile(
+        r"\bhow\s+(?:can|should|would|do)\s+(?:i|you|one|we)\s+"
+        r"(?:install|uninstall|update|upgrade|enable|disable|configure|setup|fix|use|access|get|run|"
+        r"open|close|switch|change|adjust|find|search|connect|download|remove|delete|add)\b"
+    )),
     ("if_i_say", re.compile(r"\bif\s+i\s+say\b")),
     ("what_happens_if", re.compile(r"\bwhat\s+happens\s+if\b")),
     ("thinking_about", re.compile(r"\b(?:i\s+was\s+thinking\s+about|thinking\s+about)\b")),
@@ -1131,12 +1143,46 @@ def _strip_json_fence(text: str) -> str:
     return cleaned.strip()
 
 
+def _extract_balanced_json(text: str) -> str | None:
+    """Return the first balanced JSON object or array, ignoring trailing junk."""
+    for start_char, end_char in [("{", "}"), ("[", "]")]:
+        start = text.find(start_char)
+        if start < 0:
+            continue
+        depth = 0
+        in_string = False
+        escape_next = False
+        for i, ch in enumerate(text[start:], start):
+            if escape_next:
+                escape_next = False
+                continue
+            if ch == "\\" and in_string:
+                escape_next = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if ch == start_char:
+                depth += 1
+            elif ch == end_char:
+                depth -= 1
+                if depth == 0:
+                    return text[start : i + 1]
+    return None
+
+
 def _loads_llm_json(text: str) -> Any | None:
     cleaned = _strip_json_fence(text)
     if not cleaned:
         return None
 
-    candidates = [cleaned]
+    # Balanced extractor first — handles trailing junk like `}"` or `)"]}` that
+    # the 1.5B model sometimes appends after the closing brace.
+    balanced = _extract_balanced_json(cleaned)
+    candidates = [balanced] if balanced else []
+    candidates.append(cleaned)
     object_start = cleaned.find("{")
     object_end = cleaned.rfind("}")
     if object_start >= 0 and object_end > object_start:
@@ -1147,6 +1193,8 @@ def _loads_llm_json(text: str) -> Any | None:
         candidates.append(cleaned[array_start:array_end + 1])
 
     for candidate in candidates:
+        if not candidate:
+            continue
         try:
             return json.loads(candidate)
         except (TypeError, json.JSONDecodeError):

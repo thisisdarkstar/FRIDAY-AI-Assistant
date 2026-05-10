@@ -138,6 +138,84 @@ def type_via_clipboard(text: str, restore_clipboard: bool = True) -> dict:
         return {"success": False, "error": str(e)}
 
 
+_FLUSH_CHARS = frozenset(".!?\n")
+_WORD_FLUSH_THRESHOLD = 12
+
+
+def _is_ascii_typeable(text: str) -> bool:
+    try:
+        text.encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _type_chunk(text: str, char_interval: float) -> None:
+    """Type a single buffered chunk. Handles newlines and non-ASCII fallback."""
+    if not text:
+        return
+    import pyautogui
+
+    if _is_ascii_typeable(text):
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            if line:
+                pyautogui.write(line, interval=char_interval)
+            if i < len(lines) - 1:
+                pyautogui.press("enter")
+    else:
+        # Non-ASCII: paste via clipboard for this chunk only
+        import pyperclip
+        pyperclip.copy(text)
+        pyautogui.hotkey("ctrl", "v")
+
+
+def type_stream_chunks(
+    token_iter,
+    char_interval: float = 0.008,
+) -> dict:
+    """
+    Consume a streaming text generator and type each chunk as it arrives.
+
+    Flushes at sentence boundaries (. ! ? newline) or every ~12 words,
+    whichever comes first. Non-ASCII chunks fall back to clipboard paste.
+    Returns {"success": bool, "chars": int, "error": str|None}.
+    """
+    buffer = ""
+    word_count = 0
+    total_chars = 0
+    first_token = True
+
+    try:
+        for token in token_iter:
+            if not token:
+                continue
+
+            # Abort if LLM returned an error string
+            if first_token and token.strip().lower().startswith("error:"):
+                return {"success": False, "error": token.strip(), "chars": 0}
+            first_token = False
+
+            buffer += token
+            word_count += token.count(" ")
+
+            should_flush = (buffer and buffer[-1] in _FLUSH_CHARS) or word_count >= _WORD_FLUSH_THRESHOLD
+            if should_flush:
+                _type_chunk(buffer, char_interval)
+                total_chars += len(buffer)
+                buffer = ""
+                word_count = 0
+
+        if buffer:
+            _type_chunk(buffer, char_interval)
+            total_chars += len(buffer)
+
+        return {"success": True, "chars": total_chars, "error": None}
+    except Exception as e:
+        logger.exception("type_stream_chunks failed after %d chars", total_chars)
+        return {"success": False, "error": str(e), "chars": total_chars}
+
+
 MAX_SCROLL_CLICKS = 1500
 DEFAULT_SCROLL_CLICKS = 500
 

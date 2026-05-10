@@ -152,6 +152,7 @@ class SimpleIntentRoute:
     target: str | None
     normalized_text: str
     matched_rule: str
+    response_label: str | None = None
 
     @property
     def action_plan(self) -> ActionPlan:
@@ -169,6 +170,8 @@ class SimpleIntentRoute:
 _FRIDAY_SLEEP_RE = re.compile(
     r"^(?:"
     r"(?:hey\s+)?friday[\s,]+(?:stand\s+by|rest|sleep|be\s+quiet|take\s+a\s+break|go\s+(?:to\s+)?sleep|stop\s+listening|go\s+dormant|go\s+quiet|snooze)"
+    r"|go\s+to\s+sleep(?:\s+now)?\s+friday"   # "go to sleep friday", "go to sleep now friday"
+    r"|good\s*night\s+friday"                  # "goodnight friday" with space variants
     r"|stop\s+(?:listening|responding)(?:\s+(?:for\s+now|please))?"
     r"|(?:stand|be)\s+by(?:\s+friday)?"
     r"|snooze(?:\s+friday)?"
@@ -284,6 +287,7 @@ def _make_route(
     normalized_text: str,
     matched_rule: str,
     target: str | None = None,
+    response_label: str | None = None,
 ) -> SimpleIntentRoute:
     return SimpleIntentRoute(
         category=category,
@@ -291,6 +295,7 @@ def _make_route(
         target=target,
         normalized_text=normalized_text,
         matched_rule=matched_rule,
+        response_label=response_label,
     )
 
 
@@ -1386,6 +1391,14 @@ _MEMORY_RECALL_EXACT = frozenset({
     "what did we discuss",
     "what have we talked about",
     "recall our conversation",
+    "do you remember",
+    "do you remember what i asked",
+    "do you remember what i asked you",
+    "do you remember what i said",
+    "do you recall what i asked",
+    "do you recall what i said",
+    "remember what i asked",
+    "remember what i said",
     "recall our last conversation",
     "what was i asking earlier",
     "what was i asking about",
@@ -1410,6 +1423,10 @@ _MEMORY_SEARCH_RE = re.compile(
     r"(?P<topic>.+)$",
     re.IGNORECASE,
 )
+_MEMORY_DO_YOU_REMEMBER_RE = re.compile(
+    r"^do\s+(?:you\s+)?(?:remember|recall)\b",
+    re.IGNORECASE,
+)
 
 
 def _route_memory_recall_command(text: str) -> SimpleIntentRoute | None:
@@ -1423,7 +1440,7 @@ def _route_memory_recall_command(text: str) -> SimpleIntentRoute | None:
             normalized_text=text,
             matched_rule="memory_search",
         )
-    if text in _MEMORY_RECALL_EXACT or _MEMORY_RECALL_RE.match(text):
+    if text in _MEMORY_RECALL_EXACT or _MEMORY_RECALL_RE.match(text) or _MEMORY_DO_YOU_REMEMBER_RE.match(text):
         return _make_route(
             category="memory",
             canonical_action="memory recent",
@@ -1912,7 +1929,8 @@ _CODE_PASTE_HINT_RE = re.compile(
 )
 _CODE_LANGUAGE_START_RE = re.compile(
     r"^(?:a\s+|an\s+|the\s+)?"
-    r"(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql)\b",
+    r"(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql|"
+    r"assembly|asm|golang|go|rust|kotlin|swift|ruby|php|lua|matlab|vba|dart|scala)\b",
     re.IGNORECASE,
 )
 _PROSE_APPLICATION_RE = re.compile(
@@ -2005,6 +2023,49 @@ def _route_code_paste_command(text: str) -> SimpleIntentRoute | None:
         target=prompt,
         normalized_text=text,
         matched_rule="code_paste",
+    )
+
+
+_CODE_GENERATE_VERBS_RE = re.compile(
+    r"^(?:please\s+)?(?:write|create|build|generate|develop|make|implement|design|code)\s+(?:me\s+|us\s+)?",
+    re.IGNORECASE,
+)
+_CODE_TYPE_RE = re.compile(
+    r"\b(?:code|script|program|function|class|module|api|algorithm|bot|tool|snippet|"
+    r"macro|query|cli|extension|plugin|library|package|app|application|website|web\s*app)\b",
+    re.IGNORECASE,
+)
+_CODE_LANG_ANY_RE = re.compile(
+    r"\b(?:python|javascript|js|typescript|ts|java|c\+\+|c#|html|css|powershell|batch|bash|shell|sql|"
+    r"assembly|asm|golang|go|rust|kotlin|swift|ruby|php|lua|matlab|vba|dart|scala)\b",
+    re.IGNORECASE,
+)
+_CODE_GENERATE_EXCLUDE_RE = re.compile(
+    r"\b(?:folder|directory|email|letter|essay|story|report|resume|cover\s+letter|blog|post|article|message)\b",
+    re.IGNORECASE,
+)
+
+
+def _route_code_generate_command(text: str) -> SimpleIntentRoute | None:
+    """Catch 'write/generate/build X code/program/script/function' without a destination.
+
+    Runs AFTER _route_code_paste_command so destination-bearing requests are
+    already handled by that router.
+    """
+    if not _CODE_GENERATE_VERBS_RE.match(text):
+        return None
+    # Must name a code artifact type OR a programming language.
+    if not (_CODE_TYPE_RE.search(text) or _CODE_LANG_ANY_RE.search(text)):
+        return None
+    # Don't steal prose/document drafting requests.
+    if _CODE_GENERATE_EXCLUDE_RE.search(text):
+        return None
+    return _make_route(
+        category="code",
+        canonical_action=f"code {text}",
+        target=text,
+        normalized_text=text,
+        matched_rule="code_generate",
     )
 
 
@@ -2207,6 +2268,39 @@ def _normalise_combo(raw: str) -> str:
     return aliases.get(combo, combo)
 
 
+_MEDIA_PAUSE_RE = re.compile(r"\b(?:pause|stop)\b", re.IGNORECASE)
+_MEDIA_RESUME_RE = re.compile(r"\b(?:resume|unpause|play|start)\b", re.IGNORECASE)
+_MEDIA_OBJ_RE = re.compile(r"\b(video|audio|music|media|playback)\b", re.IGNORECASE)
+
+_HOTKEY_RESPONSE_LABELS: dict[str, str] = {
+    "ctrl+c": "Copied.",
+    "ctrl+v": "Pasted.",
+    "ctrl+x": "Cut.",
+    "ctrl+z": "Undone.",
+    "ctrl+y": "Redone.",
+    "ctrl+s": "Saved.",
+    "ctrl+a": "Selected all.",
+    "ctrl+f": "Opened find.",
+    "ctrl+shift+esc": "Opened Task Manager.",
+    "win+d": "Showing desktop.",
+    "win+shift+s": "Opening Snipping Tool.",
+    "alt+tab": "Switching app.",
+    "delete": "Deleted.",
+}
+
+
+def _derive_hotkey_response_label(text: str, hotkey: str) -> str | None:
+    if hotkey == "space":
+        obj_m = _MEDIA_OBJ_RE.search(text)
+        obj_suffix = (" the " + obj_m.group(1).lower()) if obj_m else ""
+        if _MEDIA_PAUSE_RE.search(text):
+            return f"Paused{obj_suffix}."
+        if _MEDIA_RESUME_RE.search(text):
+            return f"Resumed{obj_suffix}."
+        return "Toggled playback."
+    return _HOTKEY_RESPONSE_LABELS.get(hotkey)
+
+
 def _route_automation_command(text: str) -> SimpleIntentRoute | None:
     safe_single_keys = {
         "delete", "enter", "backspace", "tab", "esc",
@@ -2214,18 +2308,21 @@ def _route_automation_command(text: str) -> SimpleIntentRoute | None:
     }
 
     def _make_hotkey_route(hotkey: str) -> SimpleIntentRoute:
+        label = _derive_hotkey_response_label(text, hotkey)
         if hotkey in safe_single_keys:
             return _make_route(
                 category="automation",
                 canonical_action=f"automation press_key {hotkey}",
                 normalized_text=text,
                 matched_rule="safe_key",
+                response_label=label,
             )
         return _make_route(
             category="automation",
             canonical_action=f"automation press_hotkey {hotkey}",
             normalized_text=text,
             matched_rule="safe_hotkey",
+            response_label=label,
         )
 
     # 1. Exact alias map (fastest path)
@@ -2515,6 +2612,8 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
         _route_capabilities_command,
         _route_read_full_response,
         _route_memory_recall_command,
+        _route_code_paste_command,
+        _route_code_generate_command,
         _route_gui_input_command,
         _route_automation_command,
         _route_clipboard_command,
@@ -2584,6 +2683,11 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
     code_paste = _route_code_paste_command(normalized)
     if code_paste:
         return [code_paste]
+
+    # Standalone code generation: "write assembly program", "generate a sorting function"
+    code_gen = _route_code_generate_command(normalized)
+    if code_gen:
+        return [code_gen]
 
     # Keep "write an email and type it here" together; otherwise the generic
     # command splitter would separate the draft request from its destination.

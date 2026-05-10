@@ -8,7 +8,7 @@
     <meta http-equiv="Expires" content="0">
     <meta name="friday-write-token" content="{{ write_token }}">
     <title>FRIDAY AI - Dashboard</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=20260503">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=20260510-dialog">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%230b0f14'/><path d='M28 30h44M28 50h30M28 70h44' stroke='%2339c5bb' stroke-width='8' stroke-linecap='round'/></svg>">
 </head>
 <body>
@@ -275,6 +275,26 @@
         </main>
     </div>
 
+    <!-- ── Custom confirm dialog ───────────────────────────────────────── -->
+    <div class="modal" id="confirmDialog" role="dialog" aria-modal="true" aria-labelledby="confirmDialogTitle">
+        <div class="confirm-box">
+            <div class="confirm-icon-wrap" id="confirmIconWrap">
+                <svg id="confirmIcon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"></path>
+                </svg>
+            </div>
+            <p class="confirm-title" id="confirmDialogTitle"></p>
+            <p class="confirm-desc" id="confirmDialogDesc"></p>
+            <div class="confirm-actions">
+                <button class="confirm-cancel" id="confirmCancel" type="button">Cancel</button>
+                <button class="confirm-ok" id="confirmOk" type="button">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ── Toast notifications ─────────────────────────────────────────── -->
+    <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
     <div class="modal" id="settingsModal">
         <div class="modal-content">
             <div class="modal-header">
@@ -356,14 +376,14 @@
     <script src="{{ url_for('static', filename='js/app-core.js') }}?v=20260505-core-split"></script>
     <script src="{{ url_for('static', filename='js/app.js') }}?v=20260505-voice-recognizer"></script>
     <script src="{{ url_for('static', filename='js/system-status.js') }}?v=20260505-system-split"></script>
-    <script src="{{ url_for('static', filename='js/activity.js') }}?v=20260505-activity-split"></script>
-    <script src="{{ url_for('static', filename='js/settings.js') }}?v=20260505-settings-split"></script>
+    <script src="{{ url_for('static', filename='js/activity.js') }}?v=20260510-dialog"></script>
+    <script src="{{ url_for('static', filename='js/settings.js') }}?v=20260510-dialog"></script>
     <script src="{{ url_for('static', filename='js/voice-tts.js') }}?v=20260505-tts-split"></script>
     <script src="{{ url_for('static', filename='js/voice-transcript.js') }}?v=20260505-transcript-split"></script>
     <script src="{{ url_for('static', filename='js/voice-visualizer.js') }}?v=20260505-visualizer-split"></script>
-    <script src="{{ url_for('static', filename='js/ui.js') }}?v=20260505-ui-split"></script>
+    <script src="{{ url_for('static', filename='js/ui.js') }}?v=20260510-dialog"></script>
     <script src="{{ url_for('static', filename='js/diagnostics.js') }}?v=20260505-diagnostics-split"></script>
-    <script src="{{ url_for('static', filename='js/screenshots.js') }}?v=20260505-screenshots-split"></script>
+    <script src="{{ url_for('static', filename='js/screenshots.js') }}?v=20260510-dialog"></script>
     <script src="{{ url_for('static', filename='js/bootstrap.js') }}?v=20260505-bootstrap-split"></script>
 </body>
 </html>

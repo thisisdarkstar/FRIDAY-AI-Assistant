@@ -94,6 +94,12 @@ function startSttWatchdog() {
             return;
         }
 
+        // Don't kill STT mid-utterance — user is actively speaking a command.
+        if (state.listeningForCommand) {
+            noteSttActivity();
+            return;
+        }
+
         logClientEvent('warning', 'stt_watchdog_stale', {
             age_ms: ageMs,
             fridayListening: state.fridayListening,

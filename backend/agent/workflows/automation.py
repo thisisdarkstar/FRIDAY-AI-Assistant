@@ -11,18 +11,14 @@ def handle_automation(agent: Any, action: str, confirmed: bool = False) -> str:
     action_lower = raw_action.lower()
 
     if action_lower.startswith("type_generate "):
-        from backend.tools.automation import type_via_clipboard
+        from backend.tools.automation import type_stream_chunks
+        from backend.agent.workflows.writing import generate_for_typing_stream
 
         prompt = raw_action[len("type_generate "):].strip()
-        generated = agent._generate_for_typing(prompt)
-        if not generated:
-            return "Could not generate text \u2014 LLM returned an empty response."
-        result = type_via_clipboard(generated)
+        token_stream = generate_for_typing_stream(prompt)
+        result = type_stream_chunks(token_stream)
         if result.get("success"):
-            preview = generated[:60].replace("\n", " ")
-            restored = " Clipboard restored." if result.get("clipboard_restored") else ""
-            ellipsis = "..." if len(generated) > 60 else ""
-            return f"Generated and typed ({len(generated)} chars): {preview}{ellipsis}.{restored}"
+            return f"Typed {result['chars']} chars."
         return agent._friendly_error_response(result.get("error"))
 
     for prefix in ("find_double_click", "find_right_click", "find_click"):

@@ -102,6 +102,108 @@ function initEventListeners() {
     brightnessSlider?.addEventListener('change', () => setBrightness(brightnessSlider.value, true));
 }
 
+/**
+ * Custom confirm dialog — replaces window.confirm().
+ * @param {object} opts
+ * @param {string}  opts.title       - Bold heading
+ * @param {string}  opts.desc        - Supporting text
+ * @param {string} [opts.confirmLabel] - OK button label (default "Delete")
+ * @param {boolean}[opts.danger]     - Red styling (default true)
+ * @returns {Promise<boolean>}
+ */
+function showConfirm({ title = '', desc = '', confirmLabel = 'Delete', danger = true } = {}) {
+    return new Promise((resolve) => {
+        const dialog   = document.getElementById('confirmDialog');
+        const titleEl  = document.getElementById('confirmDialogTitle');
+        const descEl   = document.getElementById('confirmDialogDesc');
+        const okBtn    = document.getElementById('confirmOk');
+        const cancelBtn = document.getElementById('confirmCancel');
+        const iconWrap = document.getElementById('confirmIconWrap');
+
+        if (!dialog || !okBtn || !cancelBtn) { resolve(false); return; }
+
+        titleEl.textContent = title;
+        descEl.textContent  = desc;
+        okBtn.textContent   = confirmLabel;
+
+        if (danger) {
+            iconWrap.classList.remove('accent');
+            okBtn.classList.remove('accent');
+        } else {
+            iconWrap.classList.add('accent');
+            okBtn.classList.add('accent');
+        }
+
+        dialog.classList.add('active');
+        cancelBtn.focus();
+
+        function cleanup(result) {
+            dialog.classList.remove('active');
+            okBtn.removeEventListener('click', onOk);
+            cancelBtn.removeEventListener('click', onCancel);
+            document.removeEventListener('keydown', onKey);
+            resolve(result);
+        }
+
+        function onOk()     { cleanup(true);  }
+        function onCancel() { cleanup(false); }
+        function onKey(e) {
+            if (e.key === 'Escape') { e.preventDefault(); cleanup(false); }
+            if (e.key === 'Enter' && document.activeElement === okBtn) { e.preventDefault(); cleanup(true); }
+        }
+
+        okBtn.addEventListener('click', onOk);
+        cancelBtn.addEventListener('click', onCancel);
+        document.addEventListener('keydown', onKey);
+
+        // Click outside the box cancels
+        dialog.addEventListener('click', function outsideClick(e) {
+            if (e.target === dialog) {
+                dialog.removeEventListener('click', outsideClick);
+                cleanup(false);
+            }
+        });
+    });
+}
+
+/**
+ * Show a toast notification.
+ * @param {string} message
+ * @param {'success'|'error'|'info'} [type]
+ * @param {string} [title]
+ * @param {number} [durationMs]
+ */
+function showToast(message, type = 'success', title = '', durationMs = 3200) {
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+
+    const icons = {
+        success: '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>',
+        error:   '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>',
+        info:    '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>',
+    };
+    const defaultTitles = { success: 'Done', error: 'Error', info: 'Notice' };
+
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.innerHTML = `
+        <span class="toast-icon">${icons[type] || icons.info}</span>
+        <div class="toast-body">
+            <div class="toast-title">${escapeHtml(title || defaultTitles[type] || 'Notice')}</div>
+            <div class="toast-msg">${escapeHtml(message)}</div>
+        </div>
+    `;
+    container.appendChild(toast);
+
+    function dismiss() {
+        toast.classList.add('toast-leaving');
+        toast.addEventListener('animationend', () => toast.remove(), { once: true });
+    }
+
+    const timer = setTimeout(dismiss, durationMs);
+    toast.addEventListener('click', () => { clearTimeout(timer); dismiss(); });
+}
+
 function initActivityTabs() {
     const tabs = Array.from(document.querySelectorAll('[data-activity-tab]'));
     const panels = Array.from(document.querySelectorAll('[data-activity-panel]'));

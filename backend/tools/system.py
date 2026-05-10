@@ -37,33 +37,38 @@ def _suppress_windows_com_stderr():
 @contextmanager
 def _windows_endpoint_volume():
     """Yield pycaw's endpoint volume interface across pycaw API variants."""
+    import comtypes
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
-    device = AudioUtilities.GetSpeakers()
-    endpoint = None
-    volume = getattr(device, "EndpointVolume", None)
+    comtypes.CoInitialize()
+    try:
+        device = AudioUtilities.GetSpeakers()
+        endpoint = None
+        volume = getattr(device, "EndpointVolume", None)
 
-    if volume is None:
-        activate = getattr(device, "Activate", None)
-        if not callable(activate):
-            raise AttributeError(
-                "pycaw speaker device exposes neither EndpointVolume nor Activate"
+        if volume is None:
+            activate = getattr(device, "Activate", None)
+            if not callable(activate):
+                raise AttributeError(
+                    "pycaw speaker device exposes neither EndpointVolume nor Activate"
+                )
+
+            from comtypes import CLSCTX_ALL
+
+            endpoint = activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            query_interface = getattr(endpoint, "QueryInterface", None)
+            volume = (
+                query_interface(IAudioEndpointVolume)
+                if callable(query_interface)
+                else endpoint
             )
 
-        from comtypes import CLSCTX_ALL
-
-        endpoint = activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        query_interface = getattr(endpoint, "QueryInterface", None)
-        volume = (
-            query_interface(IAudioEndpointVolume)
-            if callable(query_interface)
-            else endpoint
-        )
-
-    try:
-        yield volume
+        try:
+            yield volume
+        finally:
+            del volume, endpoint, device
     finally:
-        del volume, endpoint, device
+        comtypes.CoUninitialize()
 
 
 class _SystemController:

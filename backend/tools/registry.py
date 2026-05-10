@@ -570,7 +570,7 @@ class ToolRegistry:
         if name not in self._categories[category]:
             self._categories[category].append(name)
         
-        logger.info("Registered tool: %s (%s)", name, category)
+        logger.debug("Registered tool: %s (%s)", name, category)
     
     def get(self, name: str) -> Optional[Tool]:
         return self._tools.get(name)
@@ -596,10 +596,16 @@ def get_registry() -> ToolRegistry:
     return ToolRegistry()
 
 
+_tools_registered = False
+
+
 def register_all_tools():
-    """Register all available tools."""
+    """Register all available tools. Idempotent — skips re-registration after first call."""
+    global _tools_registered
     registry = get_registry()
-    
+    if _tools_registered:
+        return registry
+
     # System tools
     from backend.tools import system
     registry.register("adjust_volume", system.adjust_volume, "Set system volume (0-100)", "system", arg_schema=LevelArgs)
@@ -856,5 +862,6 @@ def register_all_tools():
     registry.register("news_search", news_search, "Search news", "search", arg_schema=NewsSearchArgs)
     registry.register("open_search_result", open_search_result, "Open a search result from last search (index or 'first')", "search", arg_schema=SearchResultArgs)
     
+    _tools_registered = True
     logger.info("Registered %d tools", len(registry.list_tool_names()))
     return registry

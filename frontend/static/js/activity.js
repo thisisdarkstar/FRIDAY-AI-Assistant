@@ -124,10 +124,17 @@ async function loadHistory() {
     renderHistory();
 }
 
-function clearHistory() {
-    if (!confirm('Clear all command history?')) return;
+async function clearHistory() {
+    const ok = await showConfirm({
+        title: 'Clear command history?',
+        desc: 'All recorded commands and responses will be permanently removed. This cannot be undone.',
+        confirmLabel: 'Clear all',
+        danger: true,
+    });
+    if (!ok) return;
     localStorage.removeItem('friday_history');
     renderHistory();
+    showToast('Command history cleared.', 'success', 'Cleared');
 }
 
 function renderHistory(history = null) {

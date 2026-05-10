@@ -125,7 +125,7 @@ def handle_code_file(agent: Any, query: str, coding_agent: Any = None) -> str:
             return "Generated the code, but could not save it to a file."
 
         preview = code_preview(result.code, result.language)
-        response = f"Done - saved to `{result.file_path}`."
+        response = f"Done - saved to {result.file_path}."
         agent.assistant_state.record_artifact(
             "code",
             {"path": result.file_path, "language": result.language, "query": query},

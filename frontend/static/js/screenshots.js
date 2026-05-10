@@ -81,7 +81,13 @@ async function openScreenshot(index) {
 }
 
 async function deleteScreenshot(index) {
-    if (!confirm('Delete this screenshot?')) return;
+    const ok = await showConfirm({
+        title: 'Delete screenshot?',
+        desc: `Screenshot #${index} will be permanently deleted and cannot be recovered.`,
+        confirmLabel: 'Delete',
+        danger: true,
+    });
+    if (!ok) return;
     try {
         await fetch(`/api/screenshots/${index}/delete`, {
             method: 'POST',
@@ -89,13 +95,21 @@ async function deleteScreenshot(index) {
             body: JSON.stringify({ confirmed: true })
         });
         loadScreenshots();
+        showToast(`Screenshot #${index} deleted.`, 'success', 'Deleted');
     } catch (err) {
         console.error('Delete screenshot error:', err);
+        showToast('Could not delete screenshot.', 'error', 'Error');
     }
 }
 
 async function deleteAllScreenshots() {
-    if (!confirm('Delete all screenshots?')) return;
+    const ok = await showConfirm({
+        title: 'Delete all screenshots?',
+        desc: 'Every screenshot in the gallery will be permanently removed. This action cannot be undone.',
+        confirmLabel: 'Delete all',
+        danger: true,
+    });
+    if (!ok) return;
     try {
         await fetch('/api/screenshots/delete_all', {
             method: 'POST',
@@ -103,8 +117,10 @@ async function deleteAllScreenshots() {
             body: JSON.stringify({ confirmed: true })
         });
         loadScreenshots();
+        showToast('All screenshots deleted.', 'success', 'Cleared');
     } catch (err) {
         console.error('Delete all screenshots error:', err);
+        showToast('Could not delete screenshots.', 'error', 'Error');
     }
 }
 

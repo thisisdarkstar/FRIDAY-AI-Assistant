@@ -108,6 +108,19 @@ _PARALLEL_SAFE_ACTIONS = frozenset({
 # Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
 _last_meaningful_response: str = ""
 
+# Short-term action context — tracks the last executed canonical action so that
+# follow-up phrases like "here also" / "this too" can repeat the right action.
+# Schema: {"action": str, "at": float (epoch seconds)} or {}
+_last_action_context: dict = {}
+_LAST_ACTION_TTL_S: float = 60.0
+
+# Follow-up phrases that mean "repeat last action at cursor / here"
+_REPEAT_HERE_PHRASES: frozenset = frozenset({
+    "here also", "here too", "this too", "same here", "here as well",
+    "do it here", "do the same here", "do it here too", "paste it here",
+    "type it here", "put it here", "write it here",
+})
+
 class FridayAgent:
     """
     Main unified agent for FRIDAY AI.
@@ -462,6 +475,31 @@ class FridayAgent:
             )
         except Exception as exc:
             logger.debug("[FridayAgent] Could not record repeatable action: %s", exc)
+        # Update short-term action context for follow-up phrase resolution.
+        _SKIP_CONTEXT_INTENTS = frozenset({"FRIDAY_SLEEP", "READ_FULL_RESPONSE", "negated_command"})
+        if intent_name and intent_name not in _SKIP_CONTEXT_INTENTS:
+            import time as _time
+            global _last_action_context
+            _last_action_context = {"action": intent_name, "at": _time.monotonic()}
+
+    def _resolve_followup_phrase(self, user_input: str) -> Optional[str]:
+        """Detect follow-up phrases and replay the last cached action if still fresh."""
+        import time as _time
+        normalized = user_input.strip().lower()
+        if normalized not in _REPEAT_HERE_PHRASES:
+            return None
+        ctx = _last_action_context
+        if not ctx:
+            return None
+        age = _time.monotonic() - ctx.get("at", 0.0)
+        if age > _LAST_ACTION_TTL_S:
+            return None
+        last_action = ctx["action"]
+        logger.info("[followup] Repeating last action %r for %r (age %.1fs)", last_action, user_input, age)
+        result = self._dispatch_or_legacy(last_action)
+        if result is None:
+            result = self._execute_action(last_action)
+        return result
 
     def _is_repeatable_intent(self, intent_name: str) -> bool:
         if not intent_name or self._is_chat_intent(intent_name) or intent_name == "daily_workflow":
@@ -928,6 +966,15 @@ class FridayAgent:
                 if return_intent:
                     return app_ctx, "app_context"
                 return app_ctx
+
+            # 1a. Follow-up context resolution — "here also", "this too", etc.
+            followup_response = self._resolve_followup_phrase(user_input)
+            if followup_response is not None:
+                response = self._polish_action_response(followup_response)
+                self._remember_interaction(user_input, response, "followup_repeat")
+                if return_intent:
+                    return response, "followup_repeat"
+                return response
 
             # 1. Deterministic routing — no LLM needed for well-formed commands
             routes = route_simple_intents(user_input, source=source)
@@ -1417,7 +1464,16 @@ class FridayAgent:
         # Capability queries detected by the deterministic router
         if route.matched_rule == "capabilities":
             return self._get_capabilities_response()
-        return self._dispatch_or_legacy(action, confirmed=confirmed)
+
+        result = self._dispatch_or_legacy(action, confirmed=confirmed)
+
+        # Replace generic tool message with context-aware label when available
+        if route.response_label and result is not None:
+            lowered = (result or "").lower()
+            if not any(w in lowered for w in ("error", "fail", "could not", "unable", "invalid")):
+                return route.response_label
+
+        return result
 
     def _format_system_info(self, metric: str = "summary") -> str:
         from backend.tools.system import system_info

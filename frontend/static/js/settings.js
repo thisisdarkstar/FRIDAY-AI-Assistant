@@ -108,7 +108,8 @@ async function saveSettings() {
             if (currentModelDiv && modelSelect?.value) currentModelDiv.textContent = `Current: ${modelSelect.value}`;
             if (currentCodingModelDiv && codingModelSelect?.value) currentCodingModelDiv.textContent = `Current: ${codingModelSelect.value}`;
             console.log('[JS] Settings saved');
-            alert(data.runtime_reloaded ? 'Settings saved and applied.' : 'Settings saved.');
+            const msg = data.runtime_reloaded ? 'Settings saved and applied to runtime.' : 'Settings saved successfully.';
+            showToast(msg, 'success', 'Saved');
         }
     } catch (e) {
         console.error('[JS] Save settings error:', e);

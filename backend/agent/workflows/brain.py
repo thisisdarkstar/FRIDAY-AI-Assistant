@@ -229,6 +229,35 @@ def dispatch_brain_detail(agent: Any, user_input: str, detail: Any, source: str 
     return agent._handle_with_llm(user_input, source=source), "llm_brain"
 
 
+# Pairs of actions that directly cancel each other out — if both are present,
+# the result is a no-op and the user likely said something ambiguous.
+_CONTRADICTORY_ACTION_PAIRS: tuple[tuple[str, str], ...] = (
+    ("browser_back", "browser_forward"),
+    ("window browser_back", "window browser_forward"),
+    ("press_key ctrl+z", "press_key ctrl+y"),
+    ("mute_audio", "unmute_audio"),
+    ("minimize_window", "maximize_window"),
+)
+
+
+def _drop_contradictory_actions(actions: list[str]) -> list[str]:
+    """Remove both members of any contradictory pair that appears together."""
+    action_lowers = [a.lower() for a in actions]
+    blocked: set[int] = set()
+    for a_key, b_key in _CONTRADICTORY_ACTION_PAIRS:
+        a_idx = next((i for i, al in enumerate(action_lowers) if a_key in al), -1)
+        b_idx = next((i for i, al in enumerate(action_lowers) if b_key in al), -1)
+        if a_idx >= 0 and b_idx >= 0:
+            blocked.add(a_idx)
+            blocked.add(b_idx)
+            logger.warning(
+                "[validate_llm_actions] Dropping contradictory pair: %r and %r",
+                actions[a_idx],
+                actions[b_idx],
+            )
+    return [a for i, a in enumerate(actions) if i not in blocked]
+
+
 def validate_llm_actions(agent: Any, action_lines: list[str], query: str) -> list[str]:
     """Filter LLM-suggested actions that do not match the query intent."""
     if not action_lines:
@@ -249,7 +278,7 @@ def validate_llm_actions(agent: Any, action_lines: list[str], query: str) -> lis
             if CAPABILITY_QUERY_RE.search(query_lower):
                 continue
         validated.append(action)
-    return validated
+    return _drop_contradictory_actions(validated)
 
 
 def handle_with_llm(agent: Any, query: str, source: str = "text") -> str:

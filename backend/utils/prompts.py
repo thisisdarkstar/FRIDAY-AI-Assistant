@@ -92,10 +92,19 @@ Critical rules:
 - Be conservative. If the user is discussing a command instead of requesting it, return `general ...`.
 - Polite direct requests are still actions ("can you open chrome" → open_app chrome).
 - Hypothetical, explanatory, future-thought, and quoted command references are NOT actions → use `general`.
-- First-person idioms about the user's own state are NOT system commands ("I'm gonna shut down" → general, "my laptop is sleeping" → general).
+- "how do I X", "how do you X", "how can I X" → `general ...` (this is a question, NOT a command — do NOT execute the action).
+- First-person idioms about the user's own state are NOT system commands ("I'm gonna shut down" → general, "my laptop is sleeping" → general, "I need to find myself" → general).
 - Greetings and social exchanges → use `chat`.
 - Questions about FRIDAY's capabilities → use `capability_query`.
 - Any request to write/create/build/generate/plan a script, program, or code → use `code`.
+- Code WITHOUT "here"/"in this window"/"paste" destination → `code <prompt>` (NOT `code paste`).
+- Code WITH "here"/"in this window"/"paste it here" destination → `code paste <prompt>`.
+- bare "go back" / "previous page" → `window browser_back`; bare "go forward" / "next page" → `window browser_forward`.
+- bare "right click" or "context menu" (no UI element named) → `automation mouse_right_click` (NOT a hotkey).
+- bare "double click" (no UI element named) → `automation mouse_double_click` (NOT a hotkey).
+- "pause" / "resume" (media control, no target) → `automation hotkey space`.
+- "bing search <query>" → `bing search <query>` (NOT realtime); "youtube search <query>" → `youtube search <query>` (NOT realtime).
+- "show more results" / "more results" → `search more results`.
 - If there are multiple direct requests, separate canonical actions with commas in the same order.
 - If there are multiple direct requests, return multiple objects in the JSON actions array in the same order.
 - Use canonical router-style outputs in each `action` field, like `open_app chrome`, `close_app edge`, `screenshot take_screenshot`,
@@ -108,55 +117,6 @@ Critical rules:
 - Result selection after search: `search result <n>` (opens URL in browser)
 - Download specific result: `download result <n>` (downloads cached file)
 - COMBINED ACTIONS: "take a screenshot and open it" → `screenshot take_and_open_screenshot`.
-
-Contrastive examples below show the value to put in each JSON `action` field:
-User: "can you open chrome" -> open_app chrome
-User: "can you tell me how to open chrome" -> general can you tell me how to open chrome
-User: "close edge" -> close_app edge
-User: "if I say close edge, what will you do" -> general if i say close edge what will you do
-User: "take a screenshot" -> screenshot take_screenshot
-User: "take a screenshot and open it" -> screenshot take_and_open_screenshot
-User: "I was thinking about taking a screenshot later" -> general i was thinking about taking a screenshot later
-User: "describe what's on my screen" -> screenshot describe_screen
-User: "what is the current time" -> realtime what is the current time
-User: "what is the weather today" -> weather
-User: "weather in London" -> weather london
-User: "find cat images" -> realtime image search cat
-User: "find images of mountains" -> realtime image search mountains
-User: "find a python cheatsheet pdf" -> realtime file search python cheatsheet pdf
-User: "search in bing python tutorial" -> bing search python tutorial
-User: "download python cheatsheet pdf" -> download query python cheatsheet pdf
-User: "download result 2" -> download result 2
-User: "open result 1" -> search result 1
-User: "open youtube.com" -> open_url youtube.com
-User: "close this tab" -> window close_browser_tab
-User: "go back" -> window browser_back
-User: "minimize this window" -> window minimize_window
-User: "shut down my computer" -> system shutdown_pc
-User: "lock my screen" -> system lock_pc
-User: "check my battery" -> system system_info battery
-User: "unmute" -> system unmute_audio
-User: "explain how time zones work" -> general explain how time zones work
-User: "hello friday" -> chat hello friday
-User: "what can you do" -> capability_query what can you do
-User: "what can you do friday" -> capability_query what can you do friday
-User: "search youtube funny cats" -> youtube search funny cats
-User: "show me more results" -> search more results
-User: "pause" -> automation hotkey space
-User: "type hello world" -> automation type_text hello world
-User: "type an email to my boss about the meeting" -> automation type_generate an email to my boss about the meeting
-User: "write a leave application here" -> automation type_generate a leave application
-User: "write me an email to john" -> content generate an email to john
-User: "write python code here to sort a list" -> code paste python code to sort a list
-User: "click on the OK button" -> automation find_click OK
-User: "scroll down" -> automation mouse_scroll down 500
-User: "copy my address to clipboard" -> clipboard write my address
-User: "write me a python function to sort a list" -> code write me a python function to sort a list
-User: "I'm gonna shut down for the night" -> general i'm gonna shut down for the night
-User: "my laptop is sleeping" -> general my laptop is sleeping
-User: "let me close by saying thanks for everything" -> general let me close by saying thanks for everything
-User: "I need to find myself lately" -> general i need to find myself lately
-User: "can you tell me what happens when I say open chrome" -> general can you tell me what happens when i say open chrome
 """
 
 FEWSHOTS = [
@@ -165,6 +125,10 @@ FEWSHOTS = [
     {"role": "assistant", "content": "chat hello friday"},
     {"role": "user", "content": "how are you"},
     {"role": "assistant", "content": "chat how are you"},
+    {"role": "user", "content": "how are you today"},
+    {"role": "assistant", "content": "chat how are you today"},
+    {"role": "user", "content": "hey friday what's up"},
+    {"role": "assistant", "content": "chat hey friday what's up"},
     {"role": "user", "content": "what can you do"},
     {"role": "assistant", "content": "capability_query what can you do"},
     {"role": "user", "content": "what are your capabilities"},
@@ -196,6 +160,8 @@ FEWSHOTS = [
     {"role": "assistant", "content": "window reload_tab"},
     {"role": "user", "content": "go back"},
     {"role": "assistant", "content": "window browser_back"},
+    {"role": "user", "content": "go forward"},
+    {"role": "assistant", "content": "window browser_forward"},
     {"role": "user", "content": "minimize this window"},
     {"role": "assistant", "content": "window minimize_window"},
     {"role": "user", "content": "maximize the window"},
@@ -234,6 +200,8 @@ FEWSHOTS = [
     {"role": "assistant", "content": "google search python"},
     {"role": "user", "content": "search in bing python tutorial"},
     {"role": "assistant", "content": "bing search python tutorial"},
+    {"role": "user", "content": "bing search local restaurants"},
+    {"role": "assistant", "content": "bing search local restaurants"},
     {"role": "user", "content": "search python docs"},
     {"role": "assistant", "content": "realtime search python docs"},
     {"role": "user", "content": "who is elon musk"},
@@ -242,9 +210,13 @@ FEWSHOTS = [
     {"role": "assistant", "content": "realtime who is the president of france"},
     {"role": "user", "content": "search youtube funny cats"},
     {"role": "assistant", "content": "youtube search funny cats"},
+    {"role": "user", "content": "youtube search lofi beats"},
+    {"role": "assistant", "content": "youtube search lofi beats"},
     {"role": "user", "content": "open result 1"},
     {"role": "assistant", "content": "search result 1"},
     {"role": "user", "content": "show me more results"},
+    {"role": "assistant", "content": "search more results"},
+    {"role": "user", "content": "show more results"},
     {"role": "assistant", "content": "search more results"},
     # ── Download ──────────────────────────────────────────────────────
     {"role": "user", "content": "download python cheatsheet pdf"},
@@ -317,6 +289,10 @@ FEWSHOTS = [
     {"role": "assistant", "content": "memory recent"},
     {"role": "user", "content": "recall our last conversation"},
     {"role": "assistant", "content": "memory recent"},
+    {"role": "user", "content": "do you remember what i asked you"},
+    {"role": "assistant", "content": "memory recent"},
+    {"role": "user", "content": "do you remember what i said"},
+    {"role": "assistant", "content": "memory recent"},
     {"role": "user", "content": "what did we discuss about python"},
     {"role": "assistant", "content": "memory search python"},
     {"role": "user", "content": "what did we discuss about Python earlier"},
@@ -328,6 +304,10 @@ FEWSHOTS = [
     {"role": "assistant", "content": "code write a python script that generates a random password"},
     {"role": "user", "content": "build a javascript calculator"},
     {"role": "assistant", "content": "code build a javascript calculator"},
+    {"role": "user", "content": "write assembly program"},
+    {"role": "assistant", "content": "code write assembly program"},
+    {"role": "user", "content": "write me a sorting algorithm"},
+    {"role": "assistant", "content": "code write me a sorting algorithm"},
     {"role": "user", "content": "generate a python function to sort a list"},
     {"role": "assistant", "content": "code generate a python function to sort a list"},
     {"role": "user", "content": "write me a python function to reverse a string"},
@@ -451,6 +431,10 @@ FEWSHOTS = [
     # ── General / Adversarial ─────────────────────────────────────────
     {"role": "user", "content": "can you tell me how to open chrome"},
     {"role": "assistant", "content": "general can you tell me how to open chrome"},
+    {"role": "user", "content": "how do I open chrome"},
+    {"role": "assistant", "content": "general how do i open chrome"},
+    {"role": "user", "content": "how do i install python"},
+    {"role": "assistant", "content": "general how do i install python"},
     {"role": "user", "content": "if I say close edge, what will you do"},
     {"role": "assistant", "content": "general if i say close edge what will you do"},
     {"role": "user", "content": "can you tell me what happens when I say open chrome"},
@@ -467,6 +451,33 @@ FEWSHOTS = [
     {"role": "assistant", "content": "general i need to find myself lately"},
     {"role": "user", "content": "explain how time zones work"},
     {"role": "assistant", "content": "general explain how time zones work"},
+    # ── Reinforcement: stubborn edge cases (duplicated near end for attention) ──
+    {"role": "user", "content": "go back"},
+    {"role": "assistant", "content": "window browser_back"},
+    {"role": "user", "content": "go forward"},
+    {"role": "assistant", "content": "window browser_forward"},
+    {"role": "user", "content": "right click"},
+    {"role": "assistant", "content": "automation mouse_right_click"},
+    {"role": "user", "content": "double click"},
+    {"role": "assistant", "content": "automation mouse_double_click"},
+    {"role": "user", "content": "resume"},
+    {"role": "assistant", "content": "automation hotkey space"},
+    {"role": "user", "content": "pause"},
+    {"role": "assistant", "content": "automation hotkey space"},
+    {"role": "user", "content": "open the last screenshot"},
+    {"role": "assistant", "content": "screenshot open_latest_screenshot"},
+    {"role": "user", "content": "show more results"},
+    {"role": "assistant", "content": "search more results"},
+    {"role": "user", "content": "bing search local restaurants"},
+    {"role": "assistant", "content": "bing search local restaurants"},
+    {"role": "user", "content": "youtube search lofi beats"},
+    {"role": "assistant", "content": "youtube search lofi beats"},
+    {"role": "user", "content": "write me a python function to reverse a string"},
+    {"role": "assistant", "content": "code write me a python function to reverse a string"},
+    {"role": "user", "content": "how do I open chrome"},
+    {"role": "assistant", "content": "general how do i open chrome"},
+    {"role": "user", "content": "I need to find myself lately"},
+    {"role": "assistant", "content": "general i need to find myself lately"},
 ]
 
 FEWSHOTS_TURBO = [
@@ -528,6 +539,8 @@ FEWSHOTS_TURBO = [
     {"role": "assistant", "content": "system adjust_volume 50, system adjust_brightness 30"},
     {"role": "user", "content": "can you tell me how to open chrome"},
     {"role": "assistant", "content": "general can you tell me how to open chrome"},
+    {"role": "user", "content": "how do I open chrome"},
+    {"role": "assistant", "content": "general how do i open chrome"},
     {"role": "user", "content": "if I say close edge, what will you do"},
     {"role": "assistant", "content": "general if i say close edge what will you do"},
     {"role": "user", "content": "explain how time zones work"},

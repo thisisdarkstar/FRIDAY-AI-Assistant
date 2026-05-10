@@ -252,6 +252,9 @@ def create_code_file(
 ) -> Dict[str, Any]:
     """Write generated code to ~/Desktop/Friday_Code/. Adds counter suffix on collision."""
     try:
+        # Strip accidental Markdown backtick wrapping that LLMs sometimes add to filenames
+        filename = filename.strip().strip("`").strip()
+
         if template and template in CODE_TEMPLATES:
             content = CODE_TEMPLATES[template].format(description=description or "Generated code")
 

@@ -338,27 +338,40 @@ def main():
         is_speaking = False
     
     _state = State()
+    # 1-slot pending command: holds the most recent command that arrived while
+    # the bot lock was held.  Cleared and re-dispatched after each response.
+    _pending: list[tuple[str, float]] = []   # max len 1: (text, t_received)
     logger.info("Conversation loop started")
 
-    def process_response(text: str):
+    def process_response(text: str, t_received: float = 0.0):
         logger.info("process_response called with: %r", text[:200])
-        
+
         # Skip if we're still speaking (mic feedback loop prevention)
         if _state.is_speaking:
             logger.info("Skipping input while speaking: %r", text[:200])
             return
-        
+
         if not _bot_lock.acquire(blocking=False):
+            # Queue this as the pending command (most-recent-wins).
+            _pending.clear()
+            _pending.append((text, t_received or time.perf_counter()))
+            logger.info("Queued pending command: %r", text[:80])
             return
         try:
             with request_context(prefix="voice"):
+                t0 = t_received or time.perf_counter()
                 # Use streaming mode for low-latency voice UX
                 result = agent.process(text, return_intent=True, stream=True)
                 generator, intent_cat = result
 
-                logger.info("Voice command routed to intent=%s", intent_cat)
+                t_routed = time.perf_counter()
+                logger.info(
+                    "Voice routing %.0fms  intent=%s",
+                    (t_routed - t0) * 1000, intent_cat,
+                )
                 _state.is_speaking = True
                 last_request_id = None
+                first_chunk = True
 
                 # Consume chunks as they arrive (sentence-by-sentence)
                 for chunk in generator:
@@ -380,25 +393,38 @@ def main():
                         print(f"Friday Error: {chunk}")
                         speak("I'm sorry, I encountered an error processing that.", block=True)
                         break
-                    
+
+                    if first_chunk:
+                        logger.info(
+                            "First TTS chunk %.0fms from speech end",
+                            (time.perf_counter() - t0) * 1000,
+                        )
+                        first_chunk = False
+
                     # Print and speak the chunk immediately
                     print(f"Friday: {chunk}")
                     last_request_id = speak(chunk, block=False)
-                
+
                 # Wait for the final chunk to finish playing before clearing is_speaking
                 if last_request_id:
-                    # We need a way to wait for a specific request ID
-                    # For now, we'll just wait for the mixer to go idle
-                    import time
                     from backend.core.tts import is_playing
                     while is_playing():
-                        time.sleep(0.1)
+                        time.sleep(0.05)
 
         except Exception as e:
             logger.exception("process_response failed: %s", e)
         finally:
             _state.is_speaking = False
             _bot_lock.release()
+            # Run the pending command if one arrived while we were busy.
+            if _pending:
+                pending_text, pending_t = _pending.pop()
+                logger.info("Dispatching queued command: %r", pending_text[:80])
+                threading.Thread(
+                    target=process_response,
+                    args=(pending_text, pending_t),
+                    daemon=True,
+                ).start()
 
     def on_user_speech(text: str, confidence: float = 1.0):
         if not text:
@@ -413,8 +439,13 @@ def main():
             logger.info("Ignoring input while speaking: %s", text)
             return
 
+        t_received = time.perf_counter()
         print(f"You: {text}")
-        threading.Thread(target=process_response, args=(text,), daemon=True).start()
+        threading.Thread(
+            target=process_response,
+            args=(text, t_received),
+            daemon=True,
+        ).start()
 
 
     def on_vad_speech_detected():

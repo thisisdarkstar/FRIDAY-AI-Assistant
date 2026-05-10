@@ -10,6 +10,7 @@ import logging
 import os
 import queue
 import threading
+import time
 import warnings
 
 from faster_whisper import WhisperModel
@@ -42,11 +43,11 @@ class SpeechToText:
         },
         "command": {
             "vad_aggressiveness": 2,
-            "silence_threshold_ms": 700,
+            "silence_threshold_ms": 450,   # was 700 — env: STT_COMMAND_SILENCE_MS
             "min_recording_ms": 350,
             "max_recording_ms": 5000,
             "pre_roll_frames": 5,
-            "beam_size": 3,
+            "beam_size": 1,                # was 3 — env: STT_COMMAND_BEAM_SIZE
             "confidence_threshold": 0.45,
             "word_timestamps": False,
         },
@@ -93,7 +94,14 @@ class SpeechToText:
 
     def set_mode(self, mode: str):
         mode = (mode or "command").lower()
-        config = self.MODE_CONFIGS.get(mode, self.MODE_CONFIGS["command"])
+        config = dict(self.MODE_CONFIGS.get(mode, self.MODE_CONFIGS["command"]))
+        if mode == "command":
+            _sil = os.getenv("STT_COMMAND_SILENCE_MS")
+            if _sil and _sil.strip().lstrip("-").isdigit():
+                config["silence_threshold_ms"] = max(200, int(_sil))
+            _beam = os.getenv("STT_COMMAND_BEAM_SIZE")
+            if _beam and _beam.strip().isdigit():
+                config["beam_size"] = max(1, int(_beam))
         self.mode = mode
         self.vad_aggressiveness = config["vad_aggressiveness"]
         self.silence_threshold_ms = config["silence_threshold_ms"]
@@ -209,16 +217,20 @@ class SpeechToText:
             "error_callback": getattr(callback, 'on_error', None) if callback else None,
         }
 
-    def start_listening(self, callback=None, mode: str | None = None, on_speech_onset=None):
+    def start_listening(self, callback=None, mode: str | None = None,
+                        on_speech_onset=None, on_utterance_flushed=None):
         """Start listening until stop() is called.
 
         Args:
             callback: Called with (transcript, confidence) after each recognised utterance.
+                      Not used when on_utterance_flushed is provided.
             mode: Optional STT mode override ("wake" or "command").
-            on_speech_onset: Optional zero-argument callable fired immediately when the
-                             VAD detects the *start* of a speech segment — before Whisper
-                             transcription.  Use this to trigger barge-in TTS interruption
-                             without waiting for a full transcription round-trip.
+            on_speech_onset: Zero-argument callable fired at VAD utterance onset — before
+                             Whisper transcription.  Use for instant barge-in interruption.
+            on_utterance_flushed: Optional callable(audio_data: np.ndarray).  When set,
+                             called with the raw float32 audio instead of submitting to the
+                             transcription executor.  The caller owns transcription entirely
+                             (used by VoiceRuntime for two-stage STT).
         """
         if mode:
             self.set_mode(mode)
@@ -283,10 +295,16 @@ class SpeechToText:
 
                 if should_flush:
                     audio_data = np.concatenate(utterance_frames).flatten().astype(np.float32)
-                    job = self._build_transcription_job(callback, session_token)
-                    # Submit inference to background thread; the listen loop continues
-                    # capturing the next utterance immediately instead of blocking.
-                    self._transcription_executor.submit(self._transcribe_audio, audio_data, job)
+                    if on_utterance_flushed is not None:
+                        # Two-stage path: caller owns transcription.
+                        try:
+                            on_utterance_flushed(audio_data)
+                        except Exception as _flush_exc:
+                            logger.error("on_utterance_flushed error: %s", _flush_exc)
+                    else:
+                        # Standard path: submit to our own transcription executor.
+                        job = self._build_transcription_job(callback, session_token)
+                        self._transcription_executor.submit(self._transcribe_audio, audio_data, job)
                     pre_roll.clear()
                     utterance_frames = []
                     in_utterance = False
@@ -298,8 +316,14 @@ class SpeechToText:
         finally:
             if utterance_frames and speech_frames >= self.min_speech_frames:
                 audio_data = np.concatenate(utterance_frames).flatten().astype(np.float32)
-                job = self._build_transcription_job(callback, session_token)
-                self._transcription_executor.submit(self._transcribe_audio, audio_data, job)
+                if on_utterance_flushed is not None:
+                    try:
+                        on_utterance_flushed(audio_data)
+                    except Exception as _flush_exc:
+                        logger.error("on_utterance_flushed error (finally): %s", _flush_exc)
+                else:
+                    job = self._build_transcription_job(callback, session_token)
+                    self._transcription_executor.submit(self._transcribe_audio, audio_data, job)
             self.stop()
 
     def _estimate_confidence(self, segments, info) -> float:
@@ -326,6 +350,7 @@ class SpeechToText:
 
         try:
             audio_data = self._normalize_audio(audio_data)
+            t0 = time.perf_counter()
             segments_iter, info = self.model.transcribe(
                 audio_data,
                 language=job["language"],
@@ -335,6 +360,7 @@ class SpeechToText:
                 word_timestamps=job["word_timestamps"],
             )
             segments = list(segments_iter)
+            whisper_ms = (time.perf_counter() - t0) * 1000
             if session_token != self._current_session_token():
                 logger.debug("Skipping stale transcription job after inference")
                 return
@@ -354,7 +380,11 @@ class SpeechToText:
                 logger.info("Ignoring low-confidence %s transcript: %s (%.2f)", job["mode"], analysis.normalized_text, confidence)
                 return
 
-            logger.info("Transcribed [%s]: %s (%.2f)", job["mode"], analysis.normalized_text, confidence)
+            logger.info(
+                "STT [%s/%s beam=%d] %.0fms  conf=%.2f  %r",
+                job["mode"], self.model_size, job["beam_size"],
+                whisper_ms, confidence, analysis.normalized_text,
+            )
             callback = job["callback"]
             error_callback = job.get("error_callback")
             if callback and session_token == self._current_session_token():

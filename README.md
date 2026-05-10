@@ -1,6 +1,39 @@
-# FRIDAY AI
+<div align="center">
+
+<h1>
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=700&size=36&pause=1000&color=39C5BB&center=true&vCenter=true&width=500&lines=FRIDAY+AI" alt="FRIDAY AI" />
+</h1>
+
+<p><strong>Windows-first personal AI assistant - voice, automation, and local LLM in one.</strong></p>
+
+<br/>
+
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)]()
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)]()
+[![Flask](https://img.shields.io/badge/Flask-Backend-000000?style=for-the-badge&logo=flask&logoColor=white)]()
+[![LLM](https://img.shields.io/badge/LLM-OpenAI_Compatible-412991?style=for-the-badge&logo=openai&logoColor=white)]()
+
+<br/>
+
+[![Voice](https://img.shields.io/badge/STT-faster--whisper-FF6B6B?style=flat-square&logo=apacheairflow&logoColor=white)]()
+[![TTS](https://img.shields.io/badge/TTS-Piper_+_Edge-4ECDC4?style=flat-square&logo=soundcloud&logoColor=white)]()
+[![Automation](https://img.shields.io/badge/Automation-pyautogui_+_Playwright-45B7D1?style=flat-square&logo=robotframework&logoColor=white)]()
+[![Vision](https://img.shields.io/badge/Vision-Screen_Understanding-FFA07A?style=flat-square&logo=opencv&logoColor=white)]()
+[![DOM](https://img.shields.io/badge/Browser-CDP_Automation-F7DF1E?style=flat-square&logo=googlechrome&logoColor=black)]()
+
+</div>
+
+---
 
 FRIDAY is a Windows-first personal AI assistant with voice input, local-first text-to-speech, browser/app-window shells, tool execution, search/download workflows, and a separate coding agent pipeline.
+
+## Screenshots
+
+![Dashboard](docs/dashboard.png)
+*Main dashboard - voice visualizer, command console, system controls, and quick-action toolbar*
+
+![Activity & History](docs/activity-history.png)
+*Activity panel - command history with responses, TTS voice selector, and system stats*
 
 ## What it does
 
@@ -11,7 +44,7 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 - Window and browser-tab controls
 - Screenshots, clipboard actions, and basic file tools
 - Full GUI automation: type literal text, generate-and-type content (emails, essays, topic text), click/double-click/right-click at cursor or coordinates, scroll, and OCR-based "click on element" by screen text
-- DOM browser automation via Playwright CDP: navigate pages, click elements, type text, take in-browser screenshots, evaluate JavaScript, and extract page text — targeting an existing Chrome or Edge window on port 9222
+- DOM browser automation via Playwright CDP: navigate pages, click elements, type text, take in-browser screenshots, evaluate JavaScript, and extract page text - targeting an existing Chrome or Edge window on port 9222
 - App-context hotkey routing: 65 mapped commands across browser, VS Code, file explorer, media player, and terminal, dispatching the correct hotkeys based on the focused application
 - Vision screen understanding: describe the full screen or a region using a vision LLM, and locate UI elements by natural-language description
 - Web, image, file, video, news, and Wikipedia search
@@ -25,6 +58,9 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 - Centralized rotating logs with request IDs for text, voice, web, model, and tool execution paths
 - A separate coding agent with plan/build modes and configurable coding-model settings
 - Centralized voice phrase policy (`backend/utils/voice_phrases.py`) shared between the backend pipeline and browser client so wake words, interrupt phrases, media toggles, and confirmation replies stay in sync
+- Follow-up phrase replay: saying "here also", "same here", "do it here too", or similar within 60 seconds replays the last repeatable action in the new focus context
+- Contextual action feedback: keyboard and media commands respond with what they actually did - "Copied.", "Paused the video.", "Undone." - instead of generic confirmations like "Pressed the shortcut."
+- Styled in-dashboard confirm dialogs and toast notifications for all destructive or irreversible actions - no raw browser `confirm()` or `alert()` pop-ups
 
 ## Runtime modes
 
@@ -59,7 +95,8 @@ Notes:
 - TTS echo suppression: a rolling spoken-text buffer plus extended post-TTS ignore windows and acoustic echo cancellation priming prevent the assistant from acting on its own audio output
 - STT resilience: exponential backoff restart loop, `audio-capture` transient error recovery, double-restart prevention, and a stale-session watchdog keep browser STT running without manual intervention
 - The browser listener has a watchdog/restart loop for silent Web Speech stops and posts client-side STT diagnostics to the backend log
-- Critical actions such as shutdown, restart, file deletion, and screenshot deletion require confirmation
+- Critical actions such as shutdown, restart, file deletion, and screenshot deletion require confirmation through a styled in-dashboard dialog
+- STT watchdog pauses while a command utterance is in progress (`listeningForCommand`) to avoid killing the session mid-speech
 
 The codebase uses separate environment controls for wake-word STT and command STT:
 
@@ -92,7 +129,7 @@ The codebase uses separate environment controls for wake-word STT and command ST
 
 - Real-time weather queries: "what's the weather", "weather in London", "current temperature"
 - Condition questions: "is it raining today", "will it be sunny tomorrow", "is it cold in Delhi"
-- City is optional — omit it to use a default location or let the LLM handle resolution
+- City is optional - omit it to use a default location or let the LLM handle resolution
 
 ### Reminders and timers
 
@@ -117,16 +154,18 @@ The codebase uses separate environment controls for wake-word STT and command ST
 - Screenshot thumbnails and latest-screenshot lookup through the API
 - Clipboard read/write/history and file copy/paste helpers
 - Full GUI automation via `pyautogui`:
-  - `type <text>` — types literal text into the focused window
-  - `type <email/application/essay/paragraph> about <topic>` — generates content via LLM (with optional Wikipedia context) then pastes it via clipboard for speed and Unicode support
-  - `write/compose/draft <email/application/letter> here` — generates polished prose and inserts it into the focused field
-  - `write/type/paste <python code/script/function> here` — generates code with the coding model and inserts it into the focused editor without executing or saving
+  - `type <text>` - types literal text into the focused window
+  - `type <email/application/essay/paragraph> about <topic>` - generates content via LLM (with optional Wikipedia context) then pastes it via clipboard for speed and Unicode support
+  - `write/compose/draft <email/application/letter> here` - generates polished prose and inserts it into the focused field
+  - `write/type/paste <python code/script/function> here` - generates code with the coding model and inserts it into the focused editor without executing or saving
   - Ambiguous code requests like `write a python script` ask whether to paste at the cursor or create a script file; the file branch saves code without running it
-  - `click` / `double click` / `right click` — at current cursor or given `x y` coordinates
-  - `click on <element>` — takes a screenshot, OCR-scans it with pytesseract, and clicks the matched text; `double click on` and `right click on` variants also supported
-  - `scroll up [N]` / `scroll down [N]` — scroll the focused window N steps (default 3)
+  - `click` / `double click` / `right click` - at current cursor or given `x y` coordinates
+  - `click on <element>` - takes a screenshot, OCR-scans it with pytesseract, and clicks the matched text; `double click on` and `right click on` variants also supported
+  - `scroll up [N]` / `scroll down [N]` - scroll the focused window N steps (default 3)
   - Safe keyboard hotkeys and keys: `ctrl+c/v/x/z/y/a/f/s/n/t/w`, `ctrl+shift+t/esc`, `alt+tab`, `win+l/d`, `win+shift+s`, `space`, `enter`, `backspace`, `tab`, `shift+tab`, `esc`, `delete`, arrows, `home/end`, `page up/down`
+  - All hotkey and media commands return contextual responses ("Copied.", "Paused the video.", "Saved.", "Showing desktop.") rather than generic confirmations
 - Select-and-delete UI file flows
+- Contradictory action pairs (e.g., browser back + browser forward in the same LLM response) are filtered before execution
 
 ### DOM browser automation
 
@@ -159,8 +198,8 @@ Example mappings:
 
 Two tools in `backend/tools/screenshot.py` add vision-model screen comprehension:
 
-- `describe_screen_with_vision(question=None, x=None, y=None, width=None, height=None)` — captures the full screen or a bounding-box region, encodes it as base64 PNG, and asks a vision LLM to describe it or answer a specific question
-- `find_element_with_vision(description)` — asks a vision LLM to locate a UI element by natural-language description and returns normalized screen coordinates
+- `describe_screen_with_vision(question=None, x=None, y=None, width=None, height=None)` - captures the full screen or a bounding-box region, encodes it as base64 PNG, and asks a vision LLM to describe it or answer a specific question
+- `find_element_with_vision(description)` - asks a vision LLM to locate a UI element by natural-language description and returns normalized screen coordinates
 
 Responses are cached for 10 seconds with a SHA256 key over the image bytes and prompt, so repeated queries on a static screen skip redundant LLM calls. Low-confidence locate results (below 0.75) are flagged for confirmation before any click action.
 
@@ -204,7 +243,7 @@ Logging environment variables:
 - A working microphone for voice mode
 - LM Studio or another OpenAI-compatible local endpoint if you want local LLM inference
 - Optional: Piper executable for local-first TTS
-- Optional: Tesseract OCR binary for `click on <element>` automation — download from the [UB-Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki). If Windows refuses to extend `PATH` because it is too long, set `TESSERACT_CMD` in `.env` instead; the `pytesseract` Python wrapper is already in `requirements.txt`.
+- Optional: Tesseract OCR binary for `click on <element>` automation - download from the [UB-Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki). If Windows refuses to extend `PATH` because it is too long, set `TESSERACT_CMD` in `.env` instead; the `pytesseract` Python wrapper is already in `requirements.txt`.
 
 ### Installation
 
@@ -233,7 +272,7 @@ Important variables:
 - `LLM_TEMPERATURE`
 - `LLM_MAX_TOKENS`
 - `LLM_TIMEOUT`
-- `VISION_MODEL` — model used for vision screen understanding; falls back to `LLM_MODEL` then `MODEL_NAME` if not set
+- `VISION_MODEL` - model used for vision screen understanding; falls back to `LLM_MODEL` then `MODEL_NAME` if not set
 
 Local defaults in code point at:
 
@@ -323,161 +362,41 @@ The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus
 
 ```text
 Friday-Assistant/
-├── backend
-│   ├── agent
-│   │   ├── workflows
-│   │   │   ├── __init__.py
-│   │   │   ├── app_context.py
-│   │   │   ├── app_control.py
-│   │   │   ├── automation.py
-│   │   │   ├── brain.py
-│   │   │   ├── code.py
-│   │   │   ├── daily.py
-│   │   │   ├── local_io.py
-│   │   │   ├── screenshots.py
-│   │   │   ├── search.py
-│   │   │   ├── system.py
-│   │   │   └── writing.py
-│   │   ├── __init__.py
-│   │   ├── constants.py
-│   │   ├── friday_agent.py
-│   │   └── tool_dispatcher.py
-│   ├── config
-│   │   ├── __init__.py
-│   │   ├── coding_config.py
-│   │   └── llm_config.py
-│   ├── core
-│   │   ├── __init__.py
-│   │   ├── action_plan.py
-│   │   ├── assistant_state.py
-│   │   ├── chatbot.py
-│   │   ├── coding_agent.py
-│   │   ├── interaction_session.py
-│   │   ├── llm.py
-│   │   ├── model.py
-│   │   ├── session_memory.py
-│   │   ├── stt.py
-│   │   ├── tts.py
-│   │   ├── user_profile.py
-│   │   └── voice_runtime.py
-│   ├── tools
-│   │   ├── __init__.py
-│   │   ├── apps.py
-│   │   ├── automation.py
-│   │   ├── browser.py
-│   │   ├── clipboard.py
-│   │   ├── code.py
-│   │   ├── downloader.py
-│   │   ├── files.py
-│   │   ├── registry.py
-│   │   ├── reminders.py
-│   │   ├── screenshot.py
-│   │   ├── search.py
-│   │   ├── system.py
-│   │   └── window.py
-│   ├── utils
-│   │   ├── voice_trigger
-│   │   │   ├── __init__.py
-│   │   │   └── listen.py
-│   │   ├── __init__.py
-│   │   ├── app_window.py
-│   │   ├── audio_ducking.py
-│   │   ├── env_file.py
-│   │   ├── friday_logging.py
-│   │   ├── intent_router.py
-│   │   ├── notify.py
-│   │   ├── prompts.py
-│   │   ├── response_formatting.py
-│   │   ├── voice_normalization.py
-│   │   ├── voice_phrases.py
-│   │   └── voices.py
-│   ├── .env.example
-│   └── __init__.py
-├── data
-├── friday_gui
-│   └── desktop_gui.py
-├── frontend
-│   ├── routes
-│   │   ├── __init__.py
-│   │   ├── client.py
-│   │   ├── command.py
-│   │   ├── config.py
-│   │   ├── health.py
-│   │   ├── screenshots.py
-│   │   ├── search.py
-│   │   ├── session.py
-│   │   ├── system.py
-│   │   ├── tts.py
-│   │   └── voice.py
-│   ├── static
-│   │   ├── css
-│   │   │   └── style.css
-│   │   └── js
-│   │       ├── activity.js
-│   │       ├── app-core.js
-│   │       ├── app.js
-│   │       ├── bootstrap.js
-│   │       ├── diagnostics.js
-│   │       ├── screenshots.js
-│   │       ├── settings.js
-│   │       ├── system-status.js
-│   │       ├── ui.js
-│   │       ├── voice-transcript.js
-│   │       ├── voice-tts.js
-│   │       └── voice-visualizer.js
-│   ├── templates
-│   │   └── index.html
-│   └── __init__.py
-├── tests
-│   ├── fixtures
-│   │   ├── __init__.py
-│   │   └── voice_fixtures.py
-│   ├── __init__.py
-│   ├── test_action_plan.py
-│   ├── test_app_context_workflows.py
-│   ├── test_barge_in_simulation.py
-│   ├── test_browser_automation.py
-│   ├── test_coding_agent.py
-│   ├── test_config_api.py
-│   ├── test_core_state.py
-│   ├── test_downloader_tools.py
-│   ├── test_friday_agent_brain_alignment.py
-│   ├── test_intent_routing_comprehensive.py
-│   ├── test_reminder_lifecycle.py
-│   ├── test_runtime_environment.py
-│   ├── test_tool_dispatcher_memory.py
-│   ├── test_tts_utilities.py
-│   ├── test_vision_screen.py
-│   ├── test_voice_api.py
-│   ├── test_voice_destructive_simulation.py
-│   ├── test_voice_normalization.py
-│   ├── test_voice_runtime.py
-│   └── test_wake_phrase_simulation.py
-├── .gitignore
-├── .pyre_configuration
-├── README.md
+├── backend/
+│   ├── agent/          # FRIDAY agent, tool dispatcher, workflows
+│   ├── config/         # LLM and coding model config
+│   ├── core/           # STT, TTS, voice runtime, LLM client, session memory
+│   ├── tools/          # All executable tools (system, automation, search, etc.)
+│   └── utils/          # Intent router, voice normalization, logging, prompts
+├── frontend/
+│   ├── routes/         # Flask API endpoints
+│   ├── static/         # CSS and JS
+│   └── templates/      # Dashboard HTML
+├── tests/
+├── data/               # Persistent storage (reminders, profile, history)
 ├── main.py
-├── requirements-dev.txt
-└── requirements.txt
+├── requirements.txt
+└── requirements-dev.txt
 ```
 
 ## Tests
 
 Current test modules include coverage for:
 
-- Intent routing — comprehensive tests covering all 27 categories: system, volume/brightness, window, tab, screenshot, clipboard, files, search, download, automation (type/click/scroll/OCR), weather, reminders, memory recall, and adversarial/negation cases
+- Intent routing - comprehensive tests covering all 27 categories: system, volume/brightness, window, tab, screenshot, clipboard, files, search, download, automation (type/click/scroll/OCR), weather, reminders, memory recall, and adversarial/negation cases
 - Agent/brain alignment
 - Tool dispatcher memory behavior
 - Search and downloader tools
 - STT/TTS utilities
 - Voice normalization, runtime, and API flows
 - Coding-agent behavior
-- Browser automation — CDP connection, navigation, click, type, screenshot, evaluate, and element-find tools
-- App-context workflows — hotkey dispatch for all 5 app contexts across 65 command mappings
-- Voice simulation fixtures — barge-in, destructive action confirmation, wake-phrase, and voice API flows
-- Vision screen understanding — describe and find-element tools, caching, region validation, and intent routing
-- Reminder lifecycle — create, list, cancel, restore, and toast notification flows
-- Config API — settings endpoint read/write and API key masking
+- Browser automation - CDP connection, navigation, click, type, screenshot, evaluate, and element-find tools
+- App-context workflows - hotkey dispatch for all 5 app contexts across 65 command mappings
+- Voice simulation fixtures - barge-in, destructive action confirmation, wake-phrase, and voice API flows
+- Vision screen understanding - describe and find-element tools, caching, region validation, and intent routing
+- Reminder lifecycle - create, list, cancel, restore, and toast notification flows
+- Config API - settings endpoint read/write and API key masking
+- LLM intent classification - routing accuracy and category coverage for the LLM classification layer
 
 Run the suite with:
 
@@ -488,7 +407,7 @@ Run the suite with:
 Useful focused checks after routing or tool changes:
 
 ```bash
-.\pyenv\Scripts\python.exe -m pytest tests\test_clipboard_tools.py tests\test_friday_agent_brain_alignment.py tests\test_tool_dispatcher_memory.py tests\test_voice_api.py tests\test_intent_routing_comprehensive.py
+.\pyenv\Scripts\python.exe -m pytest tests\test_clipboard_tools.py tests\test_friday_agent_brain_alignment.py tests\test_tool_dispatcher_memory.py tests\test_voice_api.py tests\test_intent_routing_comprehensive.py tests\test_llm_intent_classification.py
 ```
 
 Focused checks for new capability areas:
@@ -512,7 +431,7 @@ Focused checks for new capability areas:
 - Confirm `faster-whisper` and `sounddevice` installed correctly
 - In `-u` app-window mode, Chrome/Edge Web Speech can end without a backend crash; the frontend now restarts it with exponential backoff and logs `stt_*` client events through `/api/client-log`
 - If app-window STT still appears stuck, toggle the voice panel or reload the app window, then check `backend/logs/friday.log` for `Client event=stt_error`, `stt_end`, or `stt_watchdog_stale`
-- The browser STT runs in `en-IN` (Indian English) locale; if commands are being misheard, check `backend/utils/voice_normalization.py` — common mishear corrections are defined in `VOICE_ONLY_CORRECTIONS`
+- The browser STT runs in `en-IN` (Indian English) locale; if commands are being misheard, check `backend/utils/voice_normalization.py` - common mishear corrections are defined in `VOICE_ONLY_CORRECTIONS`
 - Single-word commands (e.g. `click`, `type`, `scroll`) are only accepted if they appear in `ACTION_SINGLE_WORDS` in `backend/utils/voice_phrases.py`; add new single-word commands there if they are being silently dropped
 
 ### Assistant acting on its own TTS output
@@ -537,7 +456,7 @@ Focused checks for new capability areas:
 
 ### Reminders not firing
 
-- Reminders use `threading.Timer` — they only fire while the process is running
+- Reminders use `threading.Timer` - they only fire while the process is running
 - Restored reminders from `data/reminders.json` are re-armed on startup via `restore_on_startup()` in `main.py`
 - Toast notifications require `win10toast`; if it is not installed the PowerShell fallback is used automatically
 - TTS alert requires the TTS pipeline to be running; in text mode you will still see a log entry
@@ -545,7 +464,7 @@ Focused checks for new capability areas:
 ### Weather queries not routing
 
 - The deterministic router handles common weather phrasings before the LLM; edge cases fall through to the LLM naturally
-- The `weather` tool in `backend/tools/search.py` calls a free weather API — ensure network access is available
+- The `weather` tool in `backend/tools/search.py` calls a free weather API - ensure network access is available
 
 ### User profile not persisting
 

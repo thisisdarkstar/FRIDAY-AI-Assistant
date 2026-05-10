@@ -80,6 +80,13 @@ VOICE_ONLY_CORRECTIONS = {
     # Indian English mishears for "scroll"
     "scrol ": "scroll ",
     "skrol ": "scroll ",
+    # Whisper mishears for "paste here" — "pest hair", "best hair", "pest here"
+    "pest hair": "paste here",
+    "best hair": "paste here",
+    "pest here": "paste here",
+    "pest code": "paste code",
+    # Whisper mishear for "check log"
+    "chicken log": "check log",
     "stop reading this": "stop reading this",
     "dont read this": "dont read this",
     "do not read this": "dont read this",
