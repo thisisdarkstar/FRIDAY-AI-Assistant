@@ -51,6 +51,7 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 - [Setup](#setup)
   - [Prerequisites](#prerequisites)
   - [Installation](#installation)
+  - [Recommended models](#recommended-models)
   - [Quick Start](#quick-start)
   - [LLM configuration](#llm-configuration)
   - [TTS configuration](#tts-configuration)
@@ -334,6 +335,43 @@ pip install -r requirements.txt
 ```bash
 pip install -r requirements-dev.txt
 ```
+
+### Recommended models
+
+These are personally recommended models based on benchmarking across 6 models under LM Studio on a local machine. All candidates were tested under ≤3B parameters (to stay fast on CPU/integrated GPU) except the coding model.
+
+**Intent/brain** — tested `qwen2.5-1.5b-instruct` and `qwen3-vl-2b-instruct` on a 15-task benchmark (easy/medium/hard), and a separate 75-task routing suite against Google Gemini Nano (the on-device model built into Chrome):
+
+| Model | Intent score | Avg latency |
+|---|---|---|
+| `qwen2.5-1.5b-instruct` ✅ | **74/75 (98.7%)** | 635 ms |
+| `qwen3-vl-2b-instruct` | 14/15 (93.3%) | 2279 ms |
+| Google Gemini Nano (Chrome built-in) | 34/75 (45.3%) | 419 ms |
+
+**Vision** — tested 4 models on a 14-task screen-understanding suite (OCR, element location, layout, dark mode, spatial reasoning):
+
+| Model | Vision score | Avg latency |
+|---|---|---|
+| `qwen3-vl-2b-instruct` ✅ | **14/14 (100%)** | **1116 ms** |
+| `mistralai/ministral-3-3b` | 14/14 (100%) | 8259 ms |
+| `ministral-3b-instruct-2512` | 13/14 (92.8%) | 7454 ms |
+| `smolvlm2-2.2b-instruct` | 11/14 (78.5%) | 3048 ms |
+
+`qwen3-vl-2b` matches Ministral's vision accuracy but is **7.4× faster** on the same hardware.
+
+**Coding** — `qwen3.5-9b-sushi-coder-rl` (a fine-tuned Qwen3.5-9B variant) is the personal recommendation for the coding agent. It handles plan/build mode, multi-language generation, and code auto-fix well at this parameter count.
+
+**Summary**
+
+| Role | Recommended model |
+|---|---|
+| Main brain (intent + commands) | `qwen2.5-1.5b-instruct` |
+| Vision / screen understanding | `qwen3-vl-2b-instruct` |
+| Coding agent | `qwen3.5-9b-sushi-coder-rl` |
+
+> These are personal recommendations — any OpenAI-compatible model works. Larger models will be more accurate but slower; Google Gemini Nano (Chrome's built-in on-device model) was also tested but scored only 45% on the intent routing suite, making it unsuitable as a standalone brain for FRIDAY.
+
+---
 
 ### Quick Start
 
