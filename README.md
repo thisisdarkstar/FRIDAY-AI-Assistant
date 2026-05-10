@@ -27,6 +27,57 @@
 
 FRIDAY is a Windows-first personal AI assistant with voice input, local-first text-to-speech, browser/app-window shells, tool execution, search/download workflows, and a separate coding agent pipeline.
 
+---
+
+## Table of Contents
+
+- [Screenshots](#screenshots)
+- [What it does](#what-it-does)
+- [Runtime modes](#runtime-modes)
+- [Voice pipeline](#voice-pipeline)
+- [Core capabilities](#core-capabilities)
+  - [System and desktop control](#system-and-desktop-control)
+  - [Search and download](#search-and-download)
+  - [Weather](#weather)
+  - [Reminders and timers](#reminders-and-timers)
+  - [User profile and memory](#user-profile-and-memory)
+  - [Screenshots, clipboard, and automation](#screenshots-clipboard-and-automation)
+  - [DOM browser automation](#dom-browser-automation)
+  - [App-context workflows](#app-context-workflows)
+  - [Vision screen understanding](#vision-screen-understanding)
+  - [Coding agent](#coding-agent)
+- [Observability and logs](#observability-and-logs)
+- [Setup](#setup)
+  - [Prerequisites](#prerequisites)
+  - [Installation](#installation)
+  - [Quick Start](#quick-start)
+  - [LLM configuration](#llm-configuration)
+  - [TTS configuration](#tts-configuration)
+  - [Coding-agent configuration](#coding-agent-configuration)
+- [API surface](#api-surface)
+  - [System and command endpoints](#system-and-command-endpoints)
+  - [Screenshot endpoints](#screenshot-endpoints)
+  - [Search and result endpoints](#search-and-result-endpoints)
+  - [Voice and TTS endpoints](#voice-and-tts-endpoints)
+  - [Settings endpoints](#settings-endpoints)
+- [Project structure](#project-structure)
+- [Tests](#tests)
+- [Troubleshooting](#troubleshooting)
+  - [LLM not responding](#llm-not-responding)
+  - [Voice mode is not hearing commands](#voice-mode-is-not-hearing-commands)
+  - [Assistant acting on its own TTS output](#assistant-acting-on-its-own-tts-output)
+  - [TTS is silent](#tts-is-silent)
+  - [Search or downloads fail](#search-or-downloads-fail)
+  - [Reminders not firing](#reminders-not-firing)
+  - [Weather queries not routing](#weather-queries-not-routing)
+  - [User profile not persisting](#user-profile-not-persisting)
+  - [Unexpected volume or brightness changes](#unexpected-volume-or-brightness-changes)
+  - [Clipboard commands fail](#clipboard-commands-fail)
+  - [Tracing a broken request](#tracing-a-broken-request)
+- [Contributing](#contributing)
+
+---
+
 ## Screenshots
 
 ![Dashboard](docs/dashboard.png)
@@ -37,30 +88,33 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 
 ## What it does
 
-- Wake-word voice interaction with separate wake and command STT runtimes
-- Text mode, browser dashboard mode, and Chrome/Edge app-window mode
-- System controls for volume, brightness, lock, sleep, hibernate, shutdown, and restart
-- App launching and closing
-- Window and browser-tab controls
-- Screenshots, clipboard actions, and basic file tools
-- Full GUI automation: type literal text, generate-and-type content (emails, essays, topic text), click/double-click/right-click at cursor or coordinates, scroll, and OCR-based "click on element" by screen text
-- DOM browser automation via Playwright CDP: navigate pages, click elements, type text, take in-browser screenshots, evaluate JavaScript, and extract page text - targeting an existing Chrome or Edge window on port 9222
-- App-context hotkey routing: 65 mapped commands across browser, VS Code, file explorer, media player, and terminal, dispatching the correct hotkeys based on the focused application
-- Vision screen understanding: describe the full screen or a region using a vision LLM, and locate UI elements by natural-language description
-- Web, image, file, video, news, and Wikipedia search
-- Safe download candidate resolution with file-type and size checks
-- Live weather queries via voice or text ("what's the weather in Mumbai", "is it raining today")
-- Reminders and timers with Windows toast notifications ("remind me to call John in 10 minutes", "set a timer for 30 seconds")
-- Persistent user profile so the assistant remembers your name, city, preferred tools, and custom notes across restarts
-- Memory recall for recent conversation history and topic search ("what did I search for earlier", "what did we discuss about Python")
-- Shared session memory (last 20 interactions) for recent searches, downloads, screenshots, and chat history
-- Guarded hardware actions so volume/brightness changes only run when explicitly requested
-- Centralized rotating logs with request IDs for text, voice, web, model, and tool execution paths
-- A separate coding agent with plan/build modes and configurable coding-model settings
-- Centralized voice phrase policy (`backend/utils/voice_phrases.py`) shared between the backend pipeline and browser client so wake words, interrupt phrases, media toggles, and confirmation replies stay in sync
-- Follow-up phrase replay: saying "here also", "same here", "do it here too", or similar within 60 seconds replays the last repeatable action in the new focus context
-- Contextual action feedback: keyboard and media commands respond with what they actually did - "Copied.", "Paused the video.", "Undone." - instead of generic confirmations like "Pressed the shortcut."
-- Styled in-dashboard confirm dialogs and toast notifications for all destructive or irreversible actions - no raw browser `confirm()` or `alert()` pop-ups
+**Voice & Input**
+- 🎙️ Wake-word voice interaction (`"Friday"`) with separate wake and command STT runtimes
+- ⌨️ Text mode, browser dashboard mode, and Chrome/Edge app-window mode
+- 🔁 Follow-up phrase replay — saying "here also" or "same here" within 60 seconds replays the last action in the new context
+
+**System Control**
+- 🔊 Volume, brightness, lock, sleep, hibernate, shutdown, and restart
+- 🪟 App launching/closing, window minimize/maximize/close/activate, and browser tab controls
+- 🛡️ Guarded hardware actions — volume/brightness changes only run when explicitly requested
+
+**Automation**
+- 🖱️ Full GUI automation: type text, generate-and-type content (emails, essays), click/double-click/right-click, scroll, and OCR-based "click on element"
+- 🌐 DOM browser automation via Playwright CDP — navigate, click, type, screenshot, evaluate JavaScript, and extract page text from a live Chrome/Edge window
+- ⚡ App-context hotkey routing: 65 mapped commands across browser, VS Code, file explorer, media player, and terminal
+- 💬 Contextual action feedback — "Copied.", "Paused the video.", "Undone." instead of generic confirmations
+
+**Intelligence**
+- 👁️ Vision screen understanding — describe the screen or a region, and locate UI elements by natural-language description
+- 🔍 Web, image, file, video, news, and Wikipedia search with session-cached results
+- 🌤️ Live weather queries via voice or text
+- ⏰ Reminders and timers with Windows toast notifications and TTS alerts
+- 🧠 Persistent user profile and memory recall across restarts
+
+**Developer**
+- 💻 Separate coding agent with plan/build modes and independent model configuration
+- 📋 Styled in-dashboard confirm dialogs and toast notifications — no raw browser pop-ups
+- 📊 Centralized rotating logs with request IDs across all runtime paths
 
 ## Runtime modes
 
@@ -247,67 +301,109 @@ Logging environment variables:
 
 ### Installation
 
+**Step 1 - Create and activate the virtual environment:**
+
 ```bash
 python -m venv pyenv
 .\pyenv\Scripts\activate
+```
+
+**Step 2 - Upgrade pip, setuptools, and wheel:**
+
+```bash
+python -m pip install --upgrade pip setuptools wheel
+```
+
+**Step 3 - (Optional) Install PyTorch with CUDA 12.1 support for GPU-accelerated STT:**
+
+```bash
+pip install torch==2.4.1+cu121 torchvision==0.19.1+cu121 torchaudio==2.4.1+cu121 --index-url https://download.pytorch.org/whl/cu121
+```
+
+> Skip this step if you are running CPU-only. `faster-whisper` will still work without a GPU.
+
+**Step 4 - Install dependencies:**
+
+```bash
 pip install -r requirements.txt
 ```
 
-For tests and development tooling:
+**Step 5 - (Optional) Install dev/test tooling:**
 
 ```bash
 pip install -r requirements-dev.txt
 ```
 
+### Quick Start
+
+The minimum to get the dashboard running with a local LLM:
+
+1. Start LM Studio (or any OpenAI-compatible server) on `http://localhost:1234`
+2. Copy `backend/.env.example` to `backend/.env` and set at minimum:
+
+```env
+LLM_ENDPOINT=http://localhost:1234/v1
+LLM_MODEL=your-model-name
+LLM_API_KEY=not-needed
+TTS_PROVIDER=edge
+```
+
+3. Launch the web dashboard:
+
+```bash
+.\pyenv\Scripts\python.exe main.py -w
+```
+
+4. Open `http://localhost:9999` in your browser. For voice mode replace `-w` with `-v`.
+
+---
+
 ### LLM configuration
 
-The main assistant reads configuration from `.env`, preferring `backend/.env` first if present.
+The main assistant reads configuration from `.env`, preferring `backend/.env` first if present. A commented template is available at `backend/.env.example`.
 
 Important variables:
 
-- `LLM_PROVIDER`
-- `LLM_MODEL`
-- `LLM_API_KEY`
-- `LLM_ENDPOINT`
-- `LLM_TEMPERATURE`
-- `LLM_MAX_TOKENS`
-- `LLM_TIMEOUT`
-- `VISION_MODEL` - model used for vision screen understanding; falls back to `LLM_MODEL` then `MODEL_NAME` if not set
-
-Local defaults in code point at:
-
-- Endpoint: `http://localhost:1234/v1`
-- Model fallback: `qwen2.5-1.5b-instruct`
+| Variable | Description |
+|---|---|
+| `LLM_PROVIDER` | Provider tag (e.g. `lmstudio`, `openai`) |
+| `LLM_ENDPOINT` | API base URL (default: `http://localhost:1234/v1`) |
+| `LLM_MODEL` | Model name to request (default: `qwen2.5-1.5b-instruct`) |
+| `LLM_API_KEY` | API key — use any string for local endpoints |
+| `LLM_TEMPERATURE` | Sampling temperature |
+| `LLM_MAX_TOKENS` | Max tokens per response |
+| `LLM_TIMEOUT` | Request timeout in seconds |
+| `VISION_MODEL` | Vision model for screen understanding; falls back to `LLM_MODEL` if not set |
 
 ### TTS configuration
 
-Important variables:
-
-- `TTS_PROVIDER`
-- `TTS_DEFAULT_VOICE`
-- `TTS_ENABLE_EDGE_FALLBACK`
-- `EDGE_TTS_RATE`
-- `PIPER_EXECUTABLE`
-- `PIPER_DATA_DIR`
-- `PIPER_DOWNLOAD_DIR`
-- `PIPER_SPEAKER_ID`
-- `PIPER_TIMEOUT_SECONDS`
+| Variable | Description |
+|---|---|
+| `TTS_PROVIDER` | `piper` or `edge` |
+| `TTS_DEFAULT_VOICE` | Default voice ID (default: `aria`) |
+| `TTS_ENABLE_EDGE_FALLBACK` | Fall back to Edge TTS if Piper fails |
+| `EDGE_TTS_RATE` | Speech rate for Edge TTS (e.g. `+10%`) |
+| `PIPER_EXECUTABLE` | Path to the Piper binary |
+| `PIPER_DATA_DIR` | Directory containing Piper voice models |
+| `PIPER_DOWNLOAD_DIR` | Where to cache downloaded Piper models |
+| `PIPER_SPEAKER_ID` | Speaker ID for multi-speaker models |
+| `PIPER_TIMEOUT_SECONDS` | Piper synthesis timeout |
 
 Voice catalog lives in `backend/utils/voices.py`. The default voice is `aria`.
 
 ### Coding-agent configuration
 
-Important variables:
-
-- `CODING_PROVIDER`
-- `CODING_MODEL`
-- `CODING_PLAN_MODEL`
-- `CODING_API_KEY`
-- `CODING_ENDPOINT`
-- `CODING_TEMPERATURE`
-- `CODING_MAX_TOKENS`
-- `CODING_TIMEOUT`
-- `CODING_MAX_FIX_ATTEMPTS`
+| Variable | Description |
+|---|---|
+| `CODING_PROVIDER` | Provider for the coding model |
+| `CODING_MODEL` | Model used for code generation |
+| `CODING_PLAN_MODEL` | Model used for plan-mode output |
+| `CODING_API_KEY` | API key for the coding endpoint |
+| `CODING_ENDPOINT` | Coding model base URL |
+| `CODING_TEMPERATURE` | Sampling temperature |
+| `CODING_MAX_TOKENS` | Max tokens per generation |
+| `CODING_TIMEOUT` | Request timeout in seconds |
+| `CODING_MAX_FIX_ATTEMPTS` | Auto-fix retry limit after a failed build |
 
 ## API surface
 
@@ -492,9 +588,8 @@ Focused checks for new capability areas:
 - If classification looks wrong, compare the same request ID in `backend/logs/model.log`
 - If wake-word behavior looks wrong, inspect `backend/logs/voice_trigger.log`
 
-## Notes
+## Contributing
 
-- This repository is primarily tuned for Windows desktop control flows.
-- Chat history is persisted through `backend/core/logs/Chatbot_history.json`.
-- Classifier chat logs default to `backend/logs/ChatLog.json` unless `CHAT_LOG_PATH` is set.
-- Application logs are written under `backend/logs/`.
+Bug reports and feature requests are welcome — open an issue on GitHub. When reporting a bug, include the relevant lines from `backend/logs/friday.log` and the `X-Request-ID` from the failing request if available.
+
+> This project is primarily tuned for Windows desktop control flows. Non-Windows contributions are welcome but not the primary focus.
