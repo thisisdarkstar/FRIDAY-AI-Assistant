@@ -1,5 +1,5 @@
 """
-Code Tools — write and execute code files for the FRIDAY coding agent.
+Code Tools - write and execute code files for the FRIDAY coding agent.
 
 Interpreted (run directly): python, javascript, batch, powershell, go, ruby, php, perl, r, typescript
 Compiled (compile then run): c, cpp, csharp, java, rust
@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 
-# Language definitions — single source of truth shared with coding_agent.py
+# Language definitions - single source of truth shared with coding_agent.py
 SUPPORTED_LANGUAGES: frozenset = frozenset([
     # Web / scripting
     "python", "javascript", "js", "typescript", "ts",
@@ -65,7 +65,7 @@ CODE_TEMPLATES = {
 }
 
 # ---------------------------------------------------------------------------
-# Internal helpers — interpreted languages
+# Internal helpers - interpreted languages
 # ---------------------------------------------------------------------------
 
 _LANG_CMD: Dict[str, tuple] = {
@@ -125,7 +125,7 @@ def _run_subprocess(language: str, code: str, timeout: int = 30) -> Dict[str, An
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers — compiled languages
+# Internal helpers - compiled languages
 # ---------------------------------------------------------------------------
 
 def _run_java(code: str, timeout: int = 30) -> Dict[str, Any]:
@@ -236,7 +236,7 @@ def execute_code(code: str, language: str = "python", timeout: int = 30) -> Dict
     lang = LANGUAGE_NORMALISE.get(language.lower(), language.lower())
 
     if lang in GENERATE_ONLY_LANGUAGES:
-        return {"success": True, "output": f"(generate-only — {lang} code saved, run externally)"}
+        return {"success": True, "output": f"(generate-only - {lang} code saved, run externally)"}
 
     if lang in _COMPILED_LANGUAGES:
         return _compile_and_run(lang, code, timeout=timeout)
@@ -268,7 +268,7 @@ def create_code_file(
         if "." not in filename:
             filename += ".py"
 
-        # Collision protection — append _2, _3, ... if file already exists
+        # Collision protection - append _2, _3, ... if file already exists
         stem, ext = filename.rsplit(".", 1)
         candidate = save_dir / filename
         counter = 2

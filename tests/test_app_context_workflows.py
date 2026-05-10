@@ -29,7 +29,7 @@ def _make_app_info(exe_stem: str, app_tag: str, window_title: str = "Test Window
 
 
 class AppContextResolutionTests(unittest.TestCase):
-    """Tests for resolve_app_command() — no filesystem or GUI access needed."""
+    """Tests for resolve_app_command() - no filesystem or GUI access needed."""
 
     def _resolve(self, user_input: str, app_tag: str, exe: str = "chrome"):
         from backend.agent.workflows.app_context import resolve_app_command
@@ -221,7 +221,7 @@ class AppContextResolutionTests(unittest.TestCase):
 
 
 class AppContextDispatchTests(unittest.TestCase):
-    """Tests for dispatch_app_context_command() — mocks pyautogui."""
+    """Tests for dispatch_app_context_command() - mocks pyautogui."""
 
     @mock.patch("backend.tools.automation.press_hotkey")
     def test_dispatch_hotkey_called(self, mock_hotkey):
@@ -270,7 +270,7 @@ class AppContextDispatchTests(unittest.TestCase):
 
 
 class GetForegroundAppInfoTests(unittest.TestCase):
-    """Tests for get_foreground_app_info() — mocks win32gui/psutil."""
+    """Tests for get_foreground_app_info() - mocks win32gui/psutil."""
 
     @mock.patch("win32gui.GetForegroundWindow", return_value=12345)
     @mock.patch("win32gui.GetWindowText", return_value="Google Chrome")

@@ -103,7 +103,7 @@ function initEventListeners() {
 }
 
 /**
- * Custom confirm dialog — replaces window.confirm().
+ * Custom confirm dialog - replaces window.confirm().
  * @param {object} opts
  * @param {string}  opts.title       - Bold heading
  * @param {string}  opts.desc        - Supporting text

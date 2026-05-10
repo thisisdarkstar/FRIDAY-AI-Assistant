@@ -43,11 +43,11 @@ class SpeechToText:
         },
         "command": {
             "vad_aggressiveness": 2,
-            "silence_threshold_ms": 450,   # was 700 — env: STT_COMMAND_SILENCE_MS
+            "silence_threshold_ms": 450,   # was 700 - env: STT_COMMAND_SILENCE_MS
             "min_recording_ms": 350,
             "max_recording_ms": 5000,
             "pre_roll_frames": 5,
-            "beam_size": 1,                # was 3 — env: STT_COMMAND_BEAM_SIZE
+            "beam_size": 1,                # was 3 - env: STT_COMMAND_BEAM_SIZE
             "confidence_threshold": 0.45,
             "word_timestamps": False,
         },
@@ -200,7 +200,7 @@ class SpeechToText:
         """RMS-normalize to a consistent amplitude before Whisper inference."""
         rms = float(np.sqrt(np.mean(audio ** 2)))
         if rms < 1e-6:
-            return audio  # near-silence — don't amplify noise floor
+            return audio  # near-silence - don't amplify noise floor
         gain = min(_RMS_TARGET / rms, _RMS_MAX_GAIN)
         return np.clip(audio * gain, -1.0, 1.0)
 
@@ -225,7 +225,7 @@ class SpeechToText:
             callback: Called with (transcript, confidence) after each recognised utterance.
                       Not used when on_utterance_flushed is provided.
             mode: Optional STT mode override ("wake" or "command").
-            on_speech_onset: Zero-argument callable fired at VAD utterance onset — before
+            on_speech_onset: Zero-argument callable fired at VAD utterance onset - before
                              Whisper transcription.  Use for instant barge-in interruption.
             on_utterance_flushed: Optional callable(audio_data: np.ndarray).  When set,
                              called with the raw float32 audio instead of submitting to the

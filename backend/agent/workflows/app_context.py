@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 # (app_tag, normalized_command_fragment) → hotkey list for press_hotkey()
 # ---------------------------------------------------------------------------
 # Each value is either:
-#   list[str]  — passed directly to press_hotkey(*keys)
-#   str        — a single key passed to press_key(key)
+#   list[str]  - passed directly to press_hotkey(*keys)
+#   str        - a single key passed to press_key(key)
 
 APP_COMMAND_MAP: dict[tuple[str, str], list[str]] = {
     # ---- Browser ----

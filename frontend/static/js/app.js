@@ -94,7 +94,7 @@ function startSttWatchdog() {
             return;
         }
 
-        // Don't kill STT mid-utterance — user is actively speaking a command.
+        // Don't kill STT mid-utterance - user is actively speaking a command.
         if (state.listeningForCommand) {
             noteSttActivity();
             return;
@@ -132,7 +132,7 @@ function initSpeechRecognition() {
         if (!transcript) return;
         const isStopPhrase = isTtsInterruptPhrase(transcript);
 
-        // Ignore window (post-TTS echo flush) — stop phrases always pass through.
+        // Ignore window (post-TTS echo flush) - stop phrases always pass through.
         if (Date.now() < state.ignoreResultsUntil && !isStopPhrase) {
             return;
         }
@@ -140,7 +140,7 @@ function initSpeechRecognition() {
         noteSttVisualActivity(recognized.isFinal ? 'final' : 'interim', transcript);
 
         if (isStopPhrase && shouldHandleTtsInterruptNow()) {
-            // Only skip if TTS is confirmed not playing — prevents echo suppression
+            // Only skip if TTS is confirmed not playing - prevents echo suppression
             // from swallowing legitimate stop commands during multi-chunk playback.
             if (isRecentTtsStopActive() && !isTtsPlaybackActive()) {
                 console.log('[STT] Duplicate stop phrase after recent stop, ignoring:', transcript);
@@ -155,7 +155,7 @@ function initSpeechRecognition() {
             return;
         }
 
-        // TTS already stopped recently — swallow duplicate stop phrase so it doesn't
+        // TTS already stopped recently - swallow duplicate stop phrase so it doesn't
         // fall through and get processed as a regular command.
         if (isStopPhrase && isRecentTtsStopActive()) {
             recoverVoiceStateAfterTtsStop();
@@ -201,7 +201,7 @@ function initSpeechRecognition() {
                 const queuedTranscript = appendCommandFinalTranscript(recognized.finalTranscript);
                 state.pendingCommandTranscript = queuedTranscript;
                 state.pendingCommandQueuedAt = Date.now();
-                flashVoiceStatus('Queued — will run after I finish speaking...');
+                flashVoiceStatus('Queued - will run after I finish speaking...');
                 console.log('[STT] Queued command during TTS:', queuedTranscript);
             } else if (transcript.length > 0 && !isWakeAckSuppressed()) {
                 // Skip during wake-ack: the ack is short and known, so flushing the
@@ -310,7 +310,7 @@ function initSpeechRecognition() {
         noteSttActivity();
         noteSttVisualActivity('start');
         _sttRestartAttempts = 0;
-        // Clear the reset-pending flag here too — abort() on a recreated instance
+        // Clear the reset-pending flag here too - abort() on a recreated instance
         // nulls the old handlers, so neither onend nor onerror fires to clear it.
         // If we don't clear here, a silent user keeps the flag stuck and the
         // watchdog skips forever, leading to a "wedged" STT.
@@ -328,15 +328,15 @@ function initSpeechRecognition() {
             listeningForCommand: state.listeningForCommand
         });
         if (event.error === 'not-allowed') {
-            // True permission denial — user must re-grant in browser settings.
-            flashVoiceStatus('Microphone permission denied — check browser settings');
+            // True permission denial - user must re-grant in browser settings.
+            flashVoiceStatus('Microphone permission denied - check browser settings');
             state.fridayListening = false;
             state.listeningForCommand = false;
             return;
         }
         if (event.error === 'audio-capture' || event.error === 'interrupted') {
             // Transient on Windows: audio device switch, TTS conflict, another app grabbed mic.
-            // Retry — do NOT permanently kill listening state.
+            // Retry - do NOT permanently kill listening state.
             flashVoiceStatus('Microphone briefly unavailable, retrying...');
             scheduleRecognitionRestart(`error:${event.error}`, { recreate: true });
             return;
@@ -346,13 +346,13 @@ function initSpeechRecognition() {
             return;
         }
         if (event.error === 'network') {
-            console.warn('[STT] Network error — Web Speech API unavailable.');
+            console.warn('[STT] Network error - Web Speech API unavailable.');
             flashVoiceStatus('Voice network error. Reconnecting...');
             scheduleRecognitionRestart('error:network', { recreate: true });
             return;
         }
         // 'aborted' with recognitionResetPending = intentional abort from scheduleRecognitionRestart
-        // or resetRecognitionAfterTtsStop — onend will handle the restart, skip here.
+        // or resetRecognitionAfterTtsStop - onend will handle the restart, skip here.
         if (event.error !== 'aborted' || !state.recognitionResetPending) {
             scheduleRecognitionRestart(`error:${event.error || 'unknown'}`, { recreate: true });
         }
@@ -362,7 +362,7 @@ function initSpeechRecognition() {
         noteSttActivity();
         const wasResetPending = state.recognitionResetPending;
         state.recognitionResetPending = false;
-        // Natural end or intentional abort — clear backoff so routine cycling stays fast.
+        // Natural end or intentional abort - clear backoff so routine cycling stays fast.
         _sttRestartAttempts = 0;
         console.log('Recognition ended, fridayListening:', state.fridayListening, 'listeningForCommand:', state.listeningForCommand);
         logClientEvent('debug', 'stt_end', {

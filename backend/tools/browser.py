@@ -6,7 +6,7 @@ Protocol (CDP) using Playwright's `connect_over_cdp()`.  The browser must be
 started with --remote-debugging-port=9222 (or the value of BROWSER_CDP_PORT).
 
 If playwright is not installed, or no browser session is reachable, every
-function returns {"success": False, "error": "<reason>"} — the caller falls
+function returns {"success": False, "error": "<reason>"} - the caller falls
 back to OCR-based automation automatically.
 
 Usage:
@@ -54,7 +54,7 @@ def _get_browser():
         from playwright.sync_api import sync_playwright
     except ImportError:
         raise RuntimeError(
-            "playwright is not installed — run: pip install playwright && playwright install chromium"
+            "playwright is not installed - run: pip install playwright && playwright install chromium"
         )
 
     if _playwright_instance is None:
@@ -82,7 +82,7 @@ def _active_page():
     browser = _get_browser()
     contexts = browser.contexts
     if not contexts:
-        raise RuntimeError("No browser contexts found — is the browser open?")
+        raise RuntimeError("No browser contexts found - is the browser open?")
     pages = contexts[0].pages
     if not pages:
         raise RuntimeError("No pages open in the browser context")
@@ -258,7 +258,7 @@ def browser_run_js(script: str) -> dict[str, Any]:
     """
     Execute JavaScript in the active page and return the result.
 
-    This is a power-user tool — the dispatcher requires write-token confirmation
+    This is a power-user tool - the dispatcher requires write-token confirmation
     before running it.
     """
     if not script or not script.strip():

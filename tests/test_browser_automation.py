@@ -1,7 +1,7 @@
 """
 DOM / CDP browser automation tests.
 
-All Playwright interactions are mocked — no real browser required.
+All Playwright interactions are mocked - no real browser required.
 Tests cover: tool registration, dispatcher routing, intent routing,
 argument parsing, fallback when playwright is missing, and schema validation.
 """

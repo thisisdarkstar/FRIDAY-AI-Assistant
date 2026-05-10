@@ -88,7 +88,7 @@ def _validate_path(
         if segment in resolved_lower:
             return False, f"Access to system directory is not allowed.", None
 
-    # Whitelist check — must be inside at least one safe root.
+    # Whitelist check - must be inside at least one safe root.
     safe_roots = _safe_roots()
     in_safe_root = any(
         resolved == root or resolved.is_relative_to(root)

@@ -1,5 +1,5 @@
 """
-ToolDispatcher — standardized orchestration layer for FRIDAY tool execution.
+ToolDispatcher - standardized orchestration layer for FRIDAY tool execution.
 
 Problem it solves:
     Previously, FridayAgent manualy handled tool execution via massive if/elif

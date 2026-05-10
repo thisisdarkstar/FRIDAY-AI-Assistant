@@ -160,7 +160,7 @@ class TestCodingAgentUnit:
     def test_detect_mode(self, agent, query, expected):
         assert agent.detect_mode(query) == expected
 
-    # Language detection — original languages
+    # Language detection - original languages
     @pytest.mark.parametrize("query,expected", [
         ("write a python script", "python"),
         ("create a javascript function", "javascript"),
@@ -176,7 +176,7 @@ class TestCodingAgentUnit:
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._detect_language(query) == expected
 
-    # Language detection — extended languages
+    # Language detection - extended languages
     @pytest.mark.parametrize("query,expected", [
         ("write a java class to sort a list",         "java"),
         ("build a java program to parse xml",         "java"),
@@ -203,7 +203,7 @@ class TestCodingAgentUnit:
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._detect_language(query) == expected
 
-    # c/c++/c# disambiguation — "c" must not shadow longer names
+    # c/c++/c# disambiguation - "c" must not shadow longer names
     @pytest.mark.parametrize("query,expected", [
         ("write a c++ sorting algorithm",   "cpp"),
         ("build a c# web api project",      "csharp"),
@@ -270,7 +270,7 @@ class TestCodingAgentUnit:
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._parse_dependencies(md) == expected
 
-    # Lang ext mapping — original languages
+    # Lang ext mapping - original languages
     @pytest.mark.parametrize("lang,ext", [
         ("python", "py"),
         ("javascript", "js"),
@@ -283,7 +283,7 @@ class TestCodingAgentUnit:
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._lang_ext(lang) == ext
 
-    # Lang ext mapping — extended languages
+    # Lang ext mapping - extended languages
     @pytest.mark.parametrize("lang,ext", [
         ("java",       "java"),
         ("c",          "c"),
@@ -353,7 +353,7 @@ class TestCodingAgentUnit:
 
 
 # ---------------------------------------------------------------------------
-# Intent routing — code intent reaches _handle_code (no LLM needed)
+# Intent routing - code intent reaches _handle_code (no LLM needed)
 # ---------------------------------------------------------------------------
 
 class TestCodeIntentRouting:
@@ -395,7 +395,7 @@ class TestCodeIntentRouting:
 
 class TestExecuteCode:
     """Tests for execute_code() routing, generate-only short-circuit, and alias
-    normalisation. No LLM required — exercises the execution layer directly."""
+    normalisation. No LLM required - exercises the execution layer directly."""
 
     # --- Python (always available) ---
     def test_python_hello_world(self):
@@ -469,7 +469,7 @@ class TestExecuteCode:
         assert r["success"]
         assert "generate-only" in (r.get("output") or "").lower()
 
-    # --- Missing runtime — graceful failure ---
+    # --- Missing runtime - graceful failure ---
     @pytest.mark.parametrize("lang", ["go", "ruby", "php", "c", "cpp", "rust", "csharp"])
     def test_missing_runtime_fails_gracefully(self, lang):
         from backend.tools.code import execute_code
@@ -481,7 +481,7 @@ class TestExecuteCode:
         }
         binary = compiler_map.get(lang, lang)
         if shutil.which(binary):
-            pytest.skip(f"{binary} is installed — skipping missing-runtime test")
+            pytest.skip(f"{binary} is installed - skipping missing-runtime test")
         r = execute_code("// test", lang)
         assert not r["success"]
         assert r.get("error")  # must provide a human-readable reason

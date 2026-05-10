@@ -1,16 +1,16 @@
 """
 Coding-specific LLM configuration for FRIDAY's hybrid coding tool.
 
-Reads CODING_* env vars — independent from the main LLM_* config so you can
+Reads CODING_* env vars - independent from the main LLM_* config so you can
 run a fast model for intent/chat and a code-capable model for generation.
 
 Falls back to LLM_* values when CODING_* vars are not set.
 
 Supported providers:
-  local            — LM Studio or Ollama via OpenAI-compatible endpoint
-  openai           — OpenAI API (gpt-4o, gpt-4o-mini, etc.)
-  gemini           — Google Gemini via its OpenAI-compatible endpoint
-  openai_compatible — Any custom OpenAI-compatible API
+  local            - LM Studio or Ollama via OpenAI-compatible endpoint
+  openai           - OpenAI API (gpt-4o, gpt-4o-mini, etc.)
+  gemini           - Google Gemini via its OpenAI-compatible endpoint
+  openai_compatible - Any custom OpenAI-compatible API
 """
 
 from __future__ import annotations
@@ -136,7 +136,7 @@ class CodingConfig:
             return _GEMINI_ENDPOINT
         if self._provider in ("local", "openai_compatible"):
             return self._DEFAULT_LOCAL_ENDPOINT
-        return ""  # OpenAI — library uses its default
+        return ""  # OpenAI - library uses its default
 
     @property
     def temperature(self) -> float:

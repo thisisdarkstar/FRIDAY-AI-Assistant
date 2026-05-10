@@ -382,7 +382,7 @@ CAPABILITY_PREFIXES = (
     "what things can you",
 )
 
-# General knowledge / factual starters — routes to conversational_query, avoids LLM call
+# General knowledge / factual starters - routes to conversational_query, avoids LLM call
 # Note: "explain" and "tell me about" are caught earlier by CONVERSATIONAL_REFERENCE_PATTERNS
 GENERAL_PROMPT_PREFIXES = (
     "what is ", "what are ", "what was ", "what were ",
@@ -819,7 +819,7 @@ def _classify_general_guard(prompt_text: str) -> List[str]:
             tail = re.sub(r"\b(?:boss|friday|please)\b", "", tail).strip()
             if not tail or tail in ("for me", "today", "right now", "now"):
                 return [f"capability_query {prompt_text}"]
-            break  # matched a prefix but tail was specific — fall through
+            break  # matched a prefix but tail was specific - fall through
 
     # General knowledge/factual starters → conversational_query (general)
     if prompt_text.startswith(GENERAL_PROMPT_PREFIXES):
@@ -1178,7 +1178,7 @@ def _loads_llm_json(text: str) -> Any | None:
     if not cleaned:
         return None
 
-    # Balanced extractor first — handles trailing junk like `}"` or `)"]}` that
+    # Balanced extractor first - handles trailing junk like `}"` or `)"]}` that
     # the 1.5B model sometimes appends after the closing brace.
     balanced = _extract_balanced_json(cleaned)
     candidates = [balanced] if balanced else []

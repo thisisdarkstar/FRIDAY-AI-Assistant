@@ -1,5 +1,5 @@
 """
-LLM brain integration test — direct intent classification via qwen.
+LLM brain integration test - direct intent classification via qwen.
 
 Tests the updated preamble + FEWSHOTS by calling the LLM directly, without
 going through the deterministic intent router. Each test sends the full system
@@ -15,23 +15,23 @@ Coverage
  1. Chat / Capability
  2. Open / Close App
  3. Open URL
- 4. Window — tab management
- 5. Window — app window control
+ 4. Window - tab management
+ 5. Window - app window control
  6. Screenshot (take, describe, list, open latest)
  7. Realtime search (generic, image, file, result navigation)
  8. Explicit search (google, bing, youtube)
  9. Weather
-10. System — audio (mute, unmute, volume)
-11. System — display (brightness)
-12. System — power (shutdown, restart, lock, sleep, hibernate)
-13. System — info (battery, cpu, disk, memory, time)
+10. System - audio (mute, unmute, volume)
+11. System - display (brightness)
+12. System - power (shutdown, restart, lock, sleep, hibernate)
+13. System - info (battery, cpu, disk, memory, time)
 14. Reminders (set, timer, list, cancel)
 15. Memory recall (recent, topic search)
 16. Clipboard (read, write, history)
 17. Files (list directories, create folder)
-18. Automation — hotkeys and key presses
-19. Automation — typing (literal and generative)
-20. Automation — mouse (click, scroll, find-and-click)
+18. Automation - hotkeys and key presses
+19. Automation - typing (literal and generative)
+20. Automation - mouse (click, scroll, find-and-click)
 21. Code (generate, paste-in-place)
 22. Content generation
 23. Download
@@ -43,7 +43,7 @@ Scoring notes
 must_have    : all tokens must appear in the lowercased combined action string
 must_not_have: none of these tokens may appear
 Actions that echo the user query in the response text (e.g. `general <query>`)
-are handled correctly — only the action *prefix* is checked for forbidden tokens,
+are handled correctly - only the action *prefix* is checked for forbidden tokens,
 not quoted content within a general/chat response.
 
 Skip condition
@@ -280,7 +280,7 @@ class TestOpenUrl:
 
 
 # ---------------------------------------------------------------------------
-# 4. Window — tab management
+# 4. Window - tab management
 # ---------------------------------------------------------------------------
 
 class TestWindowTab:
@@ -315,7 +315,7 @@ class TestWindowTab:
 
 
 # ---------------------------------------------------------------------------
-# 5. Window — app window control
+# 5. Window - app window control
 # ---------------------------------------------------------------------------
 
 class TestWindowApp:
@@ -329,7 +329,7 @@ class TestWindowApp:
         _assert_intent(actions, ["window", "maximize"], ["general"], "maximize the window")
 
     def test_switch_to_app_polite(self, llm, base_messages):
-        # 1.5b model may use open_app instead of window for switching — accept either
+        # 1.5b model may use open_app instead of window for switching - accept either
         actions = _classify(llm, base_messages, "could you switch to chrome")
         _assert_intent(actions, ["chrome"], ["general"], "could you switch to chrome")
 
@@ -419,7 +419,7 @@ class TestRealtimeSearch:
 class TestExplicitSearch:
 
     def test_google_search(self, llm, base_messages):
-        # 1.5b model may normalize to "realtime search" — just verify it routes to search
+        # 1.5b model may normalize to "realtime search" - just verify it routes to search
         actions = _classify(llm, base_messages, "google search python")
         _assert_intent(actions, ["search", "python"], ["general"], "google search python")
 
@@ -432,7 +432,7 @@ class TestExplicitSearch:
         _assert_intent(actions, ["youtube", "search", "lofi"], ["realtime", "general"], "youtube search lofi beats")
 
     def test_youtube_search_funny(self, llm, base_messages):
-        # model may add "realtime" prefix — verify youtube + search content is present
+        # model may add "realtime" prefix - verify youtube + search content is present
         actions = _classify(llm, base_messages, "search youtube funny cats")
         _assert_intent(actions, ["youtube", "search"], ["general"], "search youtube funny cats")
 
@@ -465,7 +465,7 @@ class TestWeather:
 
 
 # ---------------------------------------------------------------------------
-# 10. System — audio
+# 10. System - audio
 # ---------------------------------------------------------------------------
 
 class TestSystemAudio:
@@ -484,7 +484,7 @@ class TestSystemAudio:
 
     def test_unmute_the_sound(self, llm, base_messages):
         actions = _classify(llm, base_messages, "unmute the sound")
-        # "mute_audio" is a substring of "unmute_audio" — only check unmute, not forbidden mute
+        # "mute_audio" is a substring of "unmute_audio" - only check unmute, not forbidden mute
         _assert_intent(actions, ["unmute_audio"], ["general"], "unmute the sound")
 
     def test_volume_increase(self, llm, base_messages):
@@ -505,13 +505,13 @@ class TestSystemAudio:
 
 
 # ---------------------------------------------------------------------------
-# 11. System — display
+# 11. System - display
 # ---------------------------------------------------------------------------
 
 class TestSystemDisplay:
 
     def test_brightness_decrease(self, llm, base_messages):
-        # "lower brightness" is correctly interpreted as decrease or adjust to 0 — accept either
+        # "lower brightness" is correctly interpreted as decrease or adjust to 0 - accept either
         actions = _classify(llm, base_messages, "lower the brightness")
         _assert_intent(actions, ["brightness"], ["general"], "lower the brightness")
 
@@ -525,7 +525,7 @@ class TestSystemDisplay:
 
 
 # ---------------------------------------------------------------------------
-# 12. System — power
+# 12. System - power
 # ---------------------------------------------------------------------------
 
 class TestSystemPower:
@@ -564,7 +564,7 @@ class TestSystemPower:
 
 
 # ---------------------------------------------------------------------------
-# 13. System — info
+# 13. System - info
 # ---------------------------------------------------------------------------
 
 class TestSystemInfo:
@@ -605,7 +605,7 @@ class TestReminders:
         _assert_intent(actions, ["reminder", "set"], ["general"], "remind me to take my medicine at 9pm")
 
     def test_reminder_set_alarm(self, llm, base_messages):
-        # model may use set_alarm or reminder set — both indicate correct alarm intent
+        # model may use set_alarm or reminder set - both indicate correct alarm intent
         actions = _classify(llm, base_messages, "set an alarm for 7am tomorrow")
         _assert_intent(actions, ["reminder"], ["general"], "set an alarm for 7am tomorrow")
 
@@ -614,12 +614,12 @@ class TestReminders:
         _assert_intent(actions, ["reminder", "set"], ["general"], "remind me to call John in 30 minutes")
 
     def test_timer_set(self, llm, base_messages):
-        # 1.5b may use "system set_timer" instead of "reminder set_timer" — check params
+        # 1.5b may use "system set_timer" instead of "reminder set_timer" - check params
         actions = _classify(llm, base_messages, "set a timer for 5 minutes")
         _assert_intent(actions, ["set_timer", "5"], ["general"], "set a timer for 5 minutes")
 
     def test_timer_start(self, llm, base_messages):
-        # same — check that timer intent + duration is extracted correctly
+        # same - check that timer intent + duration is extracted correctly
         actions = _classify(llm, base_messages, "start a 10 minute timer")
         _assert_intent(actions, ["set_timer", "10"], ["general"], "start a 10 minute timer")
 
@@ -685,7 +685,7 @@ class TestClipboard:
         _assert_intent(actions, ["clipboard", "read"], ["general"], "read my clipboard")
 
     def test_clipboard_read_whats_on(self, llm, base_messages):
-        # 1.5b may return "clipboard history" — accept any clipboard routing for this phrasing
+        # 1.5b may return "clipboard history" - accept any clipboard routing for this phrasing
         actions = _classify(llm, base_messages, "what's on my clipboard")
         _assert_intent(actions, ["clipboard"], ["general"], "what's on my clipboard")
 
@@ -717,12 +717,12 @@ class TestFiles:
         _assert_intent(actions, ["files", "list", "downloads"], ["general"], "list my downloads")
 
     def test_files_list_documents(self, llm, base_messages):
-        # 1.5b may drop "files" prefix — check action type + directory name
+        # 1.5b may drop "files" prefix - check action type + directory name
         actions = _classify(llm, base_messages, "show files in documents")
         _assert_intent(actions, ["list", "documents"], ["general"], "show files in documents")
 
     def test_files_list_desktop(self, llm, base_messages):
-        # "what's on my desktop" may confuse with system_info disk — use direct phrasing
+        # "what's on my desktop" may confuse with system_info disk - use direct phrasing
         actions = _classify(llm, base_messages, "list desktop files")
         _assert_intent(actions, ["list", "desktop"], ["general"], "list desktop files")
 
@@ -731,13 +731,13 @@ class TestFiles:
         _assert_intent(actions, ["list", "picture"], ["general"], "list my pictures folder")
 
     def test_files_create_folder(self, llm, base_messages):
-        # 1.5b may return "create_folder" without "files" prefix — check intent + name
+        # 1.5b may return "create_folder" without "files" prefix - check intent + name
         actions = _classify(llm, base_messages, "create folder my project")
         _assert_intent(actions, ["folder", "project"], ["general"], "create folder my project")
 
 
 # ---------------------------------------------------------------------------
-# 18. Automation — hotkeys and key presses
+# 18. Automation - hotkeys and key presses
 # ---------------------------------------------------------------------------
 
 class TestAutomationHotkeys:
@@ -780,7 +780,7 @@ class TestAutomationHotkeys:
 
 
 # ---------------------------------------------------------------------------
-# 19. Automation — typing
+# 19. Automation - typing
 # ---------------------------------------------------------------------------
 
 class TestAutomationTyping:
@@ -804,7 +804,7 @@ class TestAutomationTyping:
         _assert_intent(actions, ["type_generate"], ["type_text", "content"], "type a short paragraph about climate change")
 
     def test_type_generate_here(self, llm, base_messages):
-        # "here" signals in-place generation — model may route to type_generate or content
+        # "here" signals in-place generation - model may route to type_generate or content
         actions = _classify(llm, base_messages, "write a leave application here")
         _assert_intent(actions, ["leave"], ["type_text", "general"], "write a leave application here")
 
@@ -822,7 +822,7 @@ class TestAutomationTyping:
 
 
 # ---------------------------------------------------------------------------
-# 20. Automation — mouse
+# 20. Automation - mouse
 # ---------------------------------------------------------------------------
 
 class TestAutomationMouse:
@@ -943,7 +943,7 @@ class TestMultiIntent:
 
 
 # ---------------------------------------------------------------------------
-# 24. Adversarial — must route to general, NOT trigger an action
+# 24. Adversarial - must route to general, NOT trigger an action
 # ---------------------------------------------------------------------------
 
 class TestAdversarial:
@@ -978,7 +978,7 @@ class TestAdversarial:
         _assert_intent(actions, ["general"], ["open_app"], "can you tell me what happens when I say open chrome")
 
     def test_past_tense_screenshot(self, llm, base_messages):
-        # Model echoes the query in "general <text>" — only fail if it tries to execute the action
+        # Model echoes the query in "general <text>" - only fail if it tries to execute the action
         actions = _classify(llm, base_messages, "I was thinking about taking a screenshot earlier")
         _assert_intent(actions, ["general"], ["screenshot take", "take_screenshot"], "I was thinking about taking a screenshot earlier")
 

@@ -35,7 +35,7 @@ ACTION_SINGLE_WORDS = frozenset({
     "chrome",
     "edge",
     "camera",
-    # GUI automation — bare commands that stand alone
+    # GUI automation - bare commands that stand alone
     "click",
     "type",
     "scroll",
@@ -182,7 +182,7 @@ FRIDAY_SLEEP_PHRASES = frozenset({
     "go back to sleep", "goodnight", "good night", "friday goodnight",
     "goodnight friday", "sleep now", "go to sleep now", "time to sleep",
     "friday go to sleep now", "go back to sleep friday",
-    # "go to sleep friday" — user appends friday at the end
+    # "go to sleep friday" - user appends friday at the end
     "go to sleep friday", "go to sleep now friday", "goodnight friday now",
     "time to sleep friday", "sleep now friday",
     "stand by", "friday stand by", "stand by friday",

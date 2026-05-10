@@ -252,7 +252,7 @@ def restore_on_startup() -> int:
             continue
 
         if fire_at <= now:
-            # Missed while offline — fire immediately with a note
+            # Missed while offline - fire immediately with a note
             msg = f"[Missed] {r['message']}"
             timer = threading.Timer(2, _fire_reminder, args=(r["id"], msg))
         else:

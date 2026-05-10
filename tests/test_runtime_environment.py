@@ -209,9 +209,9 @@ def test_frontend_voice_stays_awake_and_preserves_tts_queue() -> None:
     assert "state.listeningForCommand = true;" in app_js
     assert "Listening for next command" in app_js
     assert "recognized.finalTranscript.length >= 2" in app_js
-    assert "Queued — will run after I finish speaking" in transcript_js
+    assert "Queued - will run after I finish speaking" in transcript_js
     assert "Executing queued command after TTS" in tts_js
-    assert "Discarding queued command — identified as TTS echo" in tts_js
+    assert "Discarding queued command - identified as TTS echo" in tts_js
 
 
 def test_frontend_buffers_split_command_transcripts() -> None:

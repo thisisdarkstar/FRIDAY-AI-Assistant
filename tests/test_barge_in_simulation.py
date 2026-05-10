@@ -170,7 +170,7 @@ class BargeInWhileTtsPlayingTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             data = response.get_json()
             self.assertTrue(data["success"])
-            # stop_current must NOT have been called — it was a confirmation reply
+            # stop_current must NOT have been called - it was a confirmation reply
             mock_stop.assert_not_called()
             fake_agent.process_envelope.assert_called_once_with("stop", source="voice")
         finally:

@@ -19,7 +19,7 @@ async function _primeNonDuckingMicCapture() {
             audio: NON_DUCKING_MIC_CONSTRAINTS
         });
         stream.getTracks().forEach(t => t.stop());
-    } catch (_) { /* permission denied or not supported — silently skip */ }
+    } catch (_) { /* permission denied or not supported - silently skip */ }
 }
 
 function speakText(text, options = {}) {
@@ -329,7 +329,7 @@ async function startInterruptSpeechMonitor() {
 
         if (consecutiveSpeechFrames >= requiredFrames) {
             consecutiveSpeechFrames = 0;
-            console.log('[STT] Energy barge-in: voice detected during TTS — pausing to verify phrase');
+            console.log('[STT] Energy barge-in: voice detected during TTS - pausing to verify phrase');
             flashVoiceStatus('Listening...');
             state.ttsState.bargeInActive = true;
             requestTtsBargeIn(2500);
@@ -469,7 +469,7 @@ async function _pollTtsOnce() {
             if (queued && state.listeningForCommand && !isRecentTtsStopActive() && queuedAgeMs < 15000) {
                 const echoRef = state.recentTtsStop.echoReferenceText || _ttsSpokenBuffer;
                 if (echoRef && isProbableTtsEchoLocal(queued, echoRef)) {
-                    console.log('[STT] Discarding queued command — identified as TTS echo:', queued);
+                    console.log('[STT] Discarding queued command - identified as TTS echo:', queued);
                     suppressPostTtsEcho(350);
                 } else {
                     console.log('[STT] Executing queued command after TTS:', queued);

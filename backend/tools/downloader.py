@@ -107,7 +107,7 @@ def _extract_extension(value: Optional[str]) -> Optional[str]:
         return None
     parsed = value.lower().strip()
     # If the value looks like a URL path (contains separators), extract just the basename
-    # before looking for an extension — otherwise "/report" returns "/report" instead of None.
+    # before looking for an extension - otherwise "/report" returns "/report" instead of None.
     if "/" in parsed or "\\" in parsed:
         basename = parsed.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
         if "." not in basename:

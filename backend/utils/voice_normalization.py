@@ -80,7 +80,7 @@ VOICE_ONLY_CORRECTIONS = {
     # Indian English mishears for "scroll"
     "scrol ": "scroll ",
     "skrol ": "scroll ",
-    # Whisper mishears for "paste here" — "pest hair", "best hair", "pest here"
+    # Whisper mishears for "paste here" - "pest hair", "best hair", "pest here"
     "pest hair": "paste here",
     "best hair": "paste here",
     "pest here": "paste here",

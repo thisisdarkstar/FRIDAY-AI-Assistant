@@ -70,7 +70,7 @@ class TTSUtilityTests(unittest.TestCase):
         )
 
     def test_prepare_text_for_tts_summarizes_saved_code_output(self):
-        text = "Done — saved to `app.js`.\n\n```js\nconsole.log('hi')\n```"
+        text = "Done - saved to `app.js`.\n\n```js\nconsole.log('hi')\n```"
         self.assertEqual(
             prepare_text_for_tts(text),
             "Done. I have generated the code and saved the file.",

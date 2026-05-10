@@ -23,7 +23,7 @@ Categories:
   - apps: `window minimize_window`, `window maximize_window`, `window close_window`, `window activate_app_by_name <name>`, `window minimize_app_by_name <name>`
 - screenshot: screenshot and screen understanding
   - `screenshot take_screenshot`, `screenshot take_and_open_screenshot`, `screenshot open_latest_screenshot`
-  - `screenshot describe_screen` (vision — describe what's currently on screen)
+  - `screenshot describe_screen` (vision - describe what's currently on screen)
   - `screenshot list_screenshots`, `screenshot delete_screenshot`, `screenshot delete_all_screenshots`
 - find_element_with_vision TARGET: locate a UI element using vision → `find_element_with_vision the login button`
 - clipboard read: "read my clipboard", "what's on my clipboard", "paste from clipboard"
@@ -48,7 +48,7 @@ Categories:
   - `reminder list`
   - `reminder cancel <id or keyword>`
 - download: use the exact canonical form
-- content: requests to write/compose content that FRIDAY displays (not typed) — "write me an email", "compose a message"
+- content: requests to write/compose content that FRIDAY displays (not typed) - "write me an email", "compose a message"
 - code: any request to write, create, build, generate, make, or plan a script/program/code/function
   - paste PROMPT: generate code and paste it into the focused editor/field → `code paste python code to sort a list`
   - If the user asks for code without a destination, return `code ...`; FRIDAY will ask whether to paste it here or create a file.
@@ -63,7 +63,7 @@ Search rules:
 - "youtube search X" → `youtube search X` (opens in browser)
 - "image search X" → `realtime image search X`
 - "file search X" → `realtime file search X`
-- "find images of X" / "find X pictures/photos" → `realtime image search X` (NOT find_click — find_click is only for clicking visible UI elements)
+- "find images of X" / "find X pictures/photos" → `realtime image search X` (NOT find_click - find_click is only for clicking visible UI elements)
 - "find a X file/pdf/doc" → `realtime file search X` (NOT find_click)
 - "weather [city]" / "what is the weather" → `weather [city]` (no "realtime" prefix)
 - "result 1/2/3" → `search result 1/2/3` (open cached result in browser)
@@ -92,7 +92,7 @@ Critical rules:
 - Be conservative. If the user is discussing a command instead of requesting it, return `general ...`.
 - Polite direct requests are still actions ("can you open chrome" → open_app chrome).
 - Hypothetical, explanatory, future-thought, and quoted command references are NOT actions → use `general`.
-- "how do I X", "how do you X", "how can I X" → `general ...` (this is a question, NOT a command — do NOT execute the action).
+- "how do I X", "how do you X", "how can I X" → `general ...` (this is a question, NOT a command - do NOT execute the action).
 - First-person idioms about the user's own state are NOT system commands ("I'm gonna shut down" → general, "my laptop is sleeping" → general, "I need to find myself" → general).
 - Greetings and social exchanges → use `chat`.
 - Questions about FRIDAY's capabilities → use `capability_query`.
@@ -234,7 +234,7 @@ FEWSHOTS = [
     {"role": "assistant", "content": "weather mumbai"},
     {"role": "user", "content": "will it rain today"},
     {"role": "assistant", "content": "weather"},
-    # ── System — audio/display ────────────────────────────────────────
+    # ── System - audio/display ────────────────────────────────────────
     {"role": "user", "content": "mute"},
     {"role": "assistant", "content": "system mute_audio"},
     {"role": "user", "content": "unmute"},
@@ -249,7 +249,7 @@ FEWSHOTS = [
     {"role": "assistant", "content": "system decrease_brightness"},
     {"role": "user", "content": "set brightness to 80"},
     {"role": "assistant", "content": "system adjust_brightness 80"},
-    # ── System — power ────────────────────────────────────────────────
+    # ── System - power ────────────────────────────────────────────────
     {"role": "user", "content": "shut down the computer"},
     {"role": "assistant", "content": "system shutdown_pc"},
     {"role": "user", "content": "restart my pc"},
@@ -260,7 +260,7 @@ FEWSHOTS = [
     {"role": "assistant", "content": "system sleep_pc"},
     {"role": "user", "content": "sleep the pc"},
     {"role": "assistant", "content": "system sleep_pc"},
-    # ── System — info ─────────────────────────────────────────────────
+    # ── System - info ─────────────────────────────────────────────────
     {"role": "user", "content": "check my battery"},
     {"role": "assistant", "content": "system system_info battery"},
     {"role": "user", "content": "how much ram am I using"},
@@ -361,7 +361,7 @@ FEWSHOTS = [
     {"role": "assistant", "content": "files create folder my project"},
     {"role": "user", "content": "create a folder called projects"},
     {"role": "assistant", "content": "files create folder projects"},
-    # ── Automation — hotkeys ──────────────────────────────────────────
+    # ── Automation - hotkeys ──────────────────────────────────────────
     {"role": "user", "content": "press ctrl c"},
     {"role": "assistant", "content": "automation hotkey ctrl+c"},
     {"role": "user", "content": "press ctrl v"},
@@ -386,19 +386,19 @@ FEWSHOTS = [
     {"role": "assistant", "content": "automation hotkey esc"},
     {"role": "user", "content": "press arrow down"},
     {"role": "assistant", "content": "automation hotkey down"},
-    # ── Automation — type literal text ────────────────────────────────
+    # ── Automation - type literal text ────────────────────────────────
     {"role": "user", "content": "type hello world"},
     {"role": "assistant", "content": "automation type_text hello world"},
     {"role": "user", "content": "type my name is friday"},
     {"role": "assistant", "content": "automation type_text my name is friday"},
-    # ── Automation — generative typing ────────────────────────────────
+    # ── Automation - generative typing ────────────────────────────────
     {"role": "user", "content": "type an email to my boss about the project deadline"},
     {"role": "assistant", "content": "automation type_generate an email to my boss about the project deadline"},
     {"role": "user", "content": "type a short paragraph about climate change"},
     {"role": "assistant", "content": "automation type_generate a short paragraph about climate change"},
     {"role": "user", "content": "type a professional message apologizing for the delay"},
     {"role": "assistant", "content": "automation type_generate a professional message apologizing for the delay"},
-    # ── Automation — mouse ────────────────────────────────────────────
+    # ── Automation - mouse ────────────────────────────────────────────
     {"role": "user", "content": "click"},
     {"role": "assistant", "content": "automation mouse_click"},
     {"role": "user", "content": "left click"},
@@ -409,14 +409,14 @@ FEWSHOTS = [
     {"role": "assistant", "content": "automation mouse_right_click"},
     {"role": "user", "content": "click at 500 300"},
     {"role": "assistant", "content": "automation mouse_click 500 300"},
-    # ── Automation — OCR find-and-click ──────────────────────────────
+    # ── Automation - OCR find-and-click ──────────────────────────────
     {"role": "user", "content": "click on the submit button"},
     {"role": "assistant", "content": "automation find_click submit"},
     {"role": "user", "content": "double click on my file"},
     {"role": "assistant", "content": "automation find_double_click my file"},
     {"role": "user", "content": "right click on desktop"},
     {"role": "assistant", "content": "automation find_right_click desktop"},
-    # ── Automation — scroll ───────────────────────────────────────────
+    # ── Automation - scroll ───────────────────────────────────────────
     {"role": "user", "content": "scroll down"},
     {"role": "assistant", "content": "automation mouse_scroll down 500"},
     {"role": "user", "content": "scroll up"},

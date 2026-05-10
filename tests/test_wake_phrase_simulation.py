@@ -70,7 +70,7 @@ class WakeWordDetectionTests(unittest.TestCase):
     # ------------------------------------------------------------------ #
 
     def test_its_friday_not_wake(self):
-        # "it's friday" — calendar reference, not wake word
+        # "it's friday" - calendar reference, not wake word
         # After normalization apostrophe is removed → "its friday"
         # "friday" appears as a word token → this DOES trigger (by design).
         # Verify the current behaviour is consistent (not assertFalse).
@@ -79,7 +79,7 @@ class WakeWordDetectionTests(unittest.TestCase):
         self.assertTrue(result)
 
     def test_happy_friday_not_treated_as_wake(self):
-        # "happy friday" contains the word "friday" — detection fires by design.
+        # "happy friday" contains the word "friday" - detection fires by design.
         # Test documents that the word-boundary check is inclusive.
         self.assertTrue(contains_wake_word("happy friday", sensitivity=6))
 

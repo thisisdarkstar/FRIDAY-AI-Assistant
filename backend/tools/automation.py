@@ -327,6 +327,6 @@ def find_and_click(
             pyautogui.click(x, y)
         return {"success": True, "action": "find_click", **candidate}
     except ImportError:
-        return {"success": False, "error": "pytesseract not installed — run: pip install pytesseract"}
+        return {"success": False, "error": "pytesseract not installed - run: pip install pytesseract"}
     except Exception as e:
         return {"success": False, "error": str(e)}

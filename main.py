@@ -28,7 +28,7 @@ _voice_runtime = None
 
 
 # ---------------------------------------------------------------------------
-# LOGGING SETUP — must happen BEFORE any other imports
+# LOGGING SETUP - must happen BEFORE any other imports
 # ---------------------------------------------------------------------------
 _project_root = os.path.dirname(os.path.abspath(__file__))
 _log_file = configure_logging(log_file="friday.log", force=True)
@@ -325,7 +325,7 @@ def main():
 
 
     # ------------------------------------------------------------------
-    # STEP 4 — Conversation loop
+    # STEP 4 - Conversation loop
     # ------------------------------------------------------------------
     from backend.core.tts import stop as stop_tts
 
@@ -450,14 +450,14 @@ def main():
 
     def on_vad_speech_detected():
         """
-        Fired at VAD utterance *onset* — before Whisper transcription is ready.
+        Fired at VAD utterance *onset* - before Whisper transcription is ready.
 
         If TTS is currently playing we stop it immediately so the user can
         speak without waiting for the agent to finish talking.  The full
         transcription will still arrive via on_user_speech() a moment later.
         """
         if _state.is_speaking:
-            logger.info("[BargIn] VAD onset while speaking — stopping TTS immediately")
+            logger.info("[BargIn] VAD onset while speaking - stopping TTS immediately")
             stop_tts()
             _state.is_speaking = False
 

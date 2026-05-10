@@ -40,7 +40,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-# Singleton used only for availability checks — avoids repeated shutil.which() calls.
+# Singleton used only for availability checks - avoids repeated shutil.which() calls.
 _piper_check_singleton: PiperProvider | None = None
 
 
@@ -778,7 +778,7 @@ class SpeechManager:
         while not request.cancel_event.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                logger.warning("[TTS Playback] Completion event timed out — assuming finished")
+                logger.warning("[TTS Playback] Completion event timed out - assuming finished")
                 break
 
             event_seen = self._playback_complete_event.wait(timeout=min(0.5, remaining))

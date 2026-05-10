@@ -229,7 +229,7 @@ def dispatch_brain_detail(agent: Any, user_input: str, detail: Any, source: str 
     return agent._handle_with_llm(user_input, source=source), "llm_brain"
 
 
-# Pairs of actions that directly cancel each other out — if both are present,
+# Pairs of actions that directly cancel each other out - if both are present,
 # the result is a no-op and the user likely said something ambiguous.
 _CONTRADICTORY_ACTION_PAIRS: tuple[tuple[str, str], ...] = (
     ("browser_back", "browser_forward"),

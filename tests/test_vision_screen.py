@@ -1,7 +1,7 @@
 """
 Vision screen understanding tests.
 
-All LLM calls and PIL ImageGrab are mocked — no network access, no screen
+All LLM calls and PIL ImageGrab are mocked - no network access, no screen
 capture, no pyautogui needed.
 """
 

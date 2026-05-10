@@ -1,5 +1,5 @@
 """
-SessionMemory — unified in-session state manager for FRIDAY AI.
+SessionMemory - unified in-session state manager for FRIDAY AI.
 
 Problem it solves:
     Previously, chatbot.py maintained a rolling LLM context window (persisted to
@@ -58,18 +58,18 @@ class SessionMemory:
     Attributes
     ----------
     Conversational state (shared with FridayBot):
-        context_messages  — the sliding-window message list sent to the LLM
-        history           — full persistent conversation log
+        context_messages  - the sliding-window message list sent to the LLM
+        history           - full persistent conversation log
 
     Agent ephemeral state (shared with FridayAgent):
-        last_search_results        — most recent web-search result list
-        last_search_query          — query that produced the results
-        last_search_cursor         — pagination index into last_search_results
-        last_download_candidates   — most recent download candidate list
-        last_download_query        — query that produced the candidates
-        last_downloaded_path       — path of the most recently downloaded file
-        last_screenshot_path       — path of the most recently taken screenshot
-        last_source                — "text" | "voice" — how the last input arrived
+        last_search_results        - most recent web-search result list
+        last_search_query          - query that produced the results
+        last_search_cursor         - pagination index into last_search_results
+        last_download_candidates   - most recent download candidate list
+        last_download_query        - query that produced the candidates
+        last_downloaded_path       - path of the most recently downloaded file
+        last_screenshot_path       - path of the most recently taken screenshot
+        last_source                - "text" | "voice" - how the last input arrived
     """
 
     _instance: Optional["SessionMemory"] = None

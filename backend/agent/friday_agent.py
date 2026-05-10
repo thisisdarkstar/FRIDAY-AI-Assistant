@@ -108,7 +108,7 @@ _PARALLEL_SAFE_ACTIONS = frozenset({
 # Updated by process() for every meaningful response; used by READ_FULL_RESPONSE.
 _last_meaningful_response: str = ""
 
-# Short-term action context — tracks the last executed canonical action so that
+# Short-term action context - tracks the last executed canonical action so that
 # follow-up phrases like "here also" / "this too" can repeat the right action.
 # Schema: {"action": str, "at": float (epoch seconds)} or {}
 _last_action_context: dict = {}
@@ -896,15 +896,15 @@ class FridayAgent:
         Process user input and return a response.
 
         Pipeline:
-          1. Deterministic regex routing — fast, no LLM, handles the majority of commands.
-          2. Brain classification (model.py) — guarded deterministic + LLM semantic fallback.
+          1. Deterministic regex routing - fast, no LLM, handles the majority of commands.
+          2. Brain classification (model.py) - guarded deterministic + LLM semantic fallback.
              Routes by mode: greeting→chat, capability_query→capabilities list,
              conversational→chat, direct_command/multi→tool execution.
-          3. LLM handler — only for genuinely ambiguous queries that slipped through.
+          3. LLM handler - only for genuinely ambiguous queries that slipped through.
 
         Args:
             user_input: Raw user input string.
-            source: Input source, "text" or "voice" — affects normalization.
+            source: Input source, "text" or "voice" - affects normalization.
             return_intent: If True, returns (response, intent_name) tuple.
             stream: If True, returns a generator of speakable chunks.
         """
@@ -959,7 +959,7 @@ class FridayAgent:
                     return daily_response, "daily_workflow"
                 return daily_response
 
-            # 0. App-context override — instant hotkey dispatch for context-aware
+            # 0. App-context override - instant hotkey dispatch for context-aware
             #    commands ("next tab" in Chrome, "run" in VS Code, etc.)
             app_ctx = self._try_app_context_override(user_input)
             if app_ctx is not None:
@@ -967,7 +967,7 @@ class FridayAgent:
                     return app_ctx, "app_context"
                 return app_ctx
 
-            # 1a. Follow-up context resolution — "here also", "this too", etc.
+            # 1a. Follow-up context resolution - "here also", "this too", etc.
             followup_response = self._resolve_followup_phrase(user_input)
             if followup_response is not None:
                 response = self._polish_action_response(followup_response)
@@ -976,13 +976,13 @@ class FridayAgent:
                     return response, "followup_repeat"
                 return response
 
-            # 1. Deterministic routing — no LLM needed for well-formed commands
+            # 1. Deterministic routing - no LLM needed for well-formed commands
             routes = route_simple_intents(user_input, source=source)
             if routes:
                 response = self._handle_deterministic_routes(routes, confirmed=False)
                 intent_name = ", ".join(route.canonical_action for route in routes)
             else:
-                # Guard: "don't open Chrome", "never close that" — send to chat, don't execute.
+                # Guard: "don't open Chrome", "never close that" - send to chat, don't execute.
                 # This comes after deterministic routing because reminder cancellation
                 # commands intentionally begin with words like "cancel" and are handled
                 # safely inside route_simple_intents().
@@ -992,12 +992,12 @@ class FridayAgent:
                         return response, "negated_command"
                     return response
 
-                # 2. Brain classification — returns ClassificationDetail with mode + actions
+                # 2. Brain classification - returns ClassificationDetail with mode + actions
                 detail = self._classify_with_brain(user_input)
                 if detail is not None:
                     response, intent_name = self._dispatch_brain_detail(user_input, detail, source=source)
                 else:
-                    # 3. Brain unavailable — fall back to LLM handler directly
+                    # 3. Brain unavailable - fall back to LLM handler directly
                     response = self._handle_with_llm(user_input, source=source)
                     intent_name = "llm_fallback"
 
@@ -1547,7 +1547,7 @@ class FridayAgent:
         return _workflow_handle_reminder(self, action, confirmed=confirmed)
 
     def _handle_memory_recall(self, action: str) -> str:
-        """Handle memory recall commands — recent history or keyword search."""
+        """Handle memory recall commands - recent history or keyword search."""
         return _workflow_handle_memory_recall(self, action)
 
     def _handle_weather(self, query: str) -> str:
@@ -1894,7 +1894,7 @@ class FridayAgent:
         key = try_extract_forget(text)
         if key:
             if profile.forget(key):
-                return f"Done — I've forgotten your {key.replace('_', ' ')}, Boss."
+                return f"Done - I've forgotten your {key.replace('_', ' ')}, Boss."
             return f"I don't have anything stored for '{key.replace('_', ' ')}', Boss."
 
         # "what do you know about me" / "show my profile"

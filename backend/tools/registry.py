@@ -600,7 +600,7 @@ _tools_registered = False
 
 
 def register_all_tools():
-    """Register all available tools. Idempotent — skips re-registration after first call."""
+    """Register all available tools. Idempotent - skips re-registration after first call."""
     global _tools_registered
     registry = get_registry()
     if _tools_registered:

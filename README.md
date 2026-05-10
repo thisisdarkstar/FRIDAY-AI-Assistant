@@ -31,6 +31,7 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 
 ## Table of Contents
 
+- [Table of Contents](#table-of-contents)
 - [Screenshots](#screenshots)
 - [What it does](#what-it-does)
 - [Runtime modes](#runtime-modes)
@@ -91,21 +92,21 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 **Voice & Input**
 - 🎙️ Wake-word voice interaction (`"Friday"`) with separate wake and command STT runtimes
 - ⌨️ Text mode, browser dashboard mode, and Chrome/Edge app-window mode
-- 🔁 Follow-up phrase replay — saying "here also" or "same here" within 60 seconds replays the last action in the new context
+- 🔁 Follow-up phrase replay - saying "here also" or "same here" within 60 seconds replays the last action in the new context
 
 **System Control**
 - 🔊 Volume, brightness, lock, sleep, hibernate, shutdown, and restart
 - 🪟 App launching/closing, window minimize/maximize/close/activate, and browser tab controls
-- 🛡️ Guarded hardware actions — volume/brightness changes only run when explicitly requested
+- 🛡️ Guarded hardware actions - volume/brightness changes only run when explicitly requested
 
 **Automation**
 - 🖱️ Full GUI automation: type text, generate-and-type content (emails, essays), click/double-click/right-click, scroll, and OCR-based "click on element"
-- 🌐 DOM browser automation via Playwright CDP — navigate, click, type, screenshot, evaluate JavaScript, and extract page text from a live Chrome/Edge window
+- 🌐 DOM browser automation via Playwright CDP - navigate, click, type, screenshot, evaluate JavaScript, and extract page text from a live Chrome/Edge window
 - ⚡ App-context hotkey routing: 65 mapped commands across browser, VS Code, file explorer, media player, and terminal
-- 💬 Contextual action feedback — "Copied.", "Paused the video.", "Undone." instead of generic confirmations
+- 💬 Contextual action feedback - "Copied.", "Paused the video.", "Undone." instead of generic confirmations
 
 **Intelligence**
-- 👁️ Vision screen understanding — describe the screen or a region, and locate UI elements by natural-language description
+- 👁️ Vision screen understanding - describe the screen or a region, and locate UI elements by natural-language description
 - 🔍 Web, image, file, video, news, and Wikipedia search with session-cached results
 - 🌤️ Live weather queries via voice or text
 - ⏰ Reminders and timers with Windows toast notifications and TTS alerts
@@ -113,7 +114,7 @@ FRIDAY is a Windows-first personal AI assistant with voice input, local-first te
 
 **Developer**
 - 💻 Separate coding agent with plan/build modes and independent model configuration
-- 📋 Styled in-dashboard confirm dialogs and toast notifications — no raw browser pop-ups
+- 📋 Styled in-dashboard confirm dialogs and toast notifications - no raw browser pop-ups
 - 📊 Centralized rotating logs with request IDs across all runtime paths
 
 ## Runtime modes
@@ -369,7 +370,7 @@ Important variables:
 | `LLM_PROVIDER` | Provider tag (e.g. `lmstudio`, `openai`) |
 | `LLM_ENDPOINT` | API base URL (default: `http://localhost:1234/v1`) |
 | `LLM_MODEL` | Model name to request (default: `qwen2.5-1.5b-instruct`) |
-| `LLM_API_KEY` | API key — use any string for local endpoints |
+| `LLM_API_KEY` | API key - use any string for local endpoints |
 | `LLM_TEMPERATURE` | Sampling temperature |
 | `LLM_MAX_TOKENS` | Max tokens per response |
 | `LLM_TIMEOUT` | Request timeout in seconds |
@@ -590,6 +591,6 @@ Focused checks for new capability areas:
 
 ## Contributing
 
-Bug reports and feature requests are welcome — open an issue on GitHub. When reporting a bug, include the relevant lines from `backend/logs/friday.log` and the `X-Request-ID` from the failing request if available.
+Bug reports and feature requests are welcome - open an issue on GitHub. When reporting a bug, include the relevant lines from `backend/logs/friday.log` and the `X-Request-ID` from the failing request if available.
 
 > This project is primarily tuned for Windows desktop control flows. Non-Windows contributions are welcome but not the primary focus.

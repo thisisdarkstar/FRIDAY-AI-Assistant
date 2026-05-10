@@ -276,7 +276,7 @@ def normalize_intent_text(text: str, source: Literal["voice", "text"] = "voice")
 
 
 def is_negated_command(text: str) -> bool:
-    """Return True if the text opens with a negation — should not be executed."""
+    """Return True if the text opens with a negation - should not be executed."""
     return bool(_NEGATION_PREFIX.match(text.strip()))
 
 
@@ -1134,7 +1134,7 @@ def _route_system_command(text: str) -> SimpleIntentRoute | None:
        text in {"lock", "lock screen", "lock pc"}:
         return _make_route(category="system", canonical_action="system lock_pc", normalized_text=text, matched_rule="lock")
 
-    # PC sleep — distinct from hibernate and from FRIDAY sleep (handled earlier)
+    # PC sleep - distinct from hibernate and from FRIDAY sleep (handled earlier)
     if re.fullmatch(
         r"(?:put\s+)?(?:(?:my\s+|the\s+)?(?:computer|pc|laptop|machine|system)\s+)?(?:to\s+)?sleep(?:\s+(?:now|mode))?",
         text,
@@ -1336,7 +1336,7 @@ def _route_download_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="download_result_ordinal",
         )
 
-    # "download X" — query-based download
+    # "download X" - query-based download
     if text.startswith("download "):
         query = text[len("download "):].strip()
         if query:
@@ -1541,7 +1541,7 @@ def _route_clipboard_command(text: str) -> SimpleIntentRoute | None:
 
 
 # ---------------------------------------------------------------------------
-# Automation router  (safe keyboard shortcuts only — no mouse)
+# Automation router  (safe keyboard shortcuts only - no mouse)
 # ---------------------------------------------------------------------------
 
 # Maps plain-English phrases to normalized hotkey strings.
@@ -1679,7 +1679,7 @@ _SAFE_HOTKEY_MAP: dict[str, str] = {
     "toggle playback": "space",
     "pause playback": "space",
     "resume playback": "space",
-    # app switching (no semantic handler — alt+tab has no dedicated router)
+    # app switching (no semantic handler - alt+tab has no dedicated router)
     "switch application": "alt+tab",
     "switch window": "alt+tab",
     "alt tab": "alt+tab",
@@ -1689,7 +1689,7 @@ _SAFE_HOTKEY_MAP: dict[str, str] = {
     # task manager
     "task manager": "ctrl+shift+esc",
     "open task manager": "ctrl+shift+esc",
-    # screenshot (Windows Snip — distinct from FRIDAY's screenshot command)
+    # screenshot (Windows Snip - distinct from FRIDAY's screenshot command)
     "snip": "win+shift+s",
     "snipping tool": "win+shift+s",
 }
@@ -1805,11 +1805,11 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
     )
 
     return [
-        # select all — must come before bare "select"
+        # select all - must come before bare "select"
         (re.compile(r"\bselect\s+all\b", re.IGNORECASE), "ctrl+a"),
         # select a visible/current group before a following copy/cut/paste action
         (select_re, "ctrl+a"),
-        # copy — clipboard router (higher priority) already handles "copy X to clipboard"
+        # copy - clipboard router (higher priority) already handles "copy X to clipboard"
         (copy_re, "ctrl+c"),
         # paste
         (paste_re, "ctrl+v"),
@@ -1817,7 +1817,7 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
         (cut_re, "ctrl+x"),
         # delete selected/current UI items, usually Explorer files
         (delete_re, "delete"),
-        # undo — broad: "undo that", "undo the last action", "undo what you just did"
+        # undo - broad: "undo that", "undo the last action", "undo what you just did"
         (re.compile(r"^undo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+z"),
         # redo
         (re.compile(r"^redo(?:\s+.{0,60})?$", re.IGNORECASE), "ctrl+y"),
@@ -1825,7 +1825,7 @@ def _build_hotkey_patterns() -> list[tuple[re.Pattern, str]]:
         (save_re, "ctrl+s"),
         # media play/pause toggle
         (media_toggle_re, "space"),
-        # find — narrow to avoid stealing "find python docs" search queries
+        # find - narrow to avoid stealing "find python docs" search queries
         (re.compile(
             r"^(?:open\s+)?find(?:\s+(?:in\s+(?:here|this|page|doc(?:ument)?)|bar|box|dialog|something|text))?$",
             re.IGNORECASE,
@@ -1880,7 +1880,7 @@ def _is_type_generate_request(text: str) -> bool:
     if tokens[0] == "me" and len(tokens) > 1:
         tokens = tokens[1:]
 
-    # "about something" — always generative
+    # "about something" - always generative
     if tokens[0] == "about":
         return True
 
@@ -2193,7 +2193,7 @@ def _route_gui_input_command(text: str) -> SimpleIntentRoute | None:
             matched_rule="gui_click_coords",
         )
 
-    # click on <element> — OCR-based
+    # click on <element> - OCR-based
     m = _GUI_FIND_CLICK_RE.match(text)
     if m:
         verb = m.group("verb").lower()
@@ -2643,7 +2643,7 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
     if not normalized:
         return []
 
-    # FRIDAY_SLEEP must be checked BEFORE negation — "stop listening" is a
+    # FRIDAY_SLEEP must be checked BEFORE negation - "stop listening" is a
     # deactivation command, not a negated action, and must not be swallowed by
     # the ^stop\s+ negation prefix.
     if (
@@ -2653,7 +2653,7 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
     ):
         return [_make_route(category="system", canonical_action="FRIDAY_SLEEP", normalized_text=normalized, matched_rule="friday_sleep")]
 
-    # Reminder commands must be checked BEFORE negation — "cancel reminder X"
+    # Reminder commands must be checked BEFORE negation - "cancel reminder X"
     # and "cancel the morning alarm" are both swallowed by the ^cancel\s+
     # negation prefix otherwise. Only bypass negation when "reminder/alarm/timer"
     # is explicitly present so generic "cancel search for cats" still falls through.
@@ -2723,7 +2723,7 @@ def _route_multi_segment(segments: list[str], source: str) -> list[SimpleIntentR
         if not cleaned:
             continue
 
-        # Skip negated segments — never execute "and don't restart" or similar
+        # Skip negated segments - never execute "and don't restart" or similar
         if is_negated_command(cleaned):
             continue
 

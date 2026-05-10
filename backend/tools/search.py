@@ -550,7 +550,7 @@ class SearchManager:
         try:
             import wikipedia
         except ImportError:
-            return {"success": False, "error": "wikipedia package not installed — run: pip install wikipedia"}
+            return {"success": False, "error": "wikipedia package not installed - run: pip install wikipedia"}
 
         try:
             wikipedia.set_lang("en")

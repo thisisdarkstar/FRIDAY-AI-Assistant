@@ -139,13 +139,13 @@ class VoiceRuntime:
                     logger.info("Two-stage STT: small.en dispatching '%s'", text)
                     callback(text, confidence)
 
-            # Tiny.en — fast path for deterministic action commands.
+            # Tiny.en - fast path for deterministic action commands.
             tiny_tok = self._tiny_stt._current_session_token()
             tiny_job = self._tiny_stt._build_transcription_job(_tiny_cb, tiny_tok)
             self._tiny_stt._transcription_executor.submit(
                 self._tiny_stt._transcribe_audio, audio_data, tiny_job
             )
-            # Small.en — always runs in parallel; handles chat / content / ambiguous.
+            # Small.en - always runs in parallel; handles chat / content / ambiguous.
             # Also serves as a silent-failure safety net if tiny.en returns nothing.
             small_tok = self.command_stt._current_session_token()
             small_job = self.command_stt._build_transcription_job(_small_cb, small_tok)

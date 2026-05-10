@@ -2,8 +2,8 @@
 Hybrid Coding Agent for FRIDAY.
 
 Two modes:
-  plan  — Single LLM call → structured markdown plan, no code execution.
-  build — Plan → generate code → execute → auto-fix (xN) → save to file.
+  plan  - Single LLM call → structured markdown plan, no code execution.
+  build - Plan → generate code → execute → auto-fix (xN) → save to file.
 
 LLM backend is controlled by CodingConfig (CODING_* env vars), completely
 independent from the main FRIDAY chat LLM so you can run a small model for
@@ -132,7 +132,7 @@ For a MULTI-FILE PROJECT, use this structure exactly:
 
 ---
 
-Be specific and actionable. Do NOT write actual code — only the plan."""
+Be specific and actionable. Do NOT write actual code - only the plan."""
 
 _GENERATE_SYSTEM = """You are an expert software engineer writing production-quality code.
 
@@ -150,7 +150,7 @@ CODE QUALITY
 - Keep the code self-contained and runnable as-is.
 
 CORRECTNESS
-- Follow the plan step by step — implement every step listed.
+- Follow the plan step by step - implement every step listed.
 - Handle common edge cases (empty input, zero, None, file not found, etc.).
 - For Python: use f-strings, list comprehensions, and the standard library where appropriate.
 - For scripts that produce output: print meaningful results, not just return values.
@@ -164,11 +164,11 @@ OUTPUT FORMAT
 - First line must be valid code.
 
 DEBUGGING APPROACH
-- Read the error message carefully — fix the exact root cause, not just the symptom.
+- Read the error message carefully - fix the exact root cause, not just the symptom.
 - Common issues to check: missing imports, wrong variable names, off-by-one errors,
   incorrect indentation, type mismatches, undefined variables, syntax errors.
 - Do NOT rewrite the whole program unless the structure itself is wrong.
-- Preserve all working logic from the original — only change what caused the failure.
+- Preserve all working logic from the original - only change what caused the failure.
 - After fixing, mentally trace through the code to confirm it would run correctly."""
 
 
@@ -182,7 +182,7 @@ def _generate_prompt(query: str, plan: str, language: str) -> str:
         f"Language: {language}\n\n"
         f"Implementation plan:\n{plan}\n\n"
         f"Write the complete, fully working {language} implementation now. "
-        f"Raw code only — no markdown, no explanation."
+        f"Raw code only - no markdown, no explanation."
     )
 
 
@@ -233,7 +233,7 @@ class CodingAgent:
         return "build"
 
     def plan(self, query: str) -> PlanResult:
-        """Return a structured implementation plan — no code, no execution."""
+        """Return a structured implementation plan - no code, no execution."""
         logger.info("CodingAgent.plan: %r", query)
         try:
             response = self._llm_call(
@@ -293,13 +293,13 @@ class CodingAgent:
             logger.error("Code generation failed: %s", exc)
             return BuildResult(success=False, error=str(exc), language=language)
 
-        # For generate-only languages skip execution entirely — just save.
+        # For generate-only languages skip execution entirely - just save.
         if language in _GENERATE_ONLY_LANGUAGES:
             file_path = self._save_code(code, query, language, plan_resp)
             return BuildResult(
                 success=True,
                 code=code,
-                output=f"(generate-only — {language} code saved to {file_path})",
+                output=f"(generate-only - {language} code saved to {file_path})",
                 file_path=file_path,
                 attempts=1,
                 language=language,
@@ -313,7 +313,7 @@ class CodingAgent:
         for attempt in range(1, self._cfg.max_fix_attempts + 1):
             attempts = attempt
 
-            # Fast syntax pre-check (Python only) — avoids subprocess for obvious errors
+            # Fast syntax pre-check (Python only) - avoids subprocess for obvious errors
             syntax_err = self._syntax_check(code, language)
             if syntax_err:
                 exec_result = {"success": False, "error": syntax_err, "output": ""}
@@ -529,7 +529,7 @@ class CodingAgent:
 
     @staticmethod
     def _make_slug(query: str, plan_markdown: str = "") -> str:
-        """Return a clean slug — from plan title if available, else from query."""
+        """Return a clean slug - from plan title if available, else from query."""
         title = CodingAgent._extract_plan_title(plan_markdown) if plan_markdown else ""
         name = title if title else query.strip()
         if not title:
@@ -540,7 +540,7 @@ class CodingAgent:
 
     @staticmethod
     def _make_filename(query: str, language: str, plan_markdown: str = "") -> str:
-        """Derive filename — uses explicit **File:** from plan if present, else plan title slug."""
+        """Derive filename - uses explicit **File:** from plan if present, else plan title slug."""
         if plan_markdown:
             explicit = CodingAgent._extract_plan_file(plan_markdown)
             if explicit:

@@ -132,7 +132,7 @@ async function flushBufferedCommandTranscript() {
 
     if (isTtsPlaybackActive() || state.ttsState.bargeInActive) {
         state.pendingCommandTranscript = transcript;
-        flashVoiceStatus('Queued — will run after I finish speaking...');
+        flashVoiceStatus('Queued - will run after I finish speaking...');
         return;
     }
 

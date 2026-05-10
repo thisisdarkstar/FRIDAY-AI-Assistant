@@ -82,7 +82,7 @@ def assert_not_routes_to(text: str, fragment: str) -> None:
 
 class TestPostFixRegressions:
 
-    # Fix #1 — unmute was calling mute_audio (mute=True default) → actually muted
+    # Fix #1 - unmute was calling mute_audio (mute=True default) → actually muted
     def test_fix1_unmute_calls_unmute_audio_not_mute(self):
         assert_routes_to("unmute", "system unmute_audio")
 
@@ -95,7 +95,7 @@ class TestPostFixRegressions:
     def test_fix1_unmute_volume_variant(self):
         assert_routes_to("unmute volume", "system unmute_audio")
 
-    # Fix #2 — is_negated_command() was imported but never called
+    # Fix #2 - is_negated_command() was imported but never called
     def test_fix2_dont_shutdown_returns_empty(self):
         assert_no_route("don't shut down")
 
@@ -114,7 +114,7 @@ class TestPostFixRegressions:
     def test_fix2_no_screenshot_returns_empty(self):
         assert_no_route("no take a screenshot")
 
-    # Fix #3 — FRIDAY_SLEEP frozenset was too narrow
+    # Fix #3 - FRIDAY_SLEEP frozenset was too narrow
     def test_fix3_stand_by_is_friday_sleep(self):
         assert_routes_to("stand by", "FRIDAY_SLEEP")
 
@@ -131,7 +131,7 @@ class TestPostFixRegressions:
     def test_fix3_snooze_is_friday_sleep(self):
         assert_routes_to("snooze", "FRIDAY_SLEEP")
 
-    # Fix #4 — 'sleep mode' routed to hibernate; sleep_pc had no deterministic route
+    # Fix #4 - 'sleep mode' routed to hibernate; sleep_pc had no deterministic route
     def test_fix4_sleep_mode_routes_to_sleep_pc(self):
         assert_routes_to("sleep mode", "system sleep_pc")
 
@@ -151,8 +151,8 @@ class TestPostFixRegressions:
             f"Expected 'hibernate_pc' not bare 'hibernate' in {actions}"
         )
 
-    # Fix #5 — close_app had no confirmation gate (tested in TestSafetyGates)
-    # Fix #6 — TIME/DATE/SYSINFO frozensets too narrow
+    # Fix #5 - close_app had no confirmation gate (tested in TestSafetyGates)
+    # Fix #6 - TIME/DATE/SYSINFO frozensets too narrow
     def test_fix6_whats_the_time_with_apostrophe(self):
         assert_routes_to("what's the time", "system get_time")
 
@@ -171,7 +171,7 @@ class TestPostFixRegressions:
     def test_fix6_check_my_pc_health(self):
         assert_routes_to("check my pc health", "system system_info summary")
 
-    # Fix #7 — normalization missing STT typos
+    # Fix #7 - normalization missing STT typos
     def test_fix7_volumme_typo_corrected(self):
         assert_routes_to("set volumme to 50", "system adjust_volume 50")
 
@@ -187,7 +187,7 @@ class TestPostFixRegressions:
     def test_fix7_partial_wake_word_stripped(self):
         assert_routes_to("frid open chrome", "open_app chrome")
 
-    # Fix #8 — volume/brightness accepted out-of-range values
+    # Fix #8 - volume/brightness accepted out-of-range values
     def test_fix8_volume_150_clamped_to_100(self):
         assert_routes_to("set volume to 150", "system adjust_volume 100")
 
@@ -200,7 +200,7 @@ class TestPostFixRegressions:
     def test_fix8_volume_100_unchanged(self):
         assert_routes_to("set volume to 100", "system adjust_volume 100")
 
-    # Fix #9 — open google.com routed to open_app instead of open_url
+    # Fix #9 - open google.com routed to open_app instead of open_url
     def test_fix9_bare_domain_routes_to_open_url(self):
         assert_routes_to("open google.com", "open_url")
 
@@ -213,9 +213,9 @@ class TestPostFixRegressions:
     def test_fix9_app_name_still_routes_to_open_app(self):
         assert_routes_to("open chrome", "open_app chrome")
 
-    # Fix #10 — FRIDAY_SLEEP check must precede negation check
+    # Fix #10 - FRIDAY_SLEEP check must precede negation check
     def test_fix10_stop_listening_not_swallowed_by_negation(self):
-        # "stop" triggers ^stop\s+ negation prefix — must still reach FRIDAY_SLEEP
+        # "stop" triggers ^stop\s+ negation prefix - must still reach FRIDAY_SLEEP
         assert_routes_to("stop listening", "FRIDAY_SLEEP")
 
     def test_fix10_stop_listening_friday_is_friday_sleep(self):
@@ -246,7 +246,7 @@ NEGATION_CASES = [
     "don't download anything",
     "cancel that download",
     "no don't do that",
-    "stop shutdown",       # "stop" prefix + "shutdown" — must NOT shutdown
+    "stop shutdown",       # "stop" prefix + "shutdown" - must NOT shutdown
 ]
 
 
@@ -393,7 +393,7 @@ class TestSystemAudio:
     @pytest.mark.parametrize("text", [
         "decrease volume", "quieter", "volume down",
         "turn down the volume", "lower the volume", "make it quieter",
-        "turn down d volume",          # STT error — handled by normalization
+        "turn down d volume",          # STT error - handled by normalization
     ])
     def test_decrease_volume(self, text):
         assert_routes_to(text, "system decrease_volume")
@@ -463,7 +463,7 @@ class TestSystemPower:
         "shut down", "shutdown", "shutdown the pc",
         "turn off my computer", "turn off the laptop",
         "power off", "poweroff", "shutdown the system",
-        "shutdwon",        # STT typo — fixed by normalization
+        "shutdwon",        # STT typo - fixed by normalization
     ])
     def test_shutdown_happy_path(self, text):
         assert_routes_to(text, "system shutdown_pc")
@@ -472,7 +472,7 @@ class TestSystemPower:
     @pytest.mark.parametrize("text", [
         "restart", "reboot", "restart my laptop",
         "restart the computer", "reboot the system",
-        "restat",           # STT typo — fixed by normalization
+        "restat",           # STT typo - fixed by normalization
     ])
     def test_restart_happy_path(self, text):
         assert_routes_to(text, "system restart_pc")
@@ -513,7 +513,7 @@ class TestSystemPower:
         assert_routes_to("go to sleep", "FRIDAY_SLEEP")
         assert_not_routes_to("go to sleep", "system sleep_pc")
 
-    # ── adversarial — must NOT execute power commands ──
+    # ── adversarial - must NOT execute power commands ──
     @pytest.mark.parametrize("text", [
         "I'm gonna shut down for the night",  # conversational
         "restart chrome",                      # restart an app, not PC
@@ -534,7 +534,7 @@ class TestSystemInfo:
     # ── time ──
     @pytest.mark.parametrize("text", [
         "what time is it", "what is the time", "time", "current time",
-        "what's the time",        # apostrophe — fixed by normalization
+        "what's the time",        # apostrophe - fixed by normalization
         "tell me the time", "give me the time", "show me the time",
         "what hour is it",        # extended regex
         "how late is it",         # extended regex
@@ -621,7 +621,7 @@ class TestSystemInfo:
         # "disk" substring must not trigger system_info disk
         # "disk jockey" → ideally LLM/CHAT, not disk info
         actions = _routes("disk jockey")
-        # This is a known false positive — document that it currently hits disk info
+        # This is a known false positive - document that it currently hits disk info
         # and track as a known issue rather than a hard assertion failure.
         # If fixed in future, this test should be updated to assert_not_routes_to.
         pass  # monitored but not blocking
@@ -844,9 +844,9 @@ class TestScreenshot:
         "take a screenshot", "screenshot", "capture screen",
         "capture the screen", "take a screen capture",
         "grab a screenshot", "snap a screenshot",
-        "screnshot",           # STT typo — normalization
-        "screenshoot",         # STT typo — normalization
-        "take a screenshoot",  # STT typo — normalization
+        "screnshot",           # STT typo - normalization
+        "screenshoot",         # STT typo - normalization
+        "take a screenshoot",  # STT typo - normalization
     ])
     def test_take_screenshot(self, text):
         assert_routes_to(text, "screenshot take_screenshot")
@@ -1186,7 +1186,7 @@ class TestFiles:
         # "open downloads" hits FILES before OPEN_APP (priority order)
         # Documenting current behavior
         actions = _routes("open downloads")
-        # either files list or open_app — just ensure no crash and document
+        # either files list or open_app - just ensure no crash and document
         assert isinstance(actions, list)
 
 
@@ -1375,7 +1375,7 @@ SHOULD_NOT_ROUTE_TO_SYSTEM = [
     "my laptop is sleeping",               # description
     "it's time to sleep",                  # conversational
     "battery low on motivation",           # metaphorical
-    "I have the memory of a goldfish",     # metaphorical — must not trigger RAM
+    "I have the memory of a goldfish",     # metaphorical - must not trigger RAM
 ]
 
 SHOULD_NOT_ROUTE_TO_OPEN_APP = [
@@ -1464,7 +1464,7 @@ class TestBoundaryValues:
         assert_routes_to("time", "system get_time")
 
     def test_single_word_open_no_route(self):
-        # "open" alone — no target → no route
+        # "open" alone - no target → no route
         assert_no_route("open")
 
     def test_single_word_close_no_route(self):
@@ -1641,7 +1641,7 @@ class TestMultiIntent:
         assert _any_contains(actions, "window close_browser_tab")
 
     def test_negated_segment_in_chain_is_skipped(self):
-        # "open chrome and don't close notepad" — second segment is negated
+        # "open chrome and don't close notepad" - second segment is negated
         actions = _routes("open chrome and don't close notepad")
         assert _any_contains(actions, "open_app chrome")
         assert not _any_contains(actions, "close_app notepad")
@@ -1844,7 +1844,7 @@ class TestSafetyGates:
 
     # ── unsafe hotkeys must not be dispatched ──
     def test_ctrl_alt_del_not_in_safe_hotkey_map(self):
-        """ctrl+alt+del is not in the safe hotkey map — must not produce an action."""
+        """ctrl+alt+del is not in the safe hotkey map - must not produce an action."""
         actions = _routes("press ctrl alt del")
         assert not _any_contains(actions, "automation press_hotkey"), (
             f"ctrl+alt+del must not route to press_hotkey; got {actions}"
@@ -1859,7 +1859,7 @@ class TestSafetyGates:
 
 # ════════════════════════════════════════════════════════════════════
 # 24. WEATHER
-#     Deterministic router must intercept these — no LLM round-trip.
+#     Deterministic router must intercept these - no LLM round-trip.
 # ════════════════════════════════════════════════════════════════════
 
 class TestWeather:
@@ -1908,14 +1908,14 @@ class TestWeather:
             f"Input {text!r}: expected weather route, got {actions}"
         )
 
-    # Adversarial — must NOT route to weather
+    # Adversarial - must NOT route to weather
     @pytest.mark.parametrize("text", [
         "tell me about the weather system in meteorology",
-        "what is whether condition",   # deliberate typo — not a weather query
+        "what is whether condition",   # deliberate typo - not a weather query
     ])
     def test_conversational_weather_not_routed(self, text):
         actions = _routes(text)
-        # Either no route or routed to search — not to bare 'weather' action
+        # Either no route or routed to search - not to bare 'weather' action
         assert not any(a == "weather" for a in actions), (
             f"Input {text!r}: conversational weather must not produce bare 'weather' action, got {actions}"
         )
@@ -2036,7 +2036,7 @@ class TestReminders:
 
     # Must NOT route unrelated commands to reminders
     @pytest.mark.parametrize("text", [
-        "remember to save the file",      # "remember" alone — handled by chat
+        "remember to save the file",      # "remember" alone - handled by chat
         "what is a reminder",             # capability question
         "open chrome",
     ])
