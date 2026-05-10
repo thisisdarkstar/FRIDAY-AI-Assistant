@@ -218,6 +218,20 @@ def get_llm_config() -> LLMConfig:
     return _config
 
 
+def reload_llm_config(env_path: Optional[str | Path] = None) -> LLMConfig:
+    """Reload environment values and rebuild the LLM config singleton."""
+    global _config
+    if env_path:
+        load_dotenv(env_path, override=True)
+    else:
+        for _env_path in _env_paths:
+            if _env_path.exists():
+                load_dotenv(_env_path, override=True)
+                break
+    _config = LLMConfig()
+    return _config
+
+
 # Convenience functions
 def get_provider() -> str:
     """Get current provider."""

@@ -38,13 +38,15 @@ def send(title: str, message: str, duration: int = 8) -> None:
 
     # PowerShell fallback (works on Windows 10/11 without extra packages)
     try:
+        safe_title = title.replace("'", "\\'")
+        safe_message = message.replace("'", "\\'")
         script = (
             f"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
             f"ContentType = WindowsRuntime] | Out-Null; "
             f"$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
             f"[Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
-            f"$template.SelectSingleNode('//text[@id=1]').InnerText = '{title}'; "
-            f"$template.SelectSingleNode('//text[@id=2]').InnerText = '{message}'; "
+            f"$template.SelectSingleNode('//text[@id=1]').InnerText = '{safe_title}'; "
+            f"$template.SelectSingleNode('//text[@id=2]').InnerText = '{safe_message}'; "
             f"$toast = [Windows.UI.Notifications.ToastNotification]::new($template); "
             f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FRIDAY').Show($toast)"
         )

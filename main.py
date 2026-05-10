@@ -1,7 +1,7 @@
+import atexit
 import logging
 import os
 import sys
-import subprocess
 import threading
 import random
 import re
@@ -29,7 +29,7 @@ _voice_runtime = None
 
 
 # ---------------------------------------------------------------------------
-# LOGGING SETUP — must happen BEFORE any other imports
+# LOGGING SETUP - must happen BEFORE any other imports
 # ---------------------------------------------------------------------------
 _project_root = os.path.dirname(os.path.abspath(__file__))
 _log_file = configure_logging(log_file="friday.log", force=True)
@@ -47,11 +47,11 @@ warnings.filterwarnings("ignore", message=".*Win32.*")
 
 logger = logging.getLogger(__name__)
 
+# Prevent Windows from sleeping while FRIDAY is running
+from backend.utils.wake_lock import acquire as _wake_acquire, release as _wake_release
+_wake_acquire()
+atexit.register(_wake_release)
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-AUTHORISED_USERS = {"Boss"}
 
 _GREETINGS = {
     "Boss": [
@@ -74,42 +74,6 @@ def _greeting_for(name: str) -> str:
     return random.choice(_GREETINGS.get(name, [f"Hello {name}."]))
 
 
-# ---------------------------------------------------------------------------
-# Face auth via isolated subprocess  (crash-safe)
-# ---------------------------------------------------------------------------
-_AUTH_RUNNER = os.path.join(
-    _project_root,
-    "backend", "utils", "face_recognition", "face_auth_runner.py"
-)
-
-def _face_auth_subprocess(timeout: int = 15) -> str | None:
-    """
-    Run face auth in a fully isolated subprocess so any dlib/CUDA/TF crash
-    cannot kill the Friday process.
-
-    Returns the identified name (e.g. "Boss") or None.
-    """
-    try:
-        result = subprocess.run(
-            [sys.executable, _AUTH_RUNNER],
-            timeout=timeout,
-            capture_output=True,
-            text=True,
-        )
-        name = result.stdout.strip()
-        if result.returncode != 0:
-            logger.warning("[Auth] subprocess exit code %d: %s",
-                           result.returncode, result.stderr.strip()[:200])
-        return name if name else None
-    except subprocess.TimeoutExpired:
-        logger.warning("[Auth] Face auth subprocess timed out.")
-        print("⏱  Face auth timed out.", flush=True)
-        return None
-    except Exception:
-        logger.exception("[Auth] Subprocess error")
-        return None
-
-
 def _is_stop_command(text: str) -> bool:
     try:
         from backend.utils.voice_normalization import is_tts_interrupt
@@ -125,34 +89,29 @@ def _is_stop_command(text: str) -> bool:
 
 def run_web_dashboard():
     """Run the FRIDAY web dashboard"""
-    import os
-    os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
-    
+    from frontend import dashboard_bind_host, dashboard_bind_port, dashboard_url
+
+    host = dashboard_bind_host()
+    port = dashboard_bind_port()
+    url = dashboard_url(host, port)
+
     print("\n" + "="*50)
     print("FRIDAY AI - WEB DASHBOARD")
     print("="*50)
     print("\nStarting dashboard server...")
-    print("Opening http://localhost:5173 in your browser...")
+    print(f"Opening {url} in your browser...")
     print("Press Ctrl+C to stop\n")
     
-    import os
-    import subprocess
     import threading
     import time
-    
-    # Try to open Chrome in app mode (like desktop_gui does)
-    chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-    edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-    
-    if os.path.exists(chrome_path):
-        browser_cmd = [chrome_path, "--app=http://localhost:5173", "--new-window"]
-    elif os.path.exists(edge_path):
-        browser_cmd = [edge_path, "--app=http://localhost:5173", "--new-window"]
-    else:
-        import webbrowser
-        webbrowser.open_new('http://localhost:5173')
-        browser_cmd = None
-    
+    from backend.utils.app_window import open_app_window, prepare_app_window_environment
+
+    ducking_status = prepare_app_window_environment()
+    if ducking_status.get("changed"):
+        print("Disabled Windows communications audio ducking for this user.")
+    elif not ducking_status.get("success"):
+        print(f"Could not update Windows audio ducking setting: {ducking_status.get('error')}")
+
     # Start Flask server
     def start_server():
         from frontend import create_app
@@ -160,18 +119,13 @@ def run_web_dashboard():
         import logging
         log = logging.getLogger('werkzeug')
         log.setLevel(logging.WARNING)
-        app.run(host='0.0.0.0', port=5173, debug=False, threaded=True)
+        app.run(host=host, port=port, debug=False, threaded=True)
     
     flask_thread = threading.Thread(target=start_server, daemon=True)
     flask_thread.start()
     time.sleep(2)
     
-    # Open browser
-    if browser_cmd:
-        subprocess.Popen(browser_cmd)
-    else:
-        import webbrowser
-        webbrowser.open_new('http://localhost:5173')
+    open_app_window(url, new_window=True)
     
     print("FRIDAY is now open! Press Ctrl+C to stop.\n")
     
@@ -251,11 +205,14 @@ def run_text_mode():
             if user_input.lower() in ['exit', 'quit', 'q', 'bye']:
                 print("\nFriday: Goodbye, Boss!")
                 break
-            
+
             # Process the input
             with request_context(prefix="text"):
-                result = agent.process(user_input, return_intent=False)
-            print(f"Friday: {result}\n")
+                result = agent.process(user_input, return_intent=False, stream=True)
+            for chunk in result:
+                print(f"Friday: {chunk}", end="", flush=True)
+            print()
+            print()
             
         except KeyboardInterrupt:
             print("\n\nFriday: Goodbye, Boss!")
@@ -299,6 +256,7 @@ def main():
         global _shutdown_requested, _stt_instance, _voice_runtime
         _shutdown_requested = True
         print("\n[*] Shutting down...", flush=True)
+        _wake_release()
         # Flush logging
         try:
             for h in logging.root.handlers:
@@ -374,7 +332,7 @@ def main():
 
 
     # ------------------------------------------------------------------
-    # STEP 4 — Conversation loop
+    # STEP 4 - Conversation loop
     # ------------------------------------------------------------------
     from backend.core.tts import stop as stop_tts
 
@@ -387,27 +345,40 @@ def main():
         is_speaking = False
     
     _state = State()
+    # 1-slot pending command: holds the most recent command that arrived while
+    # the bot lock was held.  Cleared and re-dispatched after each response.
+    _pending: list[tuple[str, float]] = []   # max len 1: (text, t_received)
     logger.info("Conversation loop started")
 
-    def process_response(text: str):
+    def process_response(text: str, t_received: float = 0.0):
         logger.info("process_response called with: %r", text[:200])
-        
+
         # Skip if we're still speaking (mic feedback loop prevention)
         if _state.is_speaking:
             logger.info("Skipping input while speaking: %r", text[:200])
             return
-        
+
         if not _bot_lock.acquire(blocking=False):
+            # Queue this as the pending command (most-recent-wins).
+            _pending.clear()
+            _pending.append((text, t_received or time.perf_counter()))
+            logger.info("Queued pending command: %r", text[:80])
             return
         try:
             with request_context(prefix="voice"):
+                t0 = t_received or time.perf_counter()
                 # Use streaming mode for low-latency voice UX
                 result = agent.process(text, return_intent=True, stream=True)
                 generator, intent_cat = result
 
-                logger.info("Voice command routed to intent=%s", intent_cat)
+                t_routed = time.perf_counter()
+                logger.info(
+                    "Voice routing %.0fms  intent=%s",
+                    (t_routed - t0) * 1000, intent_cat,
+                )
                 _state.is_speaking = True
                 last_request_id = None
+                first_chunk = True
 
                 # Consume chunks as they arrive (sentence-by-sentence)
                 for chunk in generator:
@@ -429,25 +400,38 @@ def main():
                         print(f"Friday Error: {chunk}")
                         speak("I'm sorry, I encountered an error processing that.", block=True)
                         break
-                    
+
+                    if first_chunk:
+                        logger.info(
+                            "First TTS chunk %.0fms from speech end",
+                            (time.perf_counter() - t0) * 1000,
+                        )
+                        first_chunk = False
+
                     # Print and speak the chunk immediately
                     print(f"Friday: {chunk}")
                     last_request_id = speak(chunk, block=False)
-                
+
                 # Wait for the final chunk to finish playing before clearing is_speaking
                 if last_request_id:
-                    # We need a way to wait for a specific request ID
-                    # For now, we'll just wait for the mixer to go idle
-                    import time
                     from backend.core.tts import is_playing
                     while is_playing():
-                        time.sleep(0.1)
+                        time.sleep(0.05)
 
         except Exception as e:
             logger.exception("process_response failed: %s", e)
         finally:
             _state.is_speaking = False
             _bot_lock.release()
+            # Run the pending command if one arrived while we were busy.
+            if _pending:
+                pending_text, pending_t = _pending.pop()
+                logger.info("Dispatching queued command: %r", pending_text[:80])
+                threading.Thread(
+                    target=process_response,
+                    args=(pending_text, pending_t),
+                    daemon=True,
+                ).start()
 
     def on_user_speech(text: str, confidence: float = 1.0):
         if not text:
@@ -462,20 +446,25 @@ def main():
             logger.info("Ignoring input while speaking: %s", text)
             return
 
+        t_received = time.perf_counter()
         print(f"You: {text}")
-        threading.Thread(target=process_response, args=(text,), daemon=True).start()
+        threading.Thread(
+            target=process_response,
+            args=(text, t_received),
+            daemon=True,
+        ).start()
 
 
     def on_vad_speech_detected():
         """
-        Fired at VAD utterance *onset* — before Whisper transcription is ready.
+        Fired at VAD utterance *onset* - before Whisper transcription is ready.
 
         If TTS is currently playing we stop it immediately so the user can
         speak without waiting for the agent to finish talking.  The full
         transcription will still arrive via on_user_speech() a moment later.
         """
         if _state.is_speaking:
-            logger.info("[BargIn] VAD onset while speaking — stopping TTS immediately")
+            logger.info("[BargIn] VAD onset while speaking - stopping TTS immediately")
             stop_tts()
             _state.is_speaking = False
 

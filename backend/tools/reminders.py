@@ -50,7 +50,7 @@ def _save(reminders: list[dict[str, Any]]) -> None:
 # ---------------------------------------------------------------------------
 
 _TIME_OF_DAY_RE = re.compile(
-    r"(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?",
+    r"(?:(?:at|for)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?",
     re.IGNORECASE,
 )
 _RELATIVE_RE = re.compile(
@@ -62,6 +62,9 @@ _RELATIVE_RE = re.compile(
 def parse_reminder_time(text: str) -> datetime | None:
     """Parse a natural-language time expression into a future datetime."""
     text = text.lower().strip()
+    # Normalize STT variants: "a.m."/"a.m" → "am", "p.m."/"p.m" → "pm"
+    text = re.sub(r"\ba\.m\.?", "am", text)
+    text = re.sub(r"\bp\.m\.?", "pm", text)
     now = datetime.now()
 
     # "in X minutes/hours/seconds/days"
@@ -99,6 +102,15 @@ def _seconds_until(dt: datetime) -> float:
     return max(0.0, (dt - datetime.now()).total_seconds())
 
 
+def _start_timer(reminder_id: str, message: str, fire_at: datetime) -> threading.Timer:
+    delay = _seconds_until(fire_at)
+    timer = threading.Timer(delay, _fire_reminder, args=(reminder_id, message))
+    timer.daemon = True
+    timer.start()
+    _active_timers[reminder_id] = timer
+    return timer
+
+
 # ---------------------------------------------------------------------------
 # Fire callback
 # ---------------------------------------------------------------------------
@@ -113,10 +125,13 @@ def _fire_reminder(reminder_id: str, message: str) -> None:
     except Exception:
         pass
 
-    # TTS
+    # TTS — explicitly read the current voice setting so background-thread
+    # reminders use the same voice the user has selected, not a stale default.
     try:
+        import os as _os
         from backend.core.tts import speak
-        speak(f"Reminder, Boss: {message}", summarize=False)
+        voice_id = _os.getenv("TTS_DEFAULT_VOICE") or None
+        speak(f"Reminder, Boss: {message}", summarize=False, voice=voice_id)
     except Exception:
         pass
 
@@ -151,10 +166,7 @@ def add_reminder(message: str, fire_at: datetime) -> dict[str, Any]:
         reminders.append(reminder)
         _save(reminders)
 
-    timer = threading.Timer(delay, _fire_reminder, args=(rid, message))
-    timer.daemon = True
-    timer.start()
-    _active_timers[rid] = timer
+    _start_timer(rid, message, fire_at)
     logger.info("[Reminder] Scheduled '%s' in %.0fs (id=%s)", message, delay, rid)
     return reminder
 
@@ -182,6 +194,56 @@ def cancel_reminder(reminder_id: str) -> bool:
         return len(reminders) < before
 
 
+def reschedule_reminder(reminder_id: str, fire_at: datetime) -> dict[str, Any] | None:
+    """Move a pending reminder to a new fire time and re-arm its timer."""
+    target: dict[str, Any] | None = None
+    with _store_lock:
+        reminders = _load()
+        for reminder in reminders:
+            if reminder.get("id") == reminder_id and not reminder.get("fired"):
+                reminder["fire_at"] = fire_at.isoformat()
+                reminder["updated_at"] = datetime.now().isoformat()
+                target = dict(reminder)
+                break
+        if target is None:
+            return None
+        _save(reminders)
+
+    timer = _active_timers.pop(reminder_id, None)
+    if timer:
+        timer.cancel()
+    _start_timer(reminder_id, str(target.get("message") or "Reminder"), fire_at)
+    logger.info("[Reminder] Rescheduled id=%s to %s", reminder_id, fire_at.isoformat())
+    return target
+
+
+def snooze_reminder(reminder_id: str, minutes: int = 10) -> dict[str, Any] | None:
+    """Snooze a pending reminder by a relative number of minutes."""
+    return reschedule_reminder(reminder_id, datetime.now() + timedelta(minutes=max(1, minutes)))
+
+
+def cancel_all_reminders(include_fired: bool = False) -> int:
+    """Cancel pending reminders. Returns the number of reminders removed."""
+    with _store_lock:
+        reminders = _load()
+        if include_fired:
+            removed = len(reminders)
+            remaining: list[dict[str, Any]] = []
+            remove_ids = {str(r.get("id")) for r in reminders if r.get("id")}
+        else:
+            remove_ids = {str(r.get("id")) for r in reminders if r.get("id") and not r.get("fired")}
+            remaining = [r for r in reminders if r.get("fired")]
+            removed = len(reminders) - len(remaining)
+
+        for reminder_id in remove_ids:
+            timer = _active_timers.pop(reminder_id, None)
+            if timer:
+                timer.cancel()
+
+        _save(remaining)
+        return removed
+
+
 def restore_on_startup() -> int:
     """Re-arm any pending reminders that survived a restart. Returns count re-armed."""
     reminders = list_reminders(include_fired=False)
@@ -196,7 +258,7 @@ def restore_on_startup() -> int:
             continue
 
         if fire_at <= now:
-            # Missed while offline — fire immediately with a note
+            # Missed while offline - fire immediately with a note
             msg = f"[Missed] {r['message']}"
             timer = threading.Timer(2, _fire_reminder, args=(r["id"], msg))
         else:

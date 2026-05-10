@@ -8,8 +8,7 @@ Covers:
   - Markdown fence stripping
   - Step / dependency parsing from plan text
   - Provider config generation (openai client, smolagents)
-  - Live plan call (skipped if LM Studio not reachable)
-  - Live build call — simple Python snippet (skipped if LM Studio not reachable)
+  - Live plan/build calls (opt-in via FRIDAY_RUN_LIVE_LLM_TESTS=1)
 """
 
 from __future__ import annotations
@@ -31,9 +30,16 @@ def _lm_studio_reachable() -> bool:
         return False
 
 
+_RUN_LIVE_LLM_TESTS = os.getenv("FRIDAY_RUN_LIVE_LLM_TESTS", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
 _LIVE = pytest.mark.skipif(
-    not _lm_studio_reachable(),
-    reason="LM Studio not running on localhost:1234 — skipping live LLM tests",
+    not _RUN_LIVE_LLM_TESTS or not _lm_studio_reachable(),
+    reason="Live LLM tests are opt-in; set FRIDAY_RUN_LIVE_LLM_TESTS=1 with LM Studio running",
 )
 
 
@@ -154,7 +160,7 @@ class TestCodingAgentUnit:
     def test_detect_mode(self, agent, query, expected):
         assert agent.detect_mode(query) == expected
 
-    # Language detection
+    # Language detection - original languages
     @pytest.mark.parametrize("query,expected", [
         ("write a python script", "python"),
         ("create a javascript function", "javascript"),
@@ -170,12 +176,73 @@ class TestCodingAgentUnit:
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._detect_language(query) == expected
 
+    # Language detection - extended languages
+    @pytest.mark.parametrize("query,expected", [
+        ("write a java class to sort a list",         "java"),
+        ("build a java program to parse xml",         "java"),
+        ("write a c program to reverse a string",     "c"),
+        ("implement bubble sort in c",                "c"),
+        ("write a c++ program to use templates",      "cpp"),
+        ("implement a stack in c++",                  "cpp"),
+        ("write a c# class for a calculator",         "csharp"),
+        ("build a c# winforms app",                   "csharp"),
+        ("write a go http server",                    "go"),
+        ("implement a goroutine in golang",           "go"),
+        ("write a rust function to parse json",       "rust"),
+        ("build a rust cli tool",                     "rust"),
+        ("write a ruby script to scrape a website",   "ruby"),
+        ("create a php script to handle a form",      "php"),
+        ("write a perl script to process csv",        "perl"),
+        ("write an r script to plot a histogram",     "r"),
+        ("write assembly to add two registers",       "assembly"),
+        ("write asm code for a hello world program",  "assembly"),
+        ("create a swift struct for a model",         "swift"),
+        ("write a kotlin data class for products",    "kotlin"),
+    ])
+    def test_detect_language_extended(self, agent, query, expected):
+        from backend.core.coding_agent import CodingAgent
+        assert CodingAgent._detect_language(query) == expected
+
+    # c/c++/c# disambiguation - "c" must not shadow longer names
+    @pytest.mark.parametrize("query,expected", [
+        ("write a c++ sorting algorithm",   "cpp"),
+        ("build a c# web api project",      "csharp"),
+        ("write a c program to add numbers","c"),
+        ("write a c calculator",            "c"),
+    ])
+    def test_detect_language_c_disambiguation(self, agent, query, expected):
+        from backend.core.coding_agent import CodingAgent
+        assert CodingAgent._detect_language(query) == expected
+
+    # "c" keyword must NOT match unrelated words like "create", "calculate", "css"
+    @pytest.mark.parametrize("query,expected", [
+        ("create a python script",     "python"),
+        ("calculate fibonacci in go",  "go"),
+    ])
+    def test_detect_language_c_no_false_positive(self, agent, query, expected):
+        from backend.core.coding_agent import CodingAgent
+        assert CodingAgent._detect_language(query) == expected
+
+    # _extract_plan_file strips markdown backticks the LLM sometimes adds
+    @pytest.mark.parametrize("plan,expected", [
+        ("**File:** hello.py",              "hello.py"),
+        ("**File:** `hello.py`",            "hello.py"),
+        ("**File:** `add_numbers.asm`",     "add_numbers.asm"),
+        ("**File:** Main.java",             "Main.java"),
+        ("no file line here",               ""),
+    ])
+    def test_extract_plan_file_strips_backticks(self, agent, plan, expected):
+        from backend.core.coding_agent import CodingAgent
+        assert CodingAgent._extract_plan_file(plan) == expected
+
     # Markdown fence stripping
     @pytest.mark.parametrize("raw,expected", [
         ("```python\nprint('hi')\n```", "print('hi')"),
         ("```\ncode here\n```", "code here"),
         ("no fences here", "no fences here"),
         ("```javascript\nconsole.log(1)\n```", "console.log(1)"),
+        ("`python\nprint('hi')\n`", "print('hi')"),
+        ("python\nprint('hi')", "print('hi')"),
     ])
     def test_strip_markdown_fences(self, agent, raw, expected):
         from backend.core.coding_agent import CodingAgent
@@ -203,22 +270,90 @@ class TestCodingAgentUnit:
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._parse_dependencies(md) == expected
 
-    # Lang ext mapping
+    # Lang ext mapping - original languages
     @pytest.mark.parametrize("lang,ext", [
         ("python", "py"),
         ("javascript", "js"),
         ("html", "html"),
         ("batch", "bat"),
         ("powershell", "ps1"),
-        ("unknown", "py"),  # fallback
+        ("unknown", "txt"),  # fallback changed to .txt (not .py) so unknown != python
     ])
     def test_lang_ext(self, agent, lang, ext):
         from backend.core.coding_agent import CodingAgent
         assert CodingAgent._lang_ext(lang) == ext
 
+    # Lang ext mapping - extended languages
+    @pytest.mark.parametrize("lang,ext", [
+        ("java",       "java"),
+        ("c",          "c"),
+        ("cpp",        "cpp"),
+        ("csharp",     "cs"),
+        ("go",         "go"),
+        ("rust",       "rs"),
+        ("ruby",       "rb"),
+        ("php",        "php"),
+        ("perl",       "pl"),
+        ("r",          "r"),
+        ("typescript", "ts"),
+        ("swift",      "swift"),
+        ("kotlin",     "kt"),
+        ("assembly",   "asm"),
+    ])
+    def test_lang_ext_extended(self, agent, lang, ext):
+        from backend.core.coding_agent import CodingAgent
+        assert CodingAgent._lang_ext(lang) == ext
+
+    def test_generate_code_does_not_execute_or_save(self, agent, monkeypatch):
+        calls = []
+
+        def fake_llm_call(*, system, user, model, temperature, max_tokens):
+            calls.append(system)
+            if "architect" in system:
+                return "## Plan: Hello\n\n**Type:** Single script\n**Language:** python\n**Dependencies:** none\n\n### Steps\n1. Print hello"
+            return "```python\nprint('hello')\n```"
+
+        monkeypatch.setattr(agent, "_llm_call", fake_llm_call)
+        monkeypatch.setattr(agent, "_execute", lambda code, language: (_ for _ in ()).throw(AssertionError("should not execute")))
+        monkeypatch.setattr(agent, "_save_code", lambda code, query, language, plan_markdown="": (_ for _ in ()).throw(AssertionError("should not save")))
+
+        result = agent.generate_code("write python code here to print hello")
+
+        assert result.success
+        assert result.code == "print('hello')"
+        assert result.file_path == ""
+        assert result.output == ""
+
+    def test_save_generated_code_saves_without_execute(self, agent, monkeypatch):
+        from backend.core.coding_agent import BuildResult
+
+        saved = []
+
+        monkeypatch.setattr(
+            agent,
+            "generate_code",
+            lambda query: BuildResult(
+                success=True,
+                code="print('hello')",
+                language="python",
+            ),
+        )
+        monkeypatch.setattr(agent, "_execute", lambda code, language: (_ for _ in ()).throw(AssertionError("should not execute")))
+        monkeypatch.setattr(
+            agent,
+            "_save_code",
+            lambda code, query, language, plan_markdown="": saved.append((code, query, language)) or "hello.py",
+        )
+
+        result = agent.save_generated_code("create a python script file")
+
+        assert result.success
+        assert result.file_path == "hello.py"
+        assert saved == [("print('hello')", "create a python script file", "python")]
+
 
 # ---------------------------------------------------------------------------
-# Intent routing — code intent reaches _handle_code (no LLM needed)
+# Intent routing - code intent reaches _handle_code (no LLM needed)
 # ---------------------------------------------------------------------------
 
 class TestCodeIntentRouting:
@@ -255,7 +390,122 @@ class TestCodeIntentRouting:
 
 
 # ---------------------------------------------------------------------------
-# Live LLM tests (skipped when LM Studio is not running)
+# execute_code dispatch tests
+# ---------------------------------------------------------------------------
+
+class TestExecuteCode:
+    """Tests for execute_code() routing, generate-only short-circuit, and alias
+    normalisation. No LLM required - exercises the execution layer directly."""
+
+    # --- Python (always available) ---
+    def test_python_hello_world(self):
+        from backend.tools.code import execute_code
+        r = execute_code('print("hello")', "python")
+        assert r["success"]
+        assert "hello" in r["output"]
+
+    def test_python_arithmetic(self):
+        from backend.tools.code import execute_code
+        r = execute_code("print(2 ** 10)", "python")
+        assert r["success"]
+        assert "1024" in r["output"]
+
+    def test_python_syntax_error_fails(self):
+        from backend.tools.code import execute_code
+        r = execute_code("def f(\n  pass", "python")
+        assert not r["success"]
+
+    # --- JavaScript (Node) ---
+    def test_javascript_hello_world(self):
+        from backend.tools.code import execute_code
+        r = execute_code('console.log("hello js")', "javascript")
+        assert r["success"]
+        assert "hello js" in r["output"]
+
+    def test_js_alias_normalises(self):
+        from backend.tools.code import execute_code
+        r = execute_code('console.log("alias")', "js")
+        assert r["success"]
+        assert "alias" in r["output"]
+
+    # --- Java (JDK present on this machine) ---
+    def test_java_hello_world(self):
+        from backend.tools.code import execute_code
+        import shutil
+        if not shutil.which("javac"):
+            pytest.skip("javac not on PATH")
+        code = (
+            "public class Main {\n"
+            "    public static void main(String[] args) {\n"
+            "        System.out.println(\"hello java\");\n"
+            "    }\n"
+            "}"
+        )
+        r = execute_code(code, "java")
+        assert r["success"], r.get("error")
+        assert "hello java" in r["output"]
+
+    def test_java_compile_error_reported(self):
+        from backend.tools.code import execute_code
+        import shutil
+        if not shutil.which("javac"):
+            pytest.skip("javac not on PATH")
+        r = execute_code("public class Main { broken }", "java")
+        assert not r["success"]
+        assert r.get("error")
+
+    # --- Generate-only languages ---
+    @pytest.mark.parametrize("lang", ["assembly", "html", "css", "swift", "kotlin"])
+    def test_generate_only_returns_success_without_running(self, lang):
+        from backend.tools.code import execute_code
+        r = execute_code("; some code that would never parse", lang)
+        assert r["success"], f"{lang} should be generate-only, got: {r}"
+        assert "generate-only" in (r.get("output") or "").lower()
+
+    @pytest.mark.parametrize("alias", ["asm"])
+    def test_generate_only_alias(self, alias):
+        from backend.tools.code import execute_code
+        r = execute_code("; code", alias)
+        assert r["success"]
+        assert "generate-only" in (r.get("output") or "").lower()
+
+    # --- Missing runtime - graceful failure ---
+    @pytest.mark.parametrize("lang", ["go", "ruby", "php", "c", "cpp", "rust", "csharp"])
+    def test_missing_runtime_fails_gracefully(self, lang):
+        from backend.tools.code import execute_code
+        import shutil
+        # Only run this assertion when the runtime really is absent
+        compiler_map = {
+            "c": "gcc", "cpp": "g++", "csharp": "mcs",
+            "rust": "rustc", "go": "go", "ruby": "ruby", "php": "php",
+        }
+        binary = compiler_map.get(lang, lang)
+        if shutil.which(binary):
+            pytest.skip(f"{binary} is installed - skipping missing-runtime test")
+        r = execute_code("// test", lang)
+        assert not r["success"]
+        assert r.get("error")  # must provide a human-readable reason
+
+    # --- Alias normalisation never crashes ---
+    @pytest.mark.parametrize("alias", ["bat", "c++", "c#", "golang", "ts", "rb", "pl"])
+    def test_alias_no_crash(self, alias):
+        from backend.tools.code import execute_code
+        r = execute_code("// test", alias)
+        assert isinstance(r, dict)
+        assert "success" in r
+
+    # --- SUPPORTED_LANGUAGES and GENERATE_ONLY_LANGUAGES are consistent ---
+    def test_generate_only_is_subset_of_supported(self):
+        from backend.tools.code import SUPPORTED_LANGUAGES, GENERATE_ONLY_LANGUAGES, LANGUAGE_NORMALISE
+        for lang in GENERATE_ONLY_LANGUAGES:
+            normalised = LANGUAGE_NORMALISE.get(lang, lang)
+            assert (
+                lang in SUPPORTED_LANGUAGES or normalised in SUPPORTED_LANGUAGES
+            ), f"{lang} in GENERATE_ONLY_LANGUAGES but not in SUPPORTED_LANGUAGES"
+
+
+# ---------------------------------------------------------------------------
+# Live LLM tests (opt-in because local models can be CPU/GPU intensive)
 # ---------------------------------------------------------------------------
 
 class TestLiveLLM:

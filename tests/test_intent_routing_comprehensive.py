@@ -82,7 +82,7 @@ def assert_not_routes_to(text: str, fragment: str) -> None:
 
 class TestPostFixRegressions:
 
-    # Fix #1 — unmute was calling mute_audio (mute=True default) → actually muted
+    # Fix #1 - unmute was calling mute_audio (mute=True default) → actually muted
     def test_fix1_unmute_calls_unmute_audio_not_mute(self):
         assert_routes_to("unmute", "system unmute_audio")
 
@@ -95,7 +95,7 @@ class TestPostFixRegressions:
     def test_fix1_unmute_volume_variant(self):
         assert_routes_to("unmute volume", "system unmute_audio")
 
-    # Fix #2 — is_negated_command() was imported but never called
+    # Fix #2 - is_negated_command() was imported but never called
     def test_fix2_dont_shutdown_returns_empty(self):
         assert_no_route("don't shut down")
 
@@ -114,7 +114,7 @@ class TestPostFixRegressions:
     def test_fix2_no_screenshot_returns_empty(self):
         assert_no_route("no take a screenshot")
 
-    # Fix #3 — FRIDAY_SLEEP frozenset was too narrow
+    # Fix #3 - FRIDAY_SLEEP frozenset was too narrow
     def test_fix3_stand_by_is_friday_sleep(self):
         assert_routes_to("stand by", "FRIDAY_SLEEP")
 
@@ -131,7 +131,7 @@ class TestPostFixRegressions:
     def test_fix3_snooze_is_friday_sleep(self):
         assert_routes_to("snooze", "FRIDAY_SLEEP")
 
-    # Fix #4 — 'sleep mode' routed to hibernate; sleep_pc had no deterministic route
+    # Fix #4 - 'sleep mode' routed to hibernate; sleep_pc had no deterministic route
     def test_fix4_sleep_mode_routes_to_sleep_pc(self):
         assert_routes_to("sleep mode", "system sleep_pc")
 
@@ -151,8 +151,8 @@ class TestPostFixRegressions:
             f"Expected 'hibernate_pc' not bare 'hibernate' in {actions}"
         )
 
-    # Fix #5 — close_app had no confirmation gate (tested in TestSafetyGates)
-    # Fix #6 — TIME/DATE/SYSINFO frozensets too narrow
+    # Fix #5 - close_app had no confirmation gate (tested in TestSafetyGates)
+    # Fix #6 - TIME/DATE/SYSINFO frozensets too narrow
     def test_fix6_whats_the_time_with_apostrophe(self):
         assert_routes_to("what's the time", "system get_time")
 
@@ -171,7 +171,7 @@ class TestPostFixRegressions:
     def test_fix6_check_my_pc_health(self):
         assert_routes_to("check my pc health", "system system_info summary")
 
-    # Fix #7 — normalization missing STT typos
+    # Fix #7 - normalization missing STT typos
     def test_fix7_volumme_typo_corrected(self):
         assert_routes_to("set volumme to 50", "system adjust_volume 50")
 
@@ -187,7 +187,7 @@ class TestPostFixRegressions:
     def test_fix7_partial_wake_word_stripped(self):
         assert_routes_to("frid open chrome", "open_app chrome")
 
-    # Fix #8 — volume/brightness accepted out-of-range values
+    # Fix #8 - volume/brightness accepted out-of-range values
     def test_fix8_volume_150_clamped_to_100(self):
         assert_routes_to("set volume to 150", "system adjust_volume 100")
 
@@ -200,7 +200,7 @@ class TestPostFixRegressions:
     def test_fix8_volume_100_unchanged(self):
         assert_routes_to("set volume to 100", "system adjust_volume 100")
 
-    # Fix #9 — open google.com routed to open_app instead of open_url
+    # Fix #9 - open google.com routed to open_app instead of open_url
     def test_fix9_bare_domain_routes_to_open_url(self):
         assert_routes_to("open google.com", "open_url")
 
@@ -213,9 +213,9 @@ class TestPostFixRegressions:
     def test_fix9_app_name_still_routes_to_open_app(self):
         assert_routes_to("open chrome", "open_app chrome")
 
-    # Fix #10 — FRIDAY_SLEEP check must precede negation check
+    # Fix #10 - FRIDAY_SLEEP check must precede negation check
     def test_fix10_stop_listening_not_swallowed_by_negation(self):
-        # "stop" triggers ^stop\s+ negation prefix — must still reach FRIDAY_SLEEP
+        # "stop" triggers ^stop\s+ negation prefix - must still reach FRIDAY_SLEEP
         assert_routes_to("stop listening", "FRIDAY_SLEEP")
 
     def test_fix10_stop_listening_friday_is_friday_sleep(self):
@@ -246,7 +246,7 @@ NEGATION_CASES = [
     "don't download anything",
     "cancel that download",
     "no don't do that",
-    "stop shutdown",       # "stop" prefix + "shutdown" — must NOT shutdown
+    "stop shutdown",       # "stop" prefix + "shutdown" - must NOT shutdown
 ]
 
 
@@ -393,7 +393,7 @@ class TestSystemAudio:
     @pytest.mark.parametrize("text", [
         "decrease volume", "quieter", "volume down",
         "turn down the volume", "lower the volume", "make it quieter",
-        "turn down d volume",          # STT error — handled by normalization
+        "turn down d volume",          # STT error - handled by normalization
     ])
     def test_decrease_volume(self, text):
         assert_routes_to(text, "system decrease_volume")
@@ -463,7 +463,7 @@ class TestSystemPower:
         "shut down", "shutdown", "shutdown the pc",
         "turn off my computer", "turn off the laptop",
         "power off", "poweroff", "shutdown the system",
-        "shutdwon",        # STT typo — fixed by normalization
+        "shutdwon",        # STT typo - fixed by normalization
     ])
     def test_shutdown_happy_path(self, text):
         assert_routes_to(text, "system shutdown_pc")
@@ -472,7 +472,7 @@ class TestSystemPower:
     @pytest.mark.parametrize("text", [
         "restart", "reboot", "restart my laptop",
         "restart the computer", "reboot the system",
-        "restat",           # STT typo — fixed by normalization
+        "restat",           # STT typo - fixed by normalization
     ])
     def test_restart_happy_path(self, text):
         assert_routes_to(text, "system restart_pc")
@@ -513,7 +513,7 @@ class TestSystemPower:
         assert_routes_to("go to sleep", "FRIDAY_SLEEP")
         assert_not_routes_to("go to sleep", "system sleep_pc")
 
-    # ── adversarial — must NOT execute power commands ──
+    # ── adversarial - must NOT execute power commands ──
     @pytest.mark.parametrize("text", [
         "I'm gonna shut down for the night",  # conversational
         "restart chrome",                      # restart an app, not PC
@@ -534,7 +534,7 @@ class TestSystemInfo:
     # ── time ──
     @pytest.mark.parametrize("text", [
         "what time is it", "what is the time", "time", "current time",
-        "what's the time",        # apostrophe — fixed by normalization
+        "what's the time",        # apostrophe - fixed by normalization
         "tell me the time", "give me the time", "show me the time",
         "what hour is it",        # extended regex
         "how late is it",         # extended regex
@@ -621,7 +621,7 @@ class TestSystemInfo:
         # "disk" substring must not trigger system_info disk
         # "disk jockey" → ideally LLM/CHAT, not disk info
         actions = _routes("disk jockey")
-        # This is a known false positive — document that it currently hits disk info
+        # This is a known false positive - document that it currently hits disk info
         # and track as a known issue rather than a hard assertion failure.
         # If fixed in future, this test should be updated to assert_not_routes_to.
         pass  # monitored but not blocking
@@ -658,6 +658,78 @@ class TestWindowTab:
         assert_routes_to(text, "window reload_tab")
 
     @pytest.mark.parametrize("text", [
+        "back",
+        "go back",
+        "browser back",
+        "back page",
+        "previous page",
+        "go back one page",
+    ])
+    def test_browser_back(self, text):
+        assert_routes_to(text, "window browser_back")
+
+    @pytest.mark.parametrize("text", [
+        "forward",
+        "go forward",
+        "browser forward",
+        "forward page",
+        "go forward one page",
+        "go to next page",
+    ])
+    def test_browser_forward(self, text):
+        assert_routes_to(text, "window browser_forward")
+
+    @pytest.mark.parametrize("text", [
+        "address bar",
+        "url bar",
+        "omnibox",
+        "focus address bar",
+        "open the address bar",
+        "select current url bar",
+        "go to address bar",
+    ])
+    def test_focus_address_bar(self, text):
+        assert_routes_to(text, "window focus_address_bar")
+
+    @pytest.mark.parametrize("text", [
+        "copy current url",
+        "copy page url",
+        "copy page link",
+        "copy this link",
+        "copy address",
+        "copy browser url",
+    ])
+    def test_copy_current_url(self, text):
+        assert_routes_to(text, "window copy_current_url")
+
+    @pytest.mark.parametrize("text", [
+        "find on page cats",
+        "find in this page cats",
+        "find on this page for cats",
+        "search this page for cats",
+        "search current tab cats",
+        "find cats on this page",
+        "search for cats in current tab",
+    ])
+    def test_find_on_page(self, text):
+        assert_routes_to(text, "window browser_find_text cats")
+
+    def test_generic_find_query_does_not_route_to_page_find(self):
+        assert_not_routes_to("find python docs", "browser_find_text")
+
+    @pytest.mark.parametrize("text,action", [
+        ("zoom in", "window browser_zoom in"),
+        ("increase zoom", "window browser_zoom in"),
+        ("zoom out", "window browser_zoom out"),
+        ("decrease zoom", "window browser_zoom out"),
+        ("reset zoom", "window browser_zoom reset"),
+        ("zoom reset", "window browser_zoom reset"),
+        ("reset page zoom", "window browser_zoom reset"),
+    ])
+    def test_browser_zoom(self, text, action):
+        assert_routes_to(text, action)
+
+    @pytest.mark.parametrize("text", [
         "next tab", "go to the next tab", "switch to next tab",
         "go to next tab", "go to next time",
     ])
@@ -691,6 +763,17 @@ class TestWindowTab:
 # ════════════════════════════════════════════════════════════════════
 
 class TestWindowApp:
+
+    @pytest.mark.parametrize("text", [
+        "what window am I on",
+        "what app am I using",
+        "which window is active",
+        "what is the focused window",
+        "tell me the current app",
+        "current window",
+    ])
+    def test_get_active_window(self, text):
+        assert_routes_to(text, "window get_active_window")
 
     @pytest.mark.parametrize("text", [
         "minimize this window", "minimize window", "minimize",
@@ -747,12 +830,23 @@ class TestWindowApp:
 class TestScreenshot:
 
     @pytest.mark.parametrize("text", [
+        "describe screen",
+        "describe my screen",
+        "read the screen",
+        "summarize the screen",
+        "what is on my screen",
+        "what can you see on my screen",
+    ])
+    def test_describe_screen(self, text):
+        assert_routes_to(text, "screenshot describe_screen")
+
+    @pytest.mark.parametrize("text", [
         "take a screenshot", "screenshot", "capture screen",
         "capture the screen", "take a screen capture",
         "grab a screenshot", "snap a screenshot",
-        "screnshot",           # STT typo — normalization
-        "screenshoot",         # STT typo — normalization
-        "take a screenshoot",  # STT typo — normalization
+        "screnshot",           # STT typo - normalization
+        "screenshoot",         # STT typo - normalization
+        "take a screenshoot",  # STT typo - normalization
     ])
     def test_take_screenshot(self, text):
         assert_routes_to(text, "screenshot take_screenshot")
@@ -774,6 +868,15 @@ class TestScreenshot:
     def test_open_latest_screenshot(self, text):
         assert_routes_to(text, "screenshot open_latest_screenshot")
 
+    @pytest.mark.parametrize("text,index", [
+        ("open screenshot 2", "2"),
+        ("open the screenshot number 3", "3"),
+        ("show the first screenshot", "1"),
+        ("view second screenshot", "2"),
+    ])
+    def test_open_screenshot_by_index(self, text, index):
+        assert_routes_to(text, f"screenshot open_screenshot_index {index}")
+
     @pytest.mark.parametrize("text", [
         "close the viewer", "close screenshot viewer",
         "close the screenshot viewer",
@@ -787,6 +890,15 @@ class TestScreenshot:
     ])
     def test_delete_screenshot(self, text):
         assert_routes_to(text, "screenshot delete_screenshot")
+
+    @pytest.mark.parametrize("text,index", [
+        ("delete screenshot 2", "2"),
+        ("delete the screenshot number 3", "3"),
+        ("remove the first screenshot", "1"),
+        ("clear second screenshot", "2"),
+    ])
+    def test_delete_screenshot_by_index(self, text, index):
+        assert_routes_to(text, f"screenshot delete_screenshot_index {index}")
 
     @pytest.mark.parametrize("text", [
         "delete all screenshots", "remove all screenshots",
@@ -967,6 +1079,15 @@ class TestAutomation:
         ("save", "ctrl+s"),
         ("select all", "ctrl+a"),
         ("find", "ctrl+f"),
+        ("command palette", "ctrl+shift+p"),
+        ("open command palette", "ctrl+shift+p"),
+        ("quick open", "ctrl+p"),
+        ("go to file", "ctrl+p"),
+        ("open integrated terminal", "ctrl+`"),
+        ("toggle integrated terminal", "ctrl+`"),
+        ("toggle sidebar", "ctrl+b"),
+        ("format document", "shift+alt+f"),
+        ("format code", "shift+alt+f"),
         ("show desktop", "win+d"),
         ("task manager", "ctrl+shift+esc"),
         ("open task manager", "ctrl+shift+esc"),
@@ -978,6 +1099,27 @@ class TestAutomation:
         ("unpause", "space"),
         ("spacebar", "space"),
         ("space key", "space"),
+        ("backspace", "press_key backspace"),
+        ("backspace key", "press_key backspace"),
+        ("tab key", "press_key tab"),
+        ("hit tab", "press_key tab"),
+        ("escape", "press_key esc"),
+        ("esc", "press_key esc"),
+        ("delete key", "press_key delete"),
+        ("enter", "press_key enter"),
+        ("enter key", "press_key enter"),
+        ("hit enter", "press_key enter"),
+        ("return key", "press_key enter"),
+        ("press return", "press_key enter"),
+        ("up arrow", "press_key up"),
+        ("arrow down", "press_key down"),
+        ("left arrow", "press_key left"),
+        ("right arrow", "press_key right"),
+        ("home key", "press_key home"),
+        ("end key", "press_key end"),
+        ("page up", "press_key pageup"),
+        ("pg down", "press_key pagedown"),
+        ("shift tab", "shift+tab"),
         ("play pause", "space"),
         ("play or pause", "space"),
         ("toggle playback", "space"),
@@ -991,9 +1133,29 @@ class TestAutomation:
         ("press ctrl+c", "ctrl+c"),
         ("press ctrl z", "ctrl+z"),
         ("press ctrl shift esc", "ctrl+shift+esc"),
+        ("press ctrl shift p", "ctrl+shift+p"),
+        ("press ctrl p", "ctrl+p"),
+        ("press ctrl b", "ctrl+b"),
+        ("press shift alt f", "shift+alt+f"),
         ("press win d", "win+d"),
         ("press space", "space"),
         ("press spacebar", "space"),
+        ("press backspace", "press_key backspace"),
+        ("press tab", "press_key tab"),
+        ("press shift tab", "shift+tab"),
+        ("press escape", "press_key esc"),
+        ("press esc", "press_key esc"),
+        ("press delete", "press_key delete"),
+        ("press enter", "press_key enter"),
+        ("press return", "press_key enter"),
+        ("press arrow up", "press_key up"),
+        ("press down arrow", "press_key down"),
+        ("press left", "press_key left"),
+        ("press right", "press_key right"),
+        ("press home", "press_key home"),
+        ("press end", "press_key end"),
+        ("press page up", "press_key pageup"),
+        ("press page down", "press_key pagedown"),
     ])
     def test_spoken_hotkeys(self, text, hotkey_fragment):
         assert_routes_to(text, hotkey_fragment)
@@ -1024,7 +1186,7 @@ class TestFiles:
         # "open downloads" hits FILES before OPEN_APP (priority order)
         # Documenting current behavior
         actions = _routes("open downloads")
-        # either files list or open_app — just ensure no crash and document
+        # either files list or open_app - just ensure no crash and document
         assert isinstance(actions, list)
 
 
@@ -1213,7 +1375,7 @@ SHOULD_NOT_ROUTE_TO_SYSTEM = [
     "my laptop is sleeping",               # description
     "it's time to sleep",                  # conversational
     "battery low on motivation",           # metaphorical
-    "I have the memory of a goldfish",     # metaphorical — must not trigger RAM
+    "I have the memory of a goldfish",     # metaphorical - must not trigger RAM
 ]
 
 SHOULD_NOT_ROUTE_TO_OPEN_APP = [
@@ -1302,7 +1464,7 @@ class TestBoundaryValues:
         assert_routes_to("time", "system get_time")
 
     def test_single_word_open_no_route(self):
-        # "open" alone — no target → no route
+        # "open" alone - no target → no route
         assert_no_route("open")
 
     def test_single_word_close_no_route(self):
@@ -1445,16 +1607,47 @@ class TestMultiIntent:
         assert _any_contains(actions, "search search cats")
         assert _any_contains(actions, "search open_search_result 1")
 
+    def test_search_query_keeps_and_inside_plain_query(self):
+        actions = _routes("search for cats and dogs")
+        assert actions == ["search search cats and dogs"]
+
+    def test_search_query_keeps_and_then_allows_followup_command(self):
+        actions = _routes("search for cats and dogs then open the first result")
+        assert _any_contains(actions, "search search cats and dogs")
+        assert _any_contains(actions, "search open_search_result 1")
+
+    def test_image_search_query_keeps_and_inside_subject(self):
+        actions = _routes("find images of cats and dogs")
+        assert actions == ["search image_search cats and dogs"]
+
+    def test_download_query_keeps_and_inside_plain_query(self):
+        actions = _routes("download python and flask cheatsheet pdf")
+        assert actions == ["download download_from_query python and flask cheatsheet pdf"]
+
+    @pytest.mark.parametrize("text", [
+        "open it",
+        "open that",
+        "open the file",
+        "open downloaded",
+        "open last download",
+    ])
+    def test_contextual_open_reference_uses_last_download(self, text):
+        actions = _routes(text)
+        assert actions == ["open downloaded"]
+
     def test_previous_time_stt_typo_and_close_tab_chain(self):
         actions = _routes("go to previous time and close the tab")
         assert _any_contains(actions, "window switch_browser_tab previous")
         assert _any_contains(actions, "window close_browser_tab")
 
     def test_negated_segment_in_chain_is_skipped(self):
-        # "open chrome and don't close notepad" — second segment is negated
+        # "open chrome and don't close notepad" - second segment is negated
         actions = _routes("open chrome and don't close notepad")
         assert _any_contains(actions, "open_app chrome")
         assert not _any_contains(actions, "close_app notepad")
+
+    def test_vague_close_reference_does_not_become_app_name(self):
+        assert_no_route("close it")
 
     def test_screenshot_and_minimize(self):
         actions = _routes("take a screenshot then minimize the window")
@@ -1651,7 +1844,7 @@ class TestSafetyGates:
 
     # ── unsafe hotkeys must not be dispatched ──
     def test_ctrl_alt_del_not_in_safe_hotkey_map(self):
-        """ctrl+alt+del is not in the safe hotkey map — must not produce an action."""
+        """ctrl+alt+del is not in the safe hotkey map - must not produce an action."""
         actions = _routes("press ctrl alt del")
         assert not _any_contains(actions, "automation press_hotkey"), (
             f"ctrl+alt+del must not route to press_hotkey; got {actions}"
@@ -1666,7 +1859,7 @@ class TestSafetyGates:
 
 # ════════════════════════════════════════════════════════════════════
 # 24. WEATHER
-#     Deterministic router must intercept these — no LLM round-trip.
+#     Deterministic router must intercept these - no LLM round-trip.
 # ════════════════════════════════════════════════════════════════════
 
 class TestWeather:
@@ -1715,14 +1908,14 @@ class TestWeather:
             f"Input {text!r}: expected weather route, got {actions}"
         )
 
-    # Adversarial — must NOT route to weather
+    # Adversarial - must NOT route to weather
     @pytest.mark.parametrize("text", [
         "tell me about the weather system in meteorology",
-        "what is whether condition",   # deliberate typo — not a weather query
+        "what is whether condition",   # deliberate typo - not a weather query
     ])
     def test_conversational_weather_not_routed(self, text):
         actions = _routes(text)
-        # Either no route or routed to search — not to bare 'weather' action
+        # Either no route or routed to search - not to bare 'weather' action
         assert not any(a == "weather" for a in actions), (
             f"Input {text!r}: conversational weather must not produce bare 'weather' action, got {actions}"
         )
@@ -1818,11 +2011,22 @@ class TestReminders:
     def test_list_reminders(self, text):
         assert_routes_to(text, "reminder list")
 
+    @pytest.mark.parametrize("text,fragment", [
+        ("snooze reminder meeting for 10 minutes", "reminder snooze reminder meeting"),
+        ("delay alarm medicine by 5 minutes", "reminder delay alarm medicine"),
+        ("reschedule reminder meeting to 5pm", "reminder reschedule reminder meeting"),
+        ("move timer workout to 6pm", "reminder move timer workout"),
+    ])
+    def test_snooze_or_reschedule_reminder(self, text, fragment):
+        assert_routes_to(text, fragment)
+
     @pytest.mark.parametrize("text,ref_fragment", [
         ("cancel reminder call John",    "call john"),
         ("delete reminder meeting",      "meeting"),
         ("remove reminder take medicine","take medicine"),
         ("cancel my alarm",              "alarm"),
+        ("cancel all reminders",         "all reminders"),
+        ("clear all timers",             "all timers"),
     ])
     def test_cancel_reminder(self, text, ref_fragment):
         actions = _routes(text)
@@ -1832,7 +2036,7 @@ class TestReminders:
 
     # Must NOT route unrelated commands to reminders
     @pytest.mark.parametrize("text", [
-        "remember to save the file",      # "remember" alone — handled by chat
+        "remember to save the file",      # "remember" alone - handled by chat
         "what is a reminder",             # capability question
         "open chrome",
     ])
@@ -1866,6 +2070,13 @@ class TestGUIAutomation:
         "type a professional apology message",
         "type an essay about artificial intelligence",
         "type a message to the team",
+        "type a leave application for tomorrow",
+        "type a job application for python developer",
+        "write a leave application here",
+        "compose an email to my manager in this window",
+        "draft an application for college and type it here",
+        "write me an apology email and paste it here",
+        "write a job application here for python developer",
     ])
     def test_type_generate(self, text):
         actions = _routes(text)
@@ -1873,16 +2084,42 @@ class TestGUIAutomation:
             f"Input {text!r}: expected type_generate route, got {actions}"
         )
 
+    @pytest.mark.parametrize("text", [
+        "write an email to my boss",
+        "compose a message to the team",
+        "draft a formal application for leave",
+    ])
+    def test_write_content_without_destination_is_displayed(self, text):
+        actions = _routes(text)
+        assert any("content generate" in a for a in actions), (
+            f"Input {text!r}: expected content generation route, got {actions}"
+        )
+
     # type_generate must NOT fire for pure literal phrases
     @pytest.mark.parametrize("text", [
         "type hello",
         "type hi there",
         "type my password",
+        "write a python script here",
     ])
     def test_type_literal_not_generate(self, text):
         actions = _routes(text)
         assert not any("type_generate" in a for a in actions), (
             f"Input {text!r}: should be type_text, not type_generate; got {actions}"
+        )
+
+    @pytest.mark.parametrize("text,expected_fragment", [
+        ("write python code here to sort a list", "code paste python code to sort a list"),
+        ("type a script here that renames pdf files", "code paste a script that renames pdf files"),
+        ("paste javascript code in this editor for a button click", "code paste javascript code for a button click"),
+        ("write a python script here", "code paste a python script"),
+        ("write python code and type it here", "code paste python code"),
+        ("generate react code and insert it into this editor", "code paste react code"),
+    ])
+    def test_code_paste_destination(self, text, expected_fragment):
+        actions = _routes(text)
+        assert any(expected_fragment in a for a in actions), (
+            f"Input {text!r}: expected code paste route containing {expected_fragment!r}, got {actions}"
         )
 
     # ── bare click / double-click / right-click ──
@@ -1937,8 +2174,8 @@ class TestGUIAutomation:
     # ── n in scroll is parsed correctly ──
     def test_scroll_down_default_steps(self):
         actions = _routes("scroll down")
-        assert any("mouse_scroll down 3" in a for a in actions), (
-            f"scroll down default should be 3 steps, got {actions}"
+        assert any("mouse_scroll down 500" in a for a in actions), (
+            f"scroll down default should be 500 steps, got {actions}"
         )
 
     def test_scroll_up_explicit_steps(self):
@@ -1959,3 +2196,115 @@ class TestGUIAutomation:
             any(kw in a for kw in ("mouse_click", "mouse_scroll", "type_text", "type_generate"))
             for a in actions
         ), f"Input {text!r}: conversational text must not route to GUI action; got {actions}"
+
+
+# ════════════════════════════════════════════════════════════════════
+# 28. OVERLOADED-VERB CONFUSION
+#     High-risk verbs that have 3+ possible routes depending on context.
+#     Each test pins the expected winner and guards the dangerous losers.
+# ════════════════════════════════════════════════════════════════════
+
+class TestOverloadedVerbConfusion:
+
+    # ── "type" : automation type_text vs chat vs code generation ──
+
+    def test_type_hello_routes_to_type_text(self):
+        assert_routes_to("type hello", "type_text")
+        assert_not_routes_to("type hello", "type_generate")
+
+    def test_type_this_routes_to_type_text(self):
+        assert_routes_to("type this for me", "type_text")
+
+    def test_type_command_routes_to_type_text(self):
+        # "type <anything>" → automation type_text (literal keystrokes)
+        assert_routes_to("type a python function", "type_text")
+        assert_not_routes_to("type a python function", "mouse_click")
+
+    @pytest.mark.parametrize("text", [
+        "what are different types of sorting",
+        "what type is this variable",
+        "explain the type system in python",
+    ])
+    def test_type_conversational_does_not_route_to_automation(self, text):
+        actions = _routes(text)
+        assert not any("type_text" in a or "type_generate" in a for a in actions), (
+            f"Input {text!r}: conversational 'type' must not route to automation; got {actions}"
+        )
+
+    # ── "write" : creative generation goes to content generate, not write_file ──
+
+    @pytest.mark.parametrize("text", [
+        "write me a poem about the ocean",
+        "write an essay on climate",
+        "can you write a cover letter",
+    ])
+    def test_write_creative_routes_to_content_generate(self, text):
+        assert_routes_to(text, "content generate")
+        assert_not_routes_to(text, "write_file")
+
+    # ── "delete" : file delete (confirmed) vs screenshot delete ──
+
+    def test_delete_screenshot_routes_to_screenshot_delete(self):
+        assert_routes_to("delete the screenshot", "screenshot delete_screenshot")
+        assert_not_routes_to("delete the screenshot", "delete_file")
+
+    def test_delete_all_screenshots_routes_to_screenshot_delete_all(self):
+        assert_routes_to("delete all screenshots", "screenshot delete_all_screenshots")
+        assert_not_routes_to("delete all screenshots", "delete_file")
+
+    def test_delete_a_file_does_not_route_to_screenshot_or_reminder(self):
+        # File deletion is LLM-dispatched, not deterministically routed.
+        # Guard: must not accidentally route to screenshot delete or reminder cancel.
+        assert_not_routes_to("delete the file notes.txt", "screenshot delete_screenshot")
+        assert_not_routes_to("delete the file notes.txt", "reminder cancel")
+
+    @pytest.mark.parametrize("text", [
+        "how do I delete a variable in python",
+        "can you explain how to delete rows in pandas",
+    ])
+    def test_delete_conversational_does_not_route_to_tool(self, text):
+        actions = _routes(text)
+        assert not any("delete_file" in a or "delete_screenshot" in a for a in actions), (
+            f"Input {text!r}: conversational 'delete' must not route to destructive tool; got {actions}"
+        )
+
+    # ── "close" : window close vs app close vs browser tab vs screenshot viewer ──
+
+    def test_close_tab_not_close_app(self):
+        assert_routes_to("close tab", "window close_browser_tab")
+        assert_not_routes_to("close tab", "close_app")
+
+    def test_close_window_not_close_tab(self):
+        assert_routes_to("close this window", "window close_window")
+        assert_not_routes_to("close this window", "window close_browser_tab")
+
+    def test_close_app_by_name_not_window(self):
+        assert_routes_to("close notepad", "close_app notepad")
+        assert_not_routes_to("close notepad", "window close_window")
+
+    # ── "open" : app vs URL vs tab vs screenshot vs search result ──
+
+    def test_open_url_not_app(self):
+        assert_routes_to("open youtube.com", "open_url")
+        assert_not_routes_to("open youtube.com", "open_app")
+
+    def test_open_app_not_url(self):
+        assert_routes_to("open notepad", "open_app notepad")
+        assert_not_routes_to("open notepad", "open_url")
+
+    def test_open_second_result_not_app(self):
+        assert_routes_to("open the second result", "search open_search_result 2")
+        assert_not_routes_to("open the second result", "open_app")
+
+    def test_open_screenshot_not_app(self):
+        assert_routes_to("open the screenshot", "screenshot open_latest_screenshot")
+        assert_not_routes_to("open the screenshot", "open_app")
+
+    # ── "download" / "open result" boundary ──
+
+    def test_download_first_result_routes_to_download(self):
+        assert_routes_to("download the first result", "download download_from_cache 1")
+
+    def test_open_first_result_routes_to_search_result_not_download(self):
+        assert_routes_to("open the first result", "search open_search_result 1")
+        assert_not_routes_to("open the first result", "download")

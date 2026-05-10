@@ -17,6 +17,9 @@ class VoiceNormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_transcript("Open what's up"), "open whatsapp")
         self.assertEqual(normalize_transcript("close the edge"), "close edge")
         self.assertEqual(normalize_transcript("screen sort"), "screenshot")
+        self.assertEqual(normalize_transcript("double quick on file"), "double click on file")
+        self.assertEqual(normalize_transcript("rite a note"), "write a note")
+        self.assertEqual(normalize_transcript("right click on file"), "right click on file")
 
     def test_filters_acknowledgments_in_command_mode(self):
         analysis = analyze_transcript("thank you", mode="command")
@@ -24,9 +27,10 @@ class VoiceNormalizationTests(unittest.TestCase):
         self.assertEqual(analysis.ignore_reason, "acknowledgment")
 
     def test_accepts_action_single_word(self):
-        analysis = analyze_transcript("screenshot", mode="command")
-        self.assertFalse(analysis.should_ignore)
-        self.assertEqual(analysis.normalized_text, "screenshot")
+        for text in ("screenshot", "click", "type"):
+            analysis = analyze_transcript(text, mode="command")
+            self.assertFalse(analysis.should_ignore)
+            self.assertEqual(analysis.normalized_text, text)
 
     def test_accepts_media_toggle_single_words(self):
         for text in ("play", "pause", "resume", "space", "spacebar"):

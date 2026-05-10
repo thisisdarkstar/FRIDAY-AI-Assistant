@@ -25,14 +25,18 @@ import json
 import logging
 import os
 import re
-from typing import List, TypedDict
+from typing import Any, List, TypedDict
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from cachetools import TTLCache
+from threading import Lock
+
 from backend.utils.friday_logging import configure_named_logger
 from backend.utils.intent_router import normalize_intent_text, route_simple_intents
-from backend.utils.prompts import FEWSHOTS, preamble
+from backend.utils.prompts import FEWSHOTS, FEWSHOTS_TURBO, preamble
+from backend.core.action_plan import ActionPlan, action_plans_from_canonical
 
 # =============================================================================
 # LOGGING CONFIGURATION
@@ -77,32 +81,131 @@ class ClassificationDetail:
     matched_guard: str | None = None
     llm_output: str | None = None
 
+    @property
+    def action_plans(self) -> tuple[ActionPlan, ...]:
+        """Typed action plans derived from the canonical action strings."""
+        return action_plans_from_canonical(
+            self.actions,
+            confidence=self.confidence,
+            source=self.source,
+            reason=self.reason,
+        )
+
 
 # =============================================================================
 # CONFIGURATION
 # =============================================================================
 
-CONFIG = {
-    "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
-    "endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),
-    "api_key": os.getenv("LLM_API_KEY", "lm-studio"),
-    "chat_log_path": Path(os.getenv("CHAT_LOG_PATH", "backend/logs/ChatLog.json")),
-    "log_enabled": True,
-    "request_timeout": 30.0,
-    "max_retries": 3,
-    "retry_delay": 1.0,
-}
+def _build_config() -> dict:
+    return {
+        "model_name": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
+        "endpoint": os.getenv("LLM_ENDPOINT", os.getenv("OPENAI_API_BASE", "http://localhost:1234/v1")),
+        "api_key": os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", "lm-studio")),
+        "chat_log_path": Path(os.getenv("CHAT_LOG_PATH", "backend/logs/ChatLog.json")),
+        "log_enabled": True,
+        "request_timeout": 30.0,
+        "max_retries": 3,
+        "retry_delay": 1.0,
+    }
+
+
+CONFIG = _build_config()
 
 
 # =============================================================================
 # OPENAI CLIENT INITIALIZATION
 # =============================================================================
 
-client = OpenAI(
-    base_url=CONFIG["endpoint"],
-    api_key=CONFIG["api_key"],
-    timeout=CONFIG["request_timeout"],
-)
+def _build_client() -> OpenAI:
+    return OpenAI(
+        base_url=CONFIG["endpoint"],
+        api_key=CONFIG["api_key"],
+        timeout=CONFIG["request_timeout"],
+    )
+
+
+client = _build_client()
+
+
+# =============================================================================
+# CLASSIFICATION CACHE
+# =============================================================================
+
+_classify_cache: TTLCache = TTLCache(maxsize=256, ttl=300)
+_classify_lock = Lock()
+
+
+def _cached_classify(prompt: str, history_key: str = "") -> str | None:
+    key = (prompt.lower().strip(), history_key)
+    with _classify_lock:
+        return _classify_cache.get(key)
+
+
+def _store_classify(prompt: str, result: str, history_key: str = "") -> None:
+    key = (prompt.lower().strip(), history_key)
+    with _classify_lock:
+        _classify_cache[key] = result
+
+
+# =============================================================================
+# CLASSIFIER MODE
+# =============================================================================
+
+_CLASSIFIER_MODE = os.getenv("FRIDAY_CLASSIFIER_MODE", "turbo")
+
+
+# =============================================================================
+# PRE-BUILT BASE MESSAGES
+# =============================================================================
+
+def _build_fewshot_messages(fewshots: list[dict]) -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    for item in fewshots:
+        role = item.get("role")
+        content = item.get("content", "")
+        if role == "assistant":
+            content = _actions_to_json_content(content)
+        messages.append({"role": role, "content": content})
+    return messages
+
+
+if _CLASSIFIER_MODE == "full":
+    _base_fewshots = FEWSHOTS
+else:
+    _base_fewshots = FEWSHOTS_TURBO
+
+_BASE_MESSAGES_BUILT = False
+_BASE_MESSAGES: list[ChatMessage] = []
+
+
+def _ensure_base_messages() -> list[ChatMessage]:
+    global _BASE_MESSAGES_BUILT, _BASE_MESSAGES
+    if not _BASE_MESSAGES_BUILT:
+        _BASE_MESSAGES = [
+            {"role": "system", "content": preamble},
+            *_build_fewshot_messages(_base_fewshots),
+        ]
+        _BASE_MESSAGES_BUILT = True
+    return _BASE_MESSAGES
+
+
+def reload_model_config(env_path: str | Path | None = None) -> None:
+    global CONFIG, client, _CLASSIFIER_MODE, _base_fewshots, _BASE_MESSAGES_BUILT, _BASE_MESSAGES
+    if env_path:
+        load_dotenv(env_path, override=True)
+    else:
+        load_dotenv(override=True)
+    CONFIG = _build_config()
+    client = _build_client()
+    _CLASSIFIER_MODE = os.getenv("FRIDAY_CLASSIFIER_MODE", "turbo")
+    _base_fewshots = FEWSHOTS if _CLASSIFIER_MODE == "full" else FEWSHOTS_TURBO
+    _BASE_MESSAGES_BUILT = False
+    _BASE_MESSAGES = _ensure_base_messages()
+    logger.info(
+        "Model classifier config reloaded model=%s endpoint=%s",
+        CONFIG["model_name"],
+        CONFIG["endpoint"],
+    )
 
 
 # =============================================================================
@@ -165,8 +268,20 @@ TARGET_ALIASES = {
 }
 
 CONVERSATIONAL_REFERENCE_PATTERNS = (
-    ("tell_me_how", re.compile(r"\b(?:can|could|would|will)\s+you\s+tell\s+me\s+how\s+to\b")),
-    ("how_to_action", re.compile(r"\b(?:how to|how do i|how can i)\s+(?:open|close|switch|take|capture|set|change|adjust|search|find)\b")),
+    ("tell_me_how", re.compile(
+        r"\b(?:(?:can|could|would|will)\s+you\s+)?tell\s+me\s+how\s+(?:to|i\s+can|i\s+could|one\s+(?:can|could))\b"
+        r"|\b(?:can|could|would|will)\s+you\s+tell\s+me\s+how\s+to\b"
+    )),
+    ("how_to_action", re.compile(
+        r"\b(?:how\s+to|how\s+do\s+i|how\s+can\s+i|how\s+would\s+i|how\s+do\s+you)\s+"
+        r"(?:open|close|switch|take|capture|set|change|adjust|search|find|"
+        r"install|uninstall|update|upgrade|enable|disable|configure|setup|fix|use|access|get|run)\b"
+    )),
+    ("how_can_i_procedural", re.compile(
+        r"\bhow\s+(?:can|should|would|do)\s+(?:i|you|one|we)\s+"
+        r"(?:install|uninstall|update|upgrade|enable|disable|configure|setup|fix|use|access|get|run|"
+        r"open|close|switch|change|adjust|find|search|connect|download|remove|delete|add)\b"
+    )),
     ("if_i_say", re.compile(r"\bif\s+i\s+say\b")),
     ("what_happens_if", re.compile(r"\bwhat\s+happens\s+if\b")),
     ("thinking_about", re.compile(r"\b(?:i\s+was\s+thinking\s+about|thinking\s+about)\b")),
@@ -267,7 +382,7 @@ CAPABILITY_PREFIXES = (
     "what things can you",
 )
 
-# General knowledge / factual starters — routes to conversational_query, avoids LLM call
+# General knowledge / factual starters - routes to conversational_query, avoids LLM call
 # Note: "explain" and "tell me about" are caught earlier by CONVERSATIONAL_REFERENCE_PATTERNS
 GENERAL_PROMPT_PREFIXES = (
     "what is ", "what are ", "what was ", "what were ",
@@ -704,7 +819,7 @@ def _classify_general_guard(prompt_text: str) -> List[str]:
             tail = re.sub(r"\b(?:boss|friday|please)\b", "", tail).strip()
             if not tail or tail in ("for me", "today", "right now", "now"):
                 return [f"capability_query {prompt_text}"]
-            break  # matched a prefix but tail was specific — fall through
+            break  # matched a prefix but tail was specific - fall through
 
     # General knowledge/factual starters → conversational_query (general)
     if prompt_text.startswith(GENERAL_PROMPT_PREFIXES):
@@ -990,16 +1105,20 @@ def _classify_multi_segments(text: str) -> List[str]:
 
 
 def _invoke_llm_classifier(prompt_text: str, history: List[dict] | None = None) -> str:
-    messages: List[ChatMessage] = [
-        {"role": "system", "content": preamble},
-        *FEWSHOTS,
-    ]
-    
-    # Inject history if available (limit to last 5 for efficiency)
+    history_key = "".join(
+        f"{m['role']}:{m['content']}" for m in (history or [])[-5:]
+    )
+    cached = _cached_classify(prompt_text, history_key)
+    if cached is not None:
+        logger.info("LLM Classification cache hit: %s", prompt_text[:50])
+        return cached
+
+    messages: List[ChatMessage] = list(_ensure_base_messages())
+
     if history:
         for msg in history[-5:]:
             messages.append({"role": msg["role"], "content": msg["content"]})
-    
+
     messages.append({"role": "user", "content": prompt_text})
 
     result = client.chat.completions.create(
@@ -1012,13 +1131,141 @@ def _invoke_llm_classifier(prompt_text: str, history: List[dict] | None = None) 
 
     content = result.choices[0].message.content.strip() if result.choices else ""
     logger.info("LLM Classification Raw: %s", content)
+    _store_classify(prompt_text, content, history_key)
     return content
 
 
-def _parse_llm_actions(llm_output: str) -> List[str]:
-    if not llm_output:
+def _strip_json_fence(text: str) -> str:
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
+def _extract_balanced_json(text: str) -> str | None:
+    """Return the first balanced JSON object or array, ignoring trailing junk."""
+    for start_char, end_char in [("{", "}"), ("[", "]")]:
+        start = text.find(start_char)
+        if start < 0:
+            continue
+        depth = 0
+        in_string = False
+        escape_next = False
+        for i, ch in enumerate(text[start:], start):
+            if escape_next:
+                escape_next = False
+                continue
+            if ch == "\\" and in_string:
+                escape_next = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if ch == start_char:
+                depth += 1
+            elif ch == end_char:
+                depth -= 1
+                if depth == 0:
+                    return text[start : i + 1]
+    return None
+
+
+def _loads_llm_json(text: str) -> Any | None:
+    cleaned = _strip_json_fence(text)
+    if not cleaned:
+        return None
+
+    # Balanced extractor first - handles trailing junk like `}"` or `)"]}` that
+    # the 1.5B model sometimes appends after the closing brace.
+    balanced = _extract_balanced_json(cleaned)
+    candidates = [balanced] if balanced else []
+    candidates.append(cleaned)
+    object_start = cleaned.find("{")
+    object_end = cleaned.rfind("}")
+    if object_start >= 0 and object_end > object_start:
+        candidates.append(cleaned[object_start:object_end + 1])
+    array_start = cleaned.find("[")
+    array_end = cleaned.rfind("]")
+    if array_start >= 0 and array_end > array_start:
+        candidates.append(cleaned[array_start:array_end + 1])
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return json.loads(candidate)
+        except (TypeError, json.JSONDecodeError):
+            continue
+    return None
+
+
+def _stringify_structured_args(args: Any) -> str:
+    if args is None or args == "":
+        return ""
+    if isinstance(args, str):
+        return _collapse_whitespace(args)
+    if isinstance(args, (int, float, bool)):
+        return str(args).lower() if isinstance(args, bool) else str(args)
+    if isinstance(args, (list, tuple)):
+        return " ".join(_stringify_structured_args(item) for item in args if item not in (None, ""))
+    if isinstance(args, dict):
+        if len(args) == 1:
+            key, value = next(iter(args.items()))
+            if str(key).lower() in {"keys", "hotkey", "combo"} and isinstance(value, (list, tuple)):
+                return "+".join(_stringify_structured_args(item) for item in value if item not in (None, ""))
+            return _stringify_structured_args(value)
+        parts = []
+        for key, value in args.items():
+            if value in (None, ""):
+                continue
+            rendered = _stringify_structured_args(value)
+            if rendered:
+                parts.append(f"{key}={rendered}")
+        return " ".join(parts)
+    return _collapse_whitespace(str(args))
+
+
+def _structured_action_to_canonical(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        actions: list[str] = []
+        for item in value:
+            actions.extend(_structured_action_to_canonical(item))
+        return actions
+    if not isinstance(value, dict):
         return []
 
+    for key in ("action", "canonical_action", "canonical", "command"):
+        raw = value.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return [raw]
+
+    nested = value.get("actions")
+    if nested is not None:
+        return _structured_action_to_canonical(nested)
+
+    intent = _collapse_whitespace(str(value.get("intent") or value.get("category") or "").lower())
+    tool = _collapse_whitespace(str(value.get("tool") or value.get("name") or "").lower())
+    if not intent and tool in {"open_app", "close_app"}:
+        intent = tool
+        tool = ""
+    if not intent:
+        return []
+
+    args = _stringify_structured_args(value.get("args", value.get("arguments", value.get("params"))))
+    pieces = [intent]
+    if tool:
+        pieces.append(tool)
+    if args:
+        pieces.append(args)
+    return [" ".join(pieces)]
+
+
+def _parse_raw_action_lines(llm_output: str) -> List[str]:
     parsed: List[str] = []
     for part in llm_output.replace("\n", ",").split(","):
         candidate = _canonicalize_action(part)
@@ -1029,9 +1276,47 @@ def _parse_llm_actions(llm_output: str) -> List[str]:
     return normalize_response(parsed)
 
 
+def _actions_to_json_content(action_text: str) -> str:
+    actions = _parse_raw_action_lines(action_text)
+    if not actions:
+        actions = [_collapse_whitespace(action_text)]
+    return json.dumps(
+        {"actions": [{"action": action} for action in actions if action]},
+        separators=(",", ":"),
+    )
+
+
+def _structured_fewshot_messages() -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    for item in FEWSHOTS:
+        role = item.get("role")
+        content = item.get("content", "")
+        if role == "assistant":
+            content = _actions_to_json_content(content)
+        messages.append({"role": role, "content": content})
+    return messages
+
+
+def _parse_llm_actions(llm_output: str) -> List[str]:
+    if not llm_output:
+        return []
+
+    parsed_json = _loads_llm_json(llm_output)
+    if parsed_json is not None:
+        structured_actions = _structured_action_to_canonical(parsed_json)
+        parsed: list[str] = []
+        for action in structured_actions:
+            candidate = _canonicalize_action(action)
+            if candidate and any(candidate.startswith(intent) for intent in KNOWN_TYPES):
+                parsed.append(candidate)
+        return normalize_response(parsed)
+
+    return _parse_raw_action_lines(llm_output)
+
+
 def _log_classification(detail: ClassificationDetail) -> None:
     logger.info(
-        "classification_trace prompt=%r normalized=%r mode=%s source=%s guard=%s confidence=%s actions=%s llm_output=%r reason=%s",
+        "classification_trace prompt=%r normalized=%r mode=%s source=%s guard=%s confidence=%s actions=%s plans=%s llm_output=%r reason=%s",
         detail.prompt,
         detail.normalized_prompt,
         detail.mode,
@@ -1039,6 +1324,7 @@ def _log_classification(detail: ClassificationDetail) -> None:
         detail.matched_guard,
         detail.confidence,
         list(detail.actions),
+        [plan.as_dict() for plan in detail.action_plans],
         detail.llm_output,
         detail.reason,
     )

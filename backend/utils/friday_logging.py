@@ -17,6 +17,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Iterator
 from uuid import uuid4
@@ -108,6 +109,9 @@ def _make_rotating_handler(log_file: str | Path, level: int) -> RotatingFileHand
         backupCount=backup_count,
         encoding="utf-8",
     )
+    # Rename rotated files from  friday.log.1 → friday.1.log  so the
+    # .log extension is preserved and editors/tools recognise them correctly.
+    handler.namer = lambda name: re.sub(r'\.log\.(\d+)$', r'.\1.log', name)
     handler.setLevel(level)
     handler.setFormatter(logging.Formatter(DEFAULT_FORMAT))
     handler._friday_log_path = str(path.resolve())  # type: ignore[attr-defined]

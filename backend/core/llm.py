@@ -37,6 +37,12 @@ def get_llm_client() -> OpenAI:
     return _llm_client
 
 
+def reset_llm_client() -> None:
+    """Discard the cached client so the next call uses current env settings."""
+    global _llm_client
+    _llm_client = None
+
+
 def chat_completion(
     messages: list,
     model: str = None,

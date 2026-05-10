@@ -7,6 +7,7 @@ logs
 *.pytest_cache
 pyenv*/*
 backend/data/*
+data/assistant_state.json
 .vscode
 backend/tmp/
 tmp
@@ -15,3 +16,4 @@ node_modules/*
 test
 .claude
 generate_project_md.py
+*PLAN.md

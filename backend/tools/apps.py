@@ -141,6 +141,9 @@ class AppLauncher:
         "sticky note": "StickyNotes",
         "sticky": "StickyNotes",
         "sticky notes app": "StickyNotes",
+        
+        # Game store
+        "epic games": "epic"
     }
     
     def __init__(self):
@@ -307,7 +310,7 @@ class AppManager:
             webbrowser.open(app_name)
             return {"success": True, "method": "url", "url": app_name}
         
-        # Priority desktop apps — checked BEFORE the website map so that installed
+        # Priority desktop apps - checked BEFORE the website map so that installed
         # desktop apps (e.g. WhatsApp) are opened instead of their web counterpart.
         priority_desktop = {
             "whatsapp": ["WhatsApp.exe", "WhatsApp"],
