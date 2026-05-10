@@ -458,6 +458,10 @@ app.register_blueprint(create_config_blueprint(
     lambda env_path: _refresh_runtime_llm_settings(env_path),
 ))
 
+from frontend.routes.reminders import create_reminders_blueprint
+
+app.register_blueprint(create_reminders_blueprint())
+
 
 # ---------------------------------------------------------------------------
 # Factory Function

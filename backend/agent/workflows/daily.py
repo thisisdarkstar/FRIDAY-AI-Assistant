@@ -226,26 +226,36 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     elif raw.lower().startswith("set "):
         raw = raw[len("set "):]
 
+    # Normalize a.m./p.m. variants for both time parsing and message extraction
+    raw = re.sub(r"\ba\.m\.?", "am", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\bp\.m\.?", "pm", raw, flags=re.IGNORECASE)
+
     fire_at = parse_reminder_time(raw)
     if not fire_at:
         return (
             "I couldn't figure out the time for that reminder, Boss. "
-            "Try: 'remind me to call John in 30 minutes' or 'set alarm at 9am'."
+            "Try: 'remind me to drink water in 30 minutes' or 'set alarm at 9am'."
         )
 
     message = re.sub(
-        r"\s*(in\s+\d+\s+(?:second|minute|hour|day)s?|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*",
+        r"\s*(in\s+\d+\s+(?:second|minute|hour|day)s?|(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*",
         " ",
         raw,
         flags=re.IGNORECASE,
     ).strip()
     message = re.sub(
-        r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+)?|"
+        r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+|for\s+)?|"
         r"remind\s+me\s+(?:to\s+)?|timer\s+for\s+)",
         "",
         message,
         flags=re.IGNORECASE,
-    ).strip() or raw.strip()
+    ).strip()
+    if not message or re.match(
+        r"^(?:(?:set\s+)?(?:a\s+|an\s+)?(?:reminder|alarm|timer)|remind(?:\s+me)?|add|create|set|for|a)\s*$",
+        message,
+        re.IGNORECASE,
+    ):
+        message = "Reminder"
 
     reminder = add_reminder(message, fire_at)
     time_str = fire_at.strftime("%I:%M %p")

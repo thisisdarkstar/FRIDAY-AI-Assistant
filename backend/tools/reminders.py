@@ -50,7 +50,7 @@ def _save(reminders: list[dict[str, Any]]) -> None:
 # ---------------------------------------------------------------------------
 
 _TIME_OF_DAY_RE = re.compile(
-    r"(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?",
+    r"(?:(?:at|for)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?",
     re.IGNORECASE,
 )
 _RELATIVE_RE = re.compile(
@@ -62,6 +62,9 @@ _RELATIVE_RE = re.compile(
 def parse_reminder_time(text: str) -> datetime | None:
     """Parse a natural-language time expression into a future datetime."""
     text = text.lower().strip()
+    # Normalize STT variants: "a.m."/"a.m" → "am", "p.m."/"p.m" → "pm"
+    text = re.sub(r"\ba\.m\.?", "am", text)
+    text = re.sub(r"\bp\.m\.?", "pm", text)
     now = datetime.now()
 
     # "in X minutes/hours/seconds/days"
@@ -122,10 +125,13 @@ def _fire_reminder(reminder_id: str, message: str) -> None:
     except Exception:
         pass
 
-    # TTS
+    # TTS — explicitly read the current voice setting so background-thread
+    # reminders use the same voice the user has selected, not a stale default.
     try:
+        import os as _os
         from backend.core.tts import speak
-        speak(f"Reminder, Boss: {message}", summarize=False)
+        voice_id = _os.getenv("TTS_DEFAULT_VOICE") or None
+        speak(f"Reminder, Boss: {message}", summarize=False, voice=voice_id)
     except Exception:
         pass
 

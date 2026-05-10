@@ -22,6 +22,9 @@ SAFE_BRAIN_ACTION_PREFIXES = (
     "clipboard ",
     "automation ",
     "files ",
+    "reminder ",
+    "memory ",
+    "weather",
     "FRIDAY_SLEEP",
 )
 

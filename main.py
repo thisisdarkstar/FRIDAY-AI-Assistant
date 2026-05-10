@@ -1,3 +1,4 @@
+import atexit
 import logging
 import os
 import sys
@@ -45,6 +46,11 @@ warnings.filterwarnings("ignore", message=".*IUnknown.*")
 warnings.filterwarnings("ignore", message=".*Win32.*")
 
 logger = logging.getLogger(__name__)
+
+# Prevent Windows from sleeping while FRIDAY is running
+from backend.utils.wake_lock import acquire as _wake_acquire, release as _wake_release
+_wake_acquire()
+atexit.register(_wake_release)
 
 
 _GREETINGS = {
@@ -250,6 +256,7 @@ def main():
         global _shutdown_requested, _stt_instance, _voice_runtime
         _shutdown_requested = True
         print("\n[*] Shutting down...", flush=True)
+        _wake_release()
         # Flush logging
         try:
             for h in logging.root.handlers:

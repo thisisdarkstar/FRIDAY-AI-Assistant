@@ -116,7 +116,9 @@ DEFAULT_VOICE_ID = os.getenv("TTS_DEFAULT_VOICE", "aria")
 def get_voice_profile(voice_id: str | None = None) -> VoiceProfile:
     if voice_id and voice_id in VOICE_PROFILES:
         return VOICE_PROFILES[voice_id]
-    return VOICE_PROFILES.get(DEFAULT_VOICE_ID, VOICE_PROFILES["friday"])
+    # Read dynamically so runtime voice changes (settings reload) take effect immediately
+    current_default = os.getenv("TTS_DEFAULT_VOICE", DEFAULT_VOICE_ID)
+    return VOICE_PROFILES.get(current_default, VOICE_PROFILES.get(DEFAULT_VOICE_ID, VOICE_PROFILES["friday"]))
 
 
 def list_voices() -> List[dict]:

@@ -927,6 +927,135 @@ svg {
     grid-column: 1 / -1;
 }
 
+/* ── Reminders panel ─────────────────────────────────────────────────────── */
+
+.tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: var(--accent);
+    color: #000;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    margin-left: 4px;
+    vertical-align: middle;
+}
+
+.reminders-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.reminder-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    transition: border-color 0.2s, background 0.2s;
+}
+
+.reminder-item.reminder-soon {
+    border-color: rgba(234, 179, 8, 0.55);
+    background: rgba(234, 179, 8, 0.06);
+}
+
+.reminder-item.reminder-urgent {
+    border-color: rgba(239, 91, 91, 0.65);
+    background: rgba(239, 91, 91, 0.08);
+}
+
+.reminder-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.reminder-message {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.reminder-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.reminder-time {
+    opacity: 0.75;
+}
+
+.reminder-countdown {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.reminder-soon .reminder-countdown {
+    color: #eab308;
+}
+
+.reminder-urgent .reminder-countdown {
+    color: #ef5b5b;
+}
+
+.reminder-cancel-btn {
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.reminder-cancel-btn svg {
+    width: 14px;
+    height: 14px;
+    stroke: currentColor;
+    stroke-width: 2;
+    fill: none;
+    stroke-linecap: round;
+}
+
+.reminder-cancel-btn:hover,
+.reminder-cancel-btn:focus-visible {
+    border-color: rgba(239, 91, 91, 0.55);
+    color: #ef5b5b;
+    background: rgba(239, 91, 91, 0.1);
+    outline: none;
+}
+
+.empty-reminders {
+    margin: 0;
+    padding: 44px 16px;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+/* ── End reminders panel ─────────────────────────────────────────────────── */
+
 .modal {
     position: fixed;
     inset: 0;
@@ -1346,7 +1475,7 @@ svg {
     }
 
     .activity-tabs {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(5, 1fr);
     }
 }
 

@@ -2384,8 +2384,10 @@ _FILES_LIST_EXACT = frozenset({
 _REMINDER_SET_RE = re.compile(
     r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)|remind\s+me|"
     r"(?:add|create)\s+(?:a\s+)?reminder)\s+"
-    r"(?:to\s+|that\s+|about\s+)?(?P<message>.+?)\s+"
-    r"(?:in\s+\d+\s+(?:second|minute|hour|day)s?|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?).*$",
+    r"(?:to\s+|that\s+|about\s+)?"
+    r"(?:(?P<message>.+?)\s+)?"
+    r"(?:in\s+\d+\s+(?:second|minute|hour|day)s?|"
+    r"(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?).*$",
     re.IGNORECASE,
 )
 _TIMER_RE = re.compile(
@@ -2395,9 +2397,11 @@ _TIMER_RE = re.compile(
 )
 _REMINDER_LIST_RE = re.compile(
     r"^(?:"
-    r"(?:show|list|tell me|display)\s+(?:my\s+)?(?:reminders?|alarms?|timers?)|"
-    r"what\s+(?:are\s+)?(?:my\s+)?(?:reminders?|alarms?|timers?)(?:\s+do\s+i\s+have)?|"
-    r"what\s+(?:reminders?|alarms?|timers?)\s+do\s+i\s+have"
+    r"(?:show|list|display)\s+(?:me\s+)?(?:(?:all|my|the)\s+)*(?:reminders?|alarms?|timers?)\b.*|"
+    r"tell\s+me\s+(?:(?:about|all|total|how\s+many)\s+)*(?:(?:all|my|the)\s+)*(?:reminders?|alarms?|timers?)\b.*|"
+    r"how\s+many\s+reminders?\b.*|"
+    r"what\s+(?:are\s+)?(?:(?:all|my|the)\s+)*(?:reminders?|alarms?|timers?)\b.*|"
+    r"what\s+(?:reminders?|alarms?|timers?)\s+do\s+i\s+have.*"
     r")$",
     re.IGNORECASE,
 )

@@ -207,6 +207,7 @@
                                 <button class="activity-tab active" type="button" data-activity-tab="history" role="tab" aria-selected="true">History</button>
                                 <button class="activity-tab" type="button" data-activity-tab="artifacts" role="tab" aria-selected="false">Artifacts</button>
                                 <button class="activity-tab" type="button" data-activity-tab="screenshots" role="tab" aria-selected="false">Screenshots</button>
+                                <button class="activity-tab" type="button" data-activity-tab="reminders" role="tab" aria-selected="false">Reminders <span class="tab-badge" id="remindersBadge" hidden></span></button>
                                 <button class="activity-tab" type="button" data-activity-tab="diagnostics" role="tab" aria-selected="false">Diagnostics</button>
                             </div>
                         </div>
@@ -253,6 +254,20 @@
                             </div>
                             <div class="screenshots-grid" id="screenshotsGrid">
                                 <p class="empty-screenshots">No screenshots yet</p>
+                            </div>
+                        </section>
+
+                        <section class="reminders-section activity-view" data-activity-panel="reminders" hidden>
+                            <div class="section-header">
+                                <h3>Active Reminders</h3>
+                                <div class="section-actions">
+                                    <button class="icon-btn" id="refreshReminders" title="Refresh reminders" aria-label="Refresh reminders">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6"></path><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"></path></svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="reminders-list" id="remindersList">
+                                <p class="empty-reminders">No active reminders</p>
                             </div>
                         </section>
 
@@ -384,6 +399,7 @@
     <script src="{{ url_for('static', filename='js/ui.js') }}?v=20260510-dialog"></script>
     <script src="{{ url_for('static', filename='js/diagnostics.js') }}?v=20260505-diagnostics-split"></script>
     <script src="{{ url_for('static', filename='js/screenshots.js') }}?v=20260510-dialog"></script>
+    <script src="{{ url_for('static', filename='js/reminders.js') }}?v=20260510-dialog"></script>
     <script src="{{ url_for('static', filename='js/bootstrap.js') }}?v=20260505-bootstrap-split"></script>
 </body>
 </html>

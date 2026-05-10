@@ -43,7 +43,7 @@ Categories:
   - find_double_click TARGET: OCR-locate and double-click → `automation find_double_click my file`
   - find_right_click TARGET: OCR-locate and right-click → `automation find_right_click desktop`
 - reminder: set, list, or cancel reminders and timers
-  - `reminder set remind me to call John in 30 minutes`
+  - `reminder set <user's exact phrase>` e.g. `reminder set set a reminder for 9pm` or `reminder set remind me to drink water in 1 hour`
   - `reminder set_timer set a timer for 10 minutes`
   - `reminder list`
   - `reminder cancel <id or keyword>`
@@ -270,8 +270,16 @@ FEWSHOTS = [
     # ── Reminders ─────────────────────────────────────────────────────
     {"role": "user", "content": "set alarm for 7am"},
     {"role": "assistant", "content": "reminder set set alarm for 7am"},
+    {"role": "user", "content": "set a reminder for 9pm"},
+    {"role": "assistant", "content": "reminder set set a reminder for 9pm"},
+    {"role": "user", "content": "remind me at 6am"},
+    {"role": "assistant", "content": "reminder set remind me at 6am"},
     {"role": "user", "content": "remind me to call John in 30 minutes"},
     {"role": "assistant", "content": "reminder set remind me to call John in 30 minutes"},
+    {"role": "user", "content": "remind me to drink water in 1 hour"},
+    {"role": "assistant", "content": "reminder set remind me to drink water in 1 hour"},
+    {"role": "user", "content": "set a reminder to take medicine at 8pm"},
+    {"role": "assistant", "content": "reminder set set a reminder to take medicine at 8pm"},
     {"role": "user", "content": "set a timer for 10 minutes"},
     {"role": "assistant", "content": "reminder set_timer set a timer for 10 minutes"},
     {"role": "user", "content": "set a timer for 5 minutes"},
@@ -279,6 +287,12 @@ FEWSHOTS = [
     {"role": "user", "content": "start a 10 minute timer"},
     {"role": "assistant", "content": "reminder set_timer 10 minutes"},
     {"role": "user", "content": "show my reminders"},
+    {"role": "assistant", "content": "reminder list"},
+    {"role": "user", "content": "show me all my reminders"},
+    {"role": "assistant", "content": "reminder list"},
+    {"role": "user", "content": "how many reminders do I have"},
+    {"role": "assistant", "content": "reminder list"},
+    {"role": "user", "content": "list all reminders"},
     {"role": "assistant", "content": "reminder list"},
     {"role": "user", "content": "cancel reminder call John"},
     {"role": "assistant", "content": "reminder cancel call John"},
@@ -523,6 +537,8 @@ FEWSHOTS_TURBO = [
     {"role": "assistant", "content": "weather tokyo"},
     {"role": "user", "content": "remind me to call John in 30 minutes"},
     {"role": "assistant", "content": "reminder set remind me to call John in 30 minutes"},
+    {"role": "user", "content": "set a reminder for 9pm"},
+    {"role": "assistant", "content": "reminder set set a reminder for 9pm"},
     {"role": "user", "content": "set a timer for 10 minutes"},
     {"role": "assistant", "content": "reminder set_timer set a timer for 10 minutes"},
     {"role": "user", "content": "show my reminders"},
