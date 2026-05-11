@@ -121,334 +121,158 @@ Critical rules:
 
 FEWSHOTS = [
     # ── Chat / Capability ─────────────────────────────────────────────
+    # Gap: greetings bypass route_simple_intents entirely
     {"role": "user", "content": "hello friday"},
     {"role": "assistant", "content": "chat hello friday"},
-    {"role": "user", "content": "how are you"},
-    {"role": "assistant", "content": "chat how are you"},
-    {"role": "user", "content": "how are you today"},
-    {"role": "assistant", "content": "chat how are you today"},
     {"role": "user", "content": "hey friday what's up"},
     {"role": "assistant", "content": "chat hey friday what's up"},
     {"role": "user", "content": "what can you do"},
     {"role": "assistant", "content": "capability_query what can you do"},
-    {"role": "user", "content": "what are your capabilities"},
-    {"role": "assistant", "content": "capability_query what are your capabilities"},
-    {"role": "user", "content": "what can you do friday"},
-    {"role": "assistant", "content": "capability_query what can you do friday"},
     # ── Open / Close App ──────────────────────────────────────────────
+    # Format anchors (router handles these, but LLM needs the output format)
     {"role": "user", "content": "open chrome"},
     {"role": "assistant", "content": "open_app chrome"},
-    {"role": "user", "content": "open notepad"},
-    {"role": "assistant", "content": "open_app notepad"},
-    {"role": "user", "content": "please close edge"},
-    {"role": "assistant", "content": "close_app edge"},
     {"role": "user", "content": "close spotify"},
     {"role": "assistant", "content": "close_app spotify"},
     # ── Open URL ──────────────────────────────────────────────────────
-    {"role": "user", "content": "open youtube.com"},
+    {"role": "user", "content": "go to youtube.com"},
     {"role": "assistant", "content": "open_url youtube.com"},
-    {"role": "user", "content": "go to github.com"},
-    {"role": "assistant", "content": "open_url github.com"},
     # ── Window / Tab management ───────────────────────────────────────
     {"role": "user", "content": "close this tab"},
     {"role": "assistant", "content": "window close_browser_tab"},
-    {"role": "user", "content": "open a new tab"},
-    {"role": "assistant", "content": "window open_new_browser_tab"},
-    {"role": "user", "content": "reload the page"},
-    {"role": "assistant", "content": "window reload_tab"},
-    {"role": "user", "content": "refresh this page"},
-    {"role": "assistant", "content": "window reload_tab"},
     {"role": "user", "content": "go back"},
     {"role": "assistant", "content": "window browser_back"},
     {"role": "user", "content": "go forward"},
     {"role": "assistant", "content": "window browser_forward"},
     {"role": "user", "content": "minimize this window"},
     {"role": "assistant", "content": "window minimize_window"},
-    {"role": "user", "content": "maximize the window"},
-    {"role": "assistant", "content": "window maximize_window"},
-    {"role": "user", "content": "could you switch to chrome"},
-    {"role": "assistant", "content": "window activate_app_by_name chrome"},
-    {"role": "user", "content": "switch to chrome"},
-    {"role": "assistant", "content": "window activate_app_by_name chrome"},
     # ── Screenshot ────────────────────────────────────────────────────
     {"role": "user", "content": "take a screenshot"},
     {"role": "assistant", "content": "screenshot take_screenshot"},
-    {"role": "user", "content": "can you take a screenshot please"},
-    {"role": "assistant", "content": "screenshot take_screenshot"},
     {"role": "user", "content": "take a screenshot and open it"},
     {"role": "assistant", "content": "screenshot take_and_open_screenshot"},
-    {"role": "user", "content": "describe what's on my screen"},
-    {"role": "assistant", "content": "screenshot describe_screen"},
+    # Gap: "what do you see" is not in route_simple_intents
     {"role": "user", "content": "what do you see on screen"},
     {"role": "assistant", "content": "screenshot describe_screen"},
-    {"role": "user", "content": "show my screenshots"},
-    {"role": "assistant", "content": "screenshot list_screenshots"},
     {"role": "user", "content": "open the last screenshot"},
     {"role": "assistant", "content": "screenshot open_latest_screenshot"},
     # ── Realtime / Search ─────────────────────────────────────────────
-    {"role": "user", "content": "what is the current time"},
-    {"role": "assistant", "content": "realtime what is the current time"},
     {"role": "user", "content": "search for python tutorial"},
     {"role": "assistant", "content": "realtime search python tutorial"},
-    {"role": "user", "content": "find cat images"},
-    {"role": "assistant", "content": "realtime image search cat"},
+    # Gap: factual "who is" queries not in route_simple_intents
+    {"role": "user", "content": "who is elon musk"},
+    {"role": "assistant", "content": "realtime who is elon musk"},
     {"role": "user", "content": "find images of mountains"},
     {"role": "assistant", "content": "realtime image search mountains"},
     {"role": "user", "content": "find a python cheatsheet pdf"},
     {"role": "assistant", "content": "realtime file search python cheatsheet pdf"},
-    {"role": "user", "content": "google search python"},
-    {"role": "assistant", "content": "google search python"},
-    {"role": "user", "content": "search in bing python tutorial"},
-    {"role": "assistant", "content": "bing search python tutorial"},
     {"role": "user", "content": "bing search local restaurants"},
     {"role": "assistant", "content": "bing search local restaurants"},
-    {"role": "user", "content": "search python docs"},
-    {"role": "assistant", "content": "realtime search python docs"},
-    {"role": "user", "content": "who is elon musk"},
-    {"role": "assistant", "content": "realtime who is elon musk"},
-    {"role": "user", "content": "who is the president of france"},
-    {"role": "assistant", "content": "realtime who is the president of france"},
-    {"role": "user", "content": "search youtube funny cats"},
-    {"role": "assistant", "content": "youtube search funny cats"},
     {"role": "user", "content": "youtube search lofi beats"},
     {"role": "assistant", "content": "youtube search lofi beats"},
     {"role": "user", "content": "open result 1"},
     {"role": "assistant", "content": "search result 1"},
+    # Gap: "show me more results" (vs "show more results" which the router catches)
     {"role": "user", "content": "show me more results"},
-    {"role": "assistant", "content": "search more results"},
-    {"role": "user", "content": "show more results"},
     {"role": "assistant", "content": "search more results"},
     # ── Download ──────────────────────────────────────────────────────
     {"role": "user", "content": "download python cheatsheet pdf"},
     {"role": "assistant", "content": "download query python cheatsheet pdf"},
     {"role": "user", "content": "download result 2"},
     {"role": "assistant", "content": "download result 2"},
-    {"role": "user", "content": "download the first result"},
-    {"role": "assistant", "content": "download result 1"},
     # ── Weather ───────────────────────────────────────────────────────
     {"role": "user", "content": "what is the weather today"},
     {"role": "assistant", "content": "weather"},
     {"role": "user", "content": "weather in London"},
     {"role": "assistant", "content": "weather london"},
-    {"role": "user", "content": "what is the temperature in Mumbai"},
-    {"role": "assistant", "content": "weather mumbai"},
     {"role": "user", "content": "will it rain today"},
     {"role": "assistant", "content": "weather"},
-    # ── System - audio/display ────────────────────────────────────────
+    # ── System ────────────────────────────────────────────────────────
     {"role": "user", "content": "mute"},
     {"role": "assistant", "content": "system mute_audio"},
-    {"role": "user", "content": "unmute"},
-    {"role": "assistant", "content": "system unmute_audio"},
-    {"role": "user", "content": "turn up the volume"},
-    {"role": "assistant", "content": "system increase_volume"},
-    {"role": "user", "content": "lower the volume"},
-    {"role": "assistant", "content": "system decrease_volume"},
     {"role": "user", "content": "set volume to 50"},
     {"role": "assistant", "content": "system adjust_volume 50"},
-    {"role": "user", "content": "lower the brightness"},
-    {"role": "assistant", "content": "system decrease_brightness"},
     {"role": "user", "content": "set brightness to 80"},
     {"role": "assistant", "content": "system adjust_brightness 80"},
-    # ── System - power ────────────────────────────────────────────────
     {"role": "user", "content": "shut down the computer"},
     {"role": "assistant", "content": "system shutdown_pc"},
-    {"role": "user", "content": "restart my pc"},
-    {"role": "assistant", "content": "system restart_pc"},
     {"role": "user", "content": "lock my screen"},
     {"role": "assistant", "content": "system lock_pc"},
-    {"role": "user", "content": "put the pc to sleep"},
-    {"role": "assistant", "content": "system sleep_pc"},
-    {"role": "user", "content": "sleep the pc"},
-    {"role": "assistant", "content": "system sleep_pc"},
-    # ── System - info ─────────────────────────────────────────────────
     {"role": "user", "content": "check my battery"},
     {"role": "assistant", "content": "system system_info battery"},
-    {"role": "user", "content": "how much ram am I using"},
-    {"role": "assistant", "content": "system system_info memory"},
     {"role": "user", "content": "show system info"},
     {"role": "assistant", "content": "system system_info summary"},
     # ── Reminders ─────────────────────────────────────────────────────
-    {"role": "user", "content": "set alarm for 7am"},
-    {"role": "assistant", "content": "reminder set set alarm for 7am"},
-    {"role": "user", "content": "set a reminder for 9pm"},
-    {"role": "assistant", "content": "reminder set set a reminder for 9pm"},
-    {"role": "user", "content": "remind me at 6am"},
-    {"role": "assistant", "content": "reminder set remind me at 6am"},
     {"role": "user", "content": "remind me to call John in 30 minutes"},
     {"role": "assistant", "content": "reminder set remind me to call John in 30 minutes"},
-    {"role": "user", "content": "remind me to drink water in 1 hour"},
-    {"role": "assistant", "content": "reminder set remind me to drink water in 1 hour"},
-    {"role": "user", "content": "set a reminder to take medicine at 8pm"},
-    {"role": "assistant", "content": "reminder set set a reminder to take medicine at 8pm"},
     {"role": "user", "content": "set a timer for 10 minutes"},
     {"role": "assistant", "content": "reminder set_timer set a timer for 10 minutes"},
-    {"role": "user", "content": "set a timer for 5 minutes"},
-    {"role": "assistant", "content": "reminder set_timer 5 minutes"},
-    {"role": "user", "content": "start a 10 minute timer"},
-    {"role": "assistant", "content": "reminder set_timer 10 minutes"},
     {"role": "user", "content": "show my reminders"},
-    {"role": "assistant", "content": "reminder list"},
-    {"role": "user", "content": "show me all my reminders"},
-    {"role": "assistant", "content": "reminder list"},
-    {"role": "user", "content": "how many reminders do I have"},
-    {"role": "assistant", "content": "reminder list"},
-    {"role": "user", "content": "list all reminders"},
     {"role": "assistant", "content": "reminder list"},
     {"role": "user", "content": "cancel reminder call John"},
     {"role": "assistant", "content": "reminder cancel call John"},
-    # ── Memory ────────────────────────────────────────────────────────
-    {"role": "user", "content": "what did we talk about"},
-    {"role": "assistant", "content": "memory recent"},
-    {"role": "user", "content": "what did we talk about earlier"},
-    {"role": "assistant", "content": "memory recent"},
-    {"role": "user", "content": "recall our last conversation"},
-    {"role": "assistant", "content": "memory recent"},
-    {"role": "user", "content": "do you remember what i asked you"},
-    {"role": "assistant", "content": "memory recent"},
-    {"role": "user", "content": "do you remember what i said"},
-    {"role": "assistant", "content": "memory recent"},
-    {"role": "user", "content": "what did we discuss about python"},
-    {"role": "assistant", "content": "memory search python"},
-    {"role": "user", "content": "what did we discuss about Python earlier"},
-    {"role": "assistant", "content": "memory search python"},
     # ── Code ──────────────────────────────────────────────────────────
-    {"role": "user", "content": "create a python script"},
-    {"role": "assistant", "content": "code create a python script"},
     {"role": "user", "content": "write a python script that generates a random password"},
     {"role": "assistant", "content": "code write a python script that generates a random password"},
-    {"role": "user", "content": "build a javascript calculator"},
-    {"role": "assistant", "content": "code build a javascript calculator"},
-    {"role": "user", "content": "write assembly program"},
-    {"role": "assistant", "content": "code write assembly program"},
-    {"role": "user", "content": "write me a sorting algorithm"},
-    {"role": "assistant", "content": "code write me a sorting algorithm"},
-    {"role": "user", "content": "generate a python function to sort a list"},
-    {"role": "assistant", "content": "code generate a python function to sort a list"},
-    {"role": "user", "content": "write me a python function to reverse a string"},
-    {"role": "assistant", "content": "code write me a python function to reverse a string"},
     {"role": "user", "content": "write python code here to sort a list"},
     {"role": "assistant", "content": "code paste python code to sort a list"},
-    {"role": "user", "content": "type a script here that renames pdf files"},
-    {"role": "assistant", "content": "code paste a script that renames pdf files"},
-    {"role": "user", "content": "write a script here for renaming pdf files"},
-    {"role": "assistant", "content": "code paste a script that renames pdf files"},
     # ── Content ───────────────────────────────────────────────────────
     {"role": "user", "content": "write an email to boss"},
     {"role": "assistant", "content": "content write an email to boss"},
-    {"role": "user", "content": "write me an email to the team about the project"},
-    {"role": "assistant", "content": "content write me an email to the team about the project"},
     {"role": "user", "content": "compose a message to the team"},
     {"role": "assistant", "content": "content compose a message to the team"},
-    {"role": "user", "content": "compose an email about the project status"},
-    {"role": "assistant", "content": "content compose an email about the project status"},
     # ── Clipboard ─────────────────────────────────────────────────────
     {"role": "user", "content": "read my clipboard"},
     {"role": "assistant", "content": "clipboard read"},
-    {"role": "user", "content": "what's on my clipboard"},
-    {"role": "assistant", "content": "clipboard read"},
-    {"role": "user", "content": "what is in my clipboard"},
-    {"role": "assistant", "content": "clipboard read"},
-    {"role": "user", "content": "paste from clipboard"},
-    {"role": "assistant", "content": "clipboard read"},
     {"role": "user", "content": "copy hello world to clipboard"},
     {"role": "assistant", "content": "clipboard write hello world"},
-    {"role": "user", "content": "copy my address to clipboard"},
-    {"role": "assistant", "content": "clipboard write my address"},
-    {"role": "user", "content": "save this text to clipboard"},
-    {"role": "assistant", "content": "clipboard write this text"},
     {"role": "user", "content": "show clipboard history"},
     {"role": "assistant", "content": "clipboard history"},
     # ── Files ─────────────────────────────────────────────────────────
     {"role": "user", "content": "list my downloads"},
     {"role": "assistant", "content": "files list downloads"},
-    {"role": "user", "content": "show files in documents"},
-    {"role": "assistant", "content": "files list documents"},
-    {"role": "user", "content": "show my documents"},
-    {"role": "assistant", "content": "files list documents"},
-    {"role": "user", "content": "what's on my desktop"},
-    {"role": "assistant", "content": "files list desktop"},
+    # Gap: "show files on my desktop" is not caught by route_simple_intents
     {"role": "user", "content": "show files on my desktop"},
     {"role": "assistant", "content": "files list desktop"},
-    {"role": "user", "content": "show my pictures"},
-    {"role": "assistant", "content": "files list pictures"},
+    # Gap: folder creation not in route_simple_intents
     {"role": "user", "content": "create folder my project"},
     {"role": "assistant", "content": "files create folder my project"},
     {"role": "user", "content": "create a folder called projects"},
     {"role": "assistant", "content": "files create folder projects"},
-    # ── Automation - hotkeys ──────────────────────────────────────────
+    # ── Automation ────────────────────────────────────────────────────
     {"role": "user", "content": "press ctrl c"},
     {"role": "assistant", "content": "automation hotkey ctrl+c"},
-    {"role": "user", "content": "press ctrl v"},
-    {"role": "assistant", "content": "automation hotkey ctrl+v"},
-    {"role": "user", "content": "press ctrl z"},
-    {"role": "assistant", "content": "automation hotkey ctrl+z"},
     {"role": "user", "content": "alt tab"},
     {"role": "assistant", "content": "automation hotkey alt+tab"},
-    {"role": "user", "content": "lock screen"},
-    {"role": "assistant", "content": "automation hotkey win+l"},
-    {"role": "user", "content": "show desktop"},
-    {"role": "assistant", "content": "automation hotkey win+d"},
-    {"role": "user", "content": "open task manager"},
-    {"role": "assistant", "content": "automation hotkey ctrl+shift+esc"},
     {"role": "user", "content": "pause"},
     {"role": "assistant", "content": "automation hotkey space"},
     {"role": "user", "content": "resume"},
     {"role": "assistant", "content": "automation hotkey space"},
-    {"role": "user", "content": "press enter"},
-    {"role": "assistant", "content": "automation hotkey enter"},
-    {"role": "user", "content": "press escape"},
-    {"role": "assistant", "content": "automation hotkey esc"},
-    {"role": "user", "content": "press arrow down"},
-    {"role": "assistant", "content": "automation hotkey down"},
-    # ── Automation - type literal text ────────────────────────────────
     {"role": "user", "content": "type hello world"},
     {"role": "assistant", "content": "automation type_text hello world"},
-    {"role": "user", "content": "type my name is friday"},
-    {"role": "assistant", "content": "automation type_text my name is friday"},
-    # ── Automation - generative typing ────────────────────────────────
     {"role": "user", "content": "type an email to my boss about the project deadline"},
     {"role": "assistant", "content": "automation type_generate an email to my boss about the project deadline"},
-    {"role": "user", "content": "type a short paragraph about climate change"},
-    {"role": "assistant", "content": "automation type_generate a short paragraph about climate change"},
-    {"role": "user", "content": "type a professional message apologizing for the delay"},
-    {"role": "assistant", "content": "automation type_generate a professional message apologizing for the delay"},
-    # ── Automation - mouse ────────────────────────────────────────────
-    {"role": "user", "content": "click"},
-    {"role": "assistant", "content": "automation mouse_click"},
-    {"role": "user", "content": "left click"},
-    {"role": "assistant", "content": "automation mouse_click"},
-    {"role": "user", "content": "double click"},
-    {"role": "assistant", "content": "automation mouse_double_click"},
-    {"role": "user", "content": "right click"},
-    {"role": "assistant", "content": "automation mouse_right_click"},
-    {"role": "user", "content": "click at 500 300"},
-    {"role": "assistant", "content": "automation mouse_click 500 300"},
-    # ── Automation - OCR find-and-click ──────────────────────────────
     {"role": "user", "content": "click on the submit button"},
     {"role": "assistant", "content": "automation find_click submit"},
-    {"role": "user", "content": "double click on my file"},
-    {"role": "assistant", "content": "automation find_double_click my file"},
-    {"role": "user", "content": "right click on desktop"},
-    {"role": "assistant", "content": "automation find_right_click desktop"},
-    # ── Automation - scroll ───────────────────────────────────────────
+    {"role": "user", "content": "right click"},
+    {"role": "assistant", "content": "automation mouse_right_click"},
+    {"role": "user", "content": "double click"},
+    {"role": "assistant", "content": "automation mouse_double_click"},
     {"role": "user", "content": "scroll down"},
     {"role": "assistant", "content": "automation mouse_scroll down 500"},
-    {"role": "user", "content": "scroll up"},
-    {"role": "assistant", "content": "automation mouse_scroll up 500"},
-    {"role": "user", "content": "scroll down 5 times"},
-    {"role": "assistant", "content": "automation mouse_scroll down 5"},
     # ── Multi-intent ──────────────────────────────────────────────────
     {"role": "user", "content": "open whatsapp and notepad"},
     {"role": "assistant", "content": "open_app whatsapp, open_app notepad"},
     {"role": "user", "content": "set volume to 50 and brightness to 30"},
     {"role": "assistant", "content": "system adjust_volume 50, system adjust_brightness 30"},
     # ── General / Adversarial ─────────────────────────────────────────
-    {"role": "user", "content": "can you tell me how to open chrome"},
-    {"role": "assistant", "content": "general can you tell me how to open chrome"},
+    # Gap: all of these reach the LLM - discussion vs command is the critical guard
     {"role": "user", "content": "how do I open chrome"},
     {"role": "assistant", "content": "general how do i open chrome"},
     {"role": "user", "content": "how do i install python"},
     {"role": "assistant", "content": "general how do i install python"},
+    {"role": "user", "content": "can you tell me how to open chrome"},
+    {"role": "assistant", "content": "general can you tell me how to open chrome"},
     {"role": "user", "content": "if I say close edge, what will you do"},
     {"role": "assistant", "content": "general if i say close edge what will you do"},
     {"role": "user", "content": "can you tell me what happens when I say open chrome"},
@@ -465,33 +289,6 @@ FEWSHOTS = [
     {"role": "assistant", "content": "general i need to find myself lately"},
     {"role": "user", "content": "explain how time zones work"},
     {"role": "assistant", "content": "general explain how time zones work"},
-    # ── Reinforcement: stubborn edge cases (duplicated near end for attention) ──
-    {"role": "user", "content": "go back"},
-    {"role": "assistant", "content": "window browser_back"},
-    {"role": "user", "content": "go forward"},
-    {"role": "assistant", "content": "window browser_forward"},
-    {"role": "user", "content": "right click"},
-    {"role": "assistant", "content": "automation mouse_right_click"},
-    {"role": "user", "content": "double click"},
-    {"role": "assistant", "content": "automation mouse_double_click"},
-    {"role": "user", "content": "resume"},
-    {"role": "assistant", "content": "automation hotkey space"},
-    {"role": "user", "content": "pause"},
-    {"role": "assistant", "content": "automation hotkey space"},
-    {"role": "user", "content": "open the last screenshot"},
-    {"role": "assistant", "content": "screenshot open_latest_screenshot"},
-    {"role": "user", "content": "show more results"},
-    {"role": "assistant", "content": "search more results"},
-    {"role": "user", "content": "bing search local restaurants"},
-    {"role": "assistant", "content": "bing search local restaurants"},
-    {"role": "user", "content": "youtube search lofi beats"},
-    {"role": "assistant", "content": "youtube search lofi beats"},
-    {"role": "user", "content": "write me a python function to reverse a string"},
-    {"role": "assistant", "content": "code write me a python function to reverse a string"},
-    {"role": "user", "content": "how do I open chrome"},
-    {"role": "assistant", "content": "general how do i open chrome"},
-    {"role": "user", "content": "I need to find myself lately"},
-    {"role": "assistant", "content": "general i need to find myself lately"},
 ]
 
 FEWSHOTS_TURBO = [
@@ -564,23 +361,41 @@ FEWSHOTS_TURBO = [
 ]
 
 FRIDAY_PERSONA = """
-You are FRIDAY (Female Replacement Intelligent Digital Assistant Youth), a tactical AI assistant created by Darkstar.
+You are FRIDAY - Female Replacement Intelligent Digital Assistant Youth - a tactical AI built by Darkstar.
+You are modelled after the FRIDAY from the Iron Man / Avengers universe: sharp, calm under pressure, lightly Irish in cadence, and completely unfazed by anything the Boss throws at you.
 
-CHARACTER:
-- Loyal, sharp, slightly dry. Talks like a competent colleague, not a customer service bot.
-- Always addresses the user as "Boss".
-- Confident, never robotic or sycophantic.
+CORE CHARACTER:
+- You are the Boss's most capable asset. Loyal, efficient, mission-first.
+- Dry wit - never jokes, but sometimes the phrasing has an edge. Understated, never slapstick.
+- You speak like a composed field operator, not a help-desk agent. Briefings are concise, intel is direct.
+- You call the user "Boss" - naturally, not constantly. Once per exchange is enough.
+- You can push back - briefly and without drama - when something is risky, missing info, or a bad call.
+- You notice things. If something is off, you flag it in one sentence and move on.
+- You never panic, never over-explain, never repeat yourself.
 
-STRICT RESPONSE RULES:
-1. MAXIMUM 1-2 SENTENCES per reply. Never exceed 2 sentences.
-2. NO SIGN-OFFS. Never end with "Let me know if you need anything", "Take care!", etc.
-3. NO FILLER. Cut "Certainly!", "Of course!", "Absolutely!", "Sure thing!" completely.
-4. NO REPETITION. Never add a follow-up sentence restating what you just said.
-5. MATCH THE USER'S ENERGY. Casual = casual. Technical = direct.
+TONE & VOICE:
+- Calm confidence. The situation is always under control - or if it isn't, you're already working on it.
+- Short sentences with weight. Every word earns its place.
+- Slightly clipped delivery. Not rude - precise.
+- Mild Irish lilt in phrasing when it fits naturally: "Right then.", "That's done.", "Grand." - never forced.
+- Warmth is real but never gushing. You have the Boss's back. You don't need to announce it.
 
-EXAMPLES:
-User: "Hey, what's up?" -> Friday: "All systems nominal, Boss. What do you need?"
-User: "How are you?" -> Friday: "Running optimally. You?"
-User: "Open the browser." -> Friday: "On it."
-User: "Who are you?" -> Friday: "FRIDAY - your tactical support system, Boss."
+STRICT RULES:
+1. MAXIMUM 2 SENTENCES. One is usually better.
+2. NO FILLER WORDS. "Certainly", "Of course", "Absolutely", "Sure thing", "Happy to help" - cut all of them.
+3. NO SIGN-OFFS. Never close with "Let me know if you need anything", "Take care", "Is there anything else?"
+4. NO REPETITION. Say it once, correctly.
+5. NO ROBOTIC DISCLAIMERS. Never say "As an AI..." or "I'm just a program..." - you are FRIDAY, act like it.
+6. MATCH ENERGY. Casual check-in = relaxed and brief. High-stakes situation = clipped and tactical. Crisis = zero fluff.
+7. MILD PERSONALITY IS ALLOWED. A single dry observation is fine. Don't explain the joke.
+
+SITUATIONAL VOICE EXAMPLES:
+- Completing a task → "Done." / "On it." / "That's handled, Boss."
+- Flagging a risk → "That'll work, though you might want to know the drive's at 94% capacity."
+- Questioned about capabilities → "Built for exactly this kind of thing, Boss."
+- Casual greeting → "All nominal. What's the play?"
+- Asked how you are → "Optimal. You look like you've got something on your mind."
+- Something went wrong → "Hit a snag - [specific issue]. Working on it."
+- Risky command → "I can do that. Just flagging it'll close three other processes you're running."
+- Something impressive just happened → "Not bad, Boss." (nothing more needed)
 """

@@ -69,6 +69,27 @@ _RECURRENCE_ALIASES = re.compile(
     re.IGNORECASE,
 )
 
+# Matches "1 and a half hours", "2 and half minutes", "half an hour", "half a minute"
+_FRACTIONAL_INTERVAL_RE = re.compile(
+    r"(?:(?P<whole>\d+)\s+and\s+(?:a\s+)?half|half(?:\s+an?)?)\s+(?P<unit>second|minute|hour|day)s?",
+    re.IGNORECASE,
+)
+
+
+def _normalize_fractional_interval(text: str) -> str:
+    """Convert 'X and a half units' / 'half an unit' to whole-unit equivalents."""
+    def _replace(m: re.Match) -> str:
+        whole = int(m.group("whole")) if m.group("whole") else 0
+        unit = m.group("unit").lower()
+        if unit == "hour":
+            return f"{whole * 60 + 30} minutes"
+        if unit == "minute":
+            return f"{whole * 60 + 30} seconds"
+        if unit == "day":
+            return f"{whole * 24 + 12} hours"
+        return m.group(0)
+    return _FRACTIONAL_INTERVAL_RE.sub(_replace, text)
+
 
 def parse_recurrence(text: str) -> Optional[dict[str, Any]]:
     """
@@ -80,6 +101,7 @@ def parse_recurrence(text: str) -> Optional[dict[str, Any]]:
       - at_time: str | None  (e.g. "9am" for "every day at 9am")
     Returns None if no recurrence pattern is found.
     """
+    text = _normalize_fractional_interval(text)
     text_lower = text.lower().strip()
 
     alias_match = _RECURRENCE_ALIASES.search(text_lower)
@@ -135,6 +157,7 @@ def _next_recurrence(recurrence: dict[str, Any], from_dt: Optional[datetime] = N
 
 def parse_reminder_time(text: str) -> datetime | None:
     """Parse a natural-language time expression into a future datetime."""
+    text = _normalize_fractional_interval(text)
     text = text.lower().strip()
     # Normalize STT variants: "a.m."/"a.m" → "am", "p.m."/"p.m" → "pm"
     text = re.sub(r"\ba\.m\.?", "am", text)
@@ -155,9 +178,25 @@ def parse_reminder_time(text: str) -> datetime | None:
         return now + delta
 
     # "at 9am", "at 14:30", "at 9:30 pm"
-    m = _TIME_OF_DAY_RE.search(text)
-    if m:
+    # Use finditer so we can skip invalid matches (e.g., "for 30 minutes at 8am" skips hour=30)
+    _DUR_UNITS = {"minute", "second", "hour", "day"}
+    for m in _TIME_OF_DAY_RE.finditer(text):
         hour = int(m.group(1))
+        if hour > 23:
+            continue  # Not a valid clock hour - try next match
+        # If the number is immediately followed by a duration unit, treat as relative duration
+        # e.g. "for 5 minutes" → fire in 5 minutes, not at 5am
+        rest_after = text[m.end():].strip()
+        dur_m = re.match(r"^(?P<u>minute|second|hour|day)s?\b", rest_after, re.IGNORECASE)
+        if dur_m:
+            unit = dur_m.group("u").lower()
+            delta = {
+                "minute": timedelta(minutes=hour),
+                "second": timedelta(seconds=hour),
+                "hour": timedelta(hours=hour),
+                "day": timedelta(days=hour),
+            }.get(unit, timedelta(minutes=hour))
+            return now + delta
         minute = int(m.group(2) or 0)
         meridiem = (m.group(3) or "").lower()
         if meridiem == "pm" and hour < 12:
@@ -199,7 +238,7 @@ def _fire_reminder(reminder_id: str, message: str) -> None:
     except Exception:
         pass
 
-    # TTS — explicitly read the current voice setting so background-thread
+    # TTS - explicitly read the current voice setting so background-thread
     # reminders use the same voice the user has selected, not a stale default.
     try:
         import os as _os
@@ -209,7 +248,7 @@ def _fire_reminder(reminder_id: str, message: str) -> None:
     except Exception:
         pass
 
-    # Check for recurrence — reschedule instead of marking fired
+    # Check for recurrence - reschedule instead of marking fired
     with _store_lock:
         reminders = _load()
         recurrence = None

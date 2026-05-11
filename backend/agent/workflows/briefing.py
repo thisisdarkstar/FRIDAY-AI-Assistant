@@ -133,7 +133,7 @@ def build_startup_briefing(include_weather: bool = True) -> Optional[str]:
         parts.append(last)
 
     if len(parts) == 1:
-        # Only greeting — nothing useful to brief
+        # Only greeting - nothing useful to brief
         return None
 
     return " ".join(parts)

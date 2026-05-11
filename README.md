@@ -340,7 +340,7 @@ pip install -r requirements-dev.txt
 
 These are personally recommended models based on benchmarking across 6 models under LM Studio on a local machine. All candidates were tested under ≤3B parameters (to stay fast on CPU/integrated GPU) except the coding model.
 
-**Intent/brain** — tested `qwen2.5-1.5b-instruct` and `qwen3-vl-2b-instruct` on a 15-task benchmark (easy/medium/hard), and a separate 75-task routing suite against Google Gemini Nano (the on-device model built into Chrome):
+**Intent/brain** - tested `qwen2.5-1.5b-instruct` and `qwen3-vl-2b-instruct` on a 15-task benchmark (easy/medium/hard), and a separate 75-task routing suite against Google Gemini Nano (the on-device model built into Chrome):
 
 | Model | Intent score | Avg latency |
 |---|---|---|
@@ -348,7 +348,7 @@ These are personally recommended models based on benchmarking across 6 models un
 | `qwen3-vl-2b-instruct` | 14/15 (93.3%) | 2279 ms |
 | Google Gemini Nano (Chrome built-in) | 34/75 (45.3%) | 419 ms |
 
-**Vision** — tested 4 models on a 14-task screen-understanding suite (OCR, element location, layout, dark mode, spatial reasoning):
+**Vision** - tested 4 models on a 14-task screen-understanding suite (OCR, element location, layout, dark mode, spatial reasoning):
 
 | Model | Vision score | Avg latency |
 |---|---|---|
@@ -359,7 +359,7 @@ These are personally recommended models based on benchmarking across 6 models un
 
 `qwen3-vl-2b` matches Ministral's vision accuracy but is **7.4× faster** on the same hardware.
 
-**Coding** — `qwen3.5-9b-sushi-coder-rl` (a fine-tuned Qwen3.5-9B variant) is the personal recommendation for the coding agent. It handles plan/build mode, multi-language generation, and code auto-fix well at this parameter count.
+**Coding** - `qwen3.5-9b-sushi-coder-rl` (a fine-tuned Qwen3.5-9B variant) is the personal recommendation for the coding agent. It handles plan/build mode, multi-language generation, and code auto-fix well at this parameter count.
 
 **Summary**
 
@@ -369,7 +369,7 @@ These are personally recommended models based on benchmarking across 6 models un
 | Vision / screen understanding | `qwen3-vl-2b-instruct` |
 | Coding agent | `qwen3.5-9b-sushi-coder-rl` |
 
-> These are personal recommendations — any OpenAI-compatible model works. Larger models will be more accurate but slower; Google Gemini Nano (Chrome's built-in on-device model) was also tested but scored only 45% on the intent routing suite, making it unsuitable as a standalone brain for FRIDAY.
+> These are personal recommendations - any OpenAI-compatible model works. Larger models will be more accurate but slower; Google Gemini Nano (Chrome's built-in on-device model) was also tested but scored only 45% on the intent routing suite, making it unsuitable as a standalone brain for FRIDAY.
 
 ---
 

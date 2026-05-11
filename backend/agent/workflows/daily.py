@@ -227,11 +227,29 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
         cancel_reminder(target["id"])
         return f"Cancelled reminder: {target['message']}."
 
+    from backend.tools.reminders import _next_recurrence as _next_recur, _normalize_fractional_interval
+
     raw = action
     if raw.lower().startswith("set_timer "):
         raw = raw[len("set_timer "):]
+        # "set/start a timer for N unit" → "in N unit" so _RELATIVE_RE catches it
+        raw = re.sub(
+            r'^(?:(?:set|start)\s+)?(?:a\s+)?timer\s+(?:for\s+)?',
+            "in ",
+            raw,
+            flags=re.IGNORECASE,
+        ).strip()
     elif raw.lower().startswith("set "):
         raw = raw[len("set "):]
+        # Fractional timers hit _REMINDER_SET_RE and arrive here - normalize the same way
+        _timer = re.sub(
+            r'^(?:(?:set|start)\s+)?(?:a\s+)?timer\s+(?:for\s+)?',
+            "in ",
+            raw,
+            flags=re.IGNORECASE,
+        ).strip()
+        if _timer.startswith("in "):
+            raw = _timer
 
     # Normalize a.m./p.m. variants for both time parsing and message extraction
     raw = re.sub(r"\ba\.m\.?", "am", raw, flags=re.IGNORECASE)
@@ -240,11 +258,12 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     # Detect recurring schedule before one-shot time parsing
     recurrence = parse_recurrence(raw)
 
-    # Strip recurrence tokens before time/message extraction
+    # Normalize fractional intervals before stripping recurrence tokens so that
+    # "every 1 and half hours" becomes "every 90 minutes" and is stripped correctly.
     raw_for_time = re.sub(
         r"\b(?:every\s+(?:\d+\s+)?(?:second|minute|hour|day|week)s?(?:\s+at\b)?|daily|hourly|weekly|minutely)\b",
         " ",
-        raw,
+        _normalize_fractional_interval(raw),
         flags=re.IGNORECASE,
     ).strip()
 
@@ -252,9 +271,8 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
 
     if not fire_at:
         if recurrence:
-            # No explicit first-fire time — schedule first occurrence now + interval
-            from backend.tools.reminders import _next_recurrence
-            fire_at = _next_recurrence(recurrence)
+            # No explicit first-fire time - schedule first occurrence now + interval
+            fire_at = _next_recur(recurrence)
         else:
             return (
                 "I couldn't figure out the time for that reminder, Boss. "
@@ -285,7 +303,9 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     reminder = add_reminder(message, fire_at, recurrence=recurrence)
     time_str = fire_at.strftime("%I:%M %p")
     delta_s = (fire_at - datetime.now()).total_seconds()
-    if delta_s < 3600:
+    if delta_s < 60:
+        delta_str = f"in {int(delta_s)} second(s)"
+    elif delta_s < 3600:
         delta_str = f"in {int(delta_s // 60)} minute(s)"
     else:
         delta_str = f"at {time_str}"

@@ -2416,6 +2416,18 @@ _FILES_LIST_EXACT = frozenset({
     "list downloads", "show downloads", "my downloads",
 })
 
+_FILES_CREATE_FOLDER_RE = re.compile(
+    r"^(?:create|make|new)\s+(?:a\s+)?(?:folder|directory)"
+    r"(?:\s+(?:called|named))?\s+(?P<name>.+?)(?:\s+(?:in|on|at|inside|under)\s+(?P<location>.+))?$",
+    re.IGNORECASE,
+)
+_FILES_CREATE_FOLDER_BARE = frozenset({
+    "create folder", "make folder", "new folder",
+    "create directory", "make directory", "new directory",
+    "create a folder", "make a folder", "new a folder",
+    "create a directory", "make a directory",
+})
+
 
 # ---------------------------------------------------------------------------
 # Reminder router
@@ -2424,10 +2436,13 @@ _FILES_LIST_EXACT = frozenset({
 _REMINDER_SET_RE = re.compile(
     r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)|remind\s+me|"
     r"(?:add|create)\s+(?:a\s+)?reminder)\s+"
-    r"(?:to\s+|that\s+|about\s+)?"
+    r"(?:to\s+|that\s+|about\s+|for\s+)?"
     r"(?:(?P<message>.+?)\s+)?"
     r"(?:in\s+\d+\s+(?:second|minute|hour|day)s?|"
-    r"(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?).*$",
+    r"(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|"
+    r"every\s+(?:\d+\s+(?:and\s+(?:a\s+)?half\s+)?|half\s+(?:an?\s+)?)?(?:second|minute|hour|day|week)s?"
+    r"(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?|"
+    r"daily|hourly|weekly|minutely).*$",
     re.IGNORECASE,
 )
 _TIMER_RE = re.compile(
@@ -2530,6 +2545,27 @@ def _route_files_command(text: str) -> SimpleIntentRoute | None:
             canonical_action=f"files list {dir_key}",
             normalized_text=text,
             matched_rule="files_list_named_dir",
+        )
+    if text in _FILES_CREATE_FOLDER_BARE:
+        return _make_route(
+            category="files",
+            canonical_action="files create folder",
+            normalized_text=text,
+            matched_rule="files_create_folder_bare",
+        )
+    m = _FILES_CREATE_FOLDER_RE.match(text)
+    if m:
+        name = m.group("name").strip()
+        location = (m.group("location") or "").strip()
+        action = f"files create folder {name}"
+        if location:
+            action += f" in {location}"
+        return _make_route(
+            category="files",
+            canonical_action=action,
+            target=name,
+            normalized_text=text,
+            matched_rule="files_create_folder",
         )
     return None
 

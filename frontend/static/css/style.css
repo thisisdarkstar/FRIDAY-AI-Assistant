@@ -946,6 +946,10 @@ svg {
     vertical-align: middle;
 }
 
+.tab-badge[hidden] {
+    display: none !important;
+}
+
 .reminders-list {
     display: flex;
     flex-direction: column;

@@ -113,24 +113,47 @@ def handle_clipboard(agent: Any, action: str) -> str:
     return "Clipboard is empty."
 
 
+_NAMED_DIRS: dict[str, Path] = {
+    "downloads": Path.home() / "Downloads",
+    "download": Path.home() / "Downloads",
+    "desktop": Path.home() / "Desktop",
+    "documents": Path.home() / "Documents",
+    "document": Path.home() / "Documents",
+    "docs": Path.home() / "Documents",
+    "pictures": Path.home() / "Pictures",
+    "picture": Path.home() / "Pictures",
+    "photos": Path.home() / "Pictures",
+    "music": Path.home() / "Music",
+    "videos": Path.home() / "Videos",
+    "video": Path.home() / "Videos",
+    "movies": Path.home() / "Videos",
+}
+
+_DRIVE_RE = re.compile(r"^[a-zA-Z]:[/\\]", )
+
+
+def _resolve_location(location: str) -> Path | None:
+    """Resolve a named dir or absolute path to a Path. Returns None if unrecognised."""
+    loc = location.strip().lower()
+    if loc in _NAMED_DIRS:
+        return _NAMED_DIRS[loc]
+    # Drive-letter path: C:\, D:\, etc.
+    if _DRIVE_RE.match(location.strip()):
+        return Path(location.strip())
+    return None
+
+
 def handle_files(agent: Any, action: str) -> str:
     """Handle safe file commands for user directories."""
     from backend.tools.files import create_directory, list_directory
 
     action_lower = action.lower().strip()
 
-    dir_map = {
-        "downloads": Path.home() / "Downloads",
-        "documents": Path.home() / "Documents",
-        "desktop": Path.home() / "Desktop",
-        "pictures": Path.home() / "Pictures",
-        "music": Path.home() / "Music",
-        "videos": Path.home() / "Videos",
-    }
+    list_dir_map = {k: v for k, v in _NAMED_DIRS.items()}
 
     if action_lower.startswith("list"):
         tail = action_lower[4:].strip()
-        target_path = dir_map.get(tail, dir_map["downloads"])
+        target_path = list_dir_map.get(tail, list_dir_map["downloads"])
         result = list_directory(str(target_path))
         if result.get("success"):
             items = result.get("items", [])
@@ -142,19 +165,98 @@ def handle_files(agent: Any, action: str) -> str:
             return f"Files in {target_path.name}{suffix}: {', '.join(names)}"
         return agent._friendly_error_response(result.get("error"))
 
-    if action_lower.startswith(("create folder", "make folder", "new folder")):
-        folder_name = re.sub(
-            r"^(?:create|make|new)\s+folder\s*",
+    _CREATE_PREFIXES = (
+        "create folder", "make folder", "new folder",
+        "create directory", "make directory", "new directory",
+    )
+    if any(action_lower.startswith(p) for p in _CREATE_PREFIXES):
+        # Strip the verb+noun prefix to get: "[name] [in location]" or just "[name]"
+        tail = re.sub(
+            r"^(?:create|make|new)\s+(?:a\s+)?(?:folder|directory)\s*",
             "",
             action,
             flags=re.IGNORECASE,
         ).strip()
-        if not folder_name or any(char in folder_name for char in (os.sep, "/", "\\", "..")):
-            return "Invalid folder name."
-        target = str(Path.home() / "Downloads" / folder_name)
+
+        # Parse optional "in/on/at/inside/under <location>" suffix
+        loc_match = re.search(
+            r"\s+(?:in|on|at|inside|under)\s+(?P<loc>.+)$",
+            tail,
+            re.IGNORECASE,
+        )
+        if loc_match:
+            folder_name = tail[: loc_match.start()].strip()
+            location_raw = loc_match.group("loc").strip()
+        else:
+            folder_name = tail
+            location_raw = ""
+
+        # Validate folder name
+        def _bad_name(n: str) -> bool:
+            return not n or any(ch in n for ch in (os.sep, "/", "\\", ".."))
+
+        # Case 1: no name at all → ask for name and location
+        if not folder_name:
+            from backend.core.interaction_session import InteractionChoice
+
+            prompt = (
+                "Where should I create the folder? "
+                "Say a location: Downloads, Desktop, Documents, Pictures, Music, Videos, or a drive path."
+            )
+            agent.interactions.set(
+                "folder_name_and_location",
+                prompt,
+                payload={"folder_name": ""},
+                choices=[
+                    InteractionChoice("downloads", "Downloads", ("download",), "~/Downloads"),
+                    InteractionChoice("desktop", "Desktop", (), "~/Desktop"),
+                    InteractionChoice("documents", "Documents", ("docs", "document"), "~/Documents"),
+                    InteractionChoice("pictures", "Pictures", ("photos", "photo", "picture"), "~/Pictures"),
+                    InteractionChoice("music", "Music", (), "~/Music"),
+                    InteractionChoice("videos", "Videos", ("video", "movies", "movie"), "~/Videos"),
+                    InteractionChoice("cancel", "Cancel", ("no", "never mind", "nevermind"), "Do nothing"),
+                ],
+            )
+            return prompt
+
+        if _bad_name(folder_name):
+            return "That doesn't look like a valid folder name, Boss."
+
+        # Case 2: name given but no location → ask where
+        if not location_raw:
+            from backend.core.interaction_session import InteractionChoice
+
+            prompt = (
+                f"Where should I create the folder '{folder_name}'? "
+                "Say: Downloads, Desktop, Documents, Pictures, Music, Videos, or a drive path."
+            )
+            agent.interactions.set(
+                "folder_location_choice",
+                prompt,
+                payload={"folder_name": folder_name},
+                choices=[
+                    InteractionChoice("downloads", "Downloads", ("download",), "~/Downloads"),
+                    InteractionChoice("desktop", "Desktop", (), "~/Desktop"),
+                    InteractionChoice("documents", "Documents", ("docs", "document"), "~/Documents"),
+                    InteractionChoice("pictures", "Pictures", ("photos", "photo", "picture"), "~/Pictures"),
+                    InteractionChoice("music", "Music", (), "~/Music"),
+                    InteractionChoice("videos", "Videos", ("video", "movies", "movie"), "~/Videos"),
+                    InteractionChoice("cancel", "Cancel", ("no", "never mind", "nevermind"), "Do nothing"),
+                ],
+            )
+            return prompt
+
+        # Case 3: name and location both provided
+        parent = _resolve_location(location_raw)
+        if parent is None:
+            return (
+                f"I don't recognise '{location_raw}' as a location, Boss. "
+                "Try: Downloads, Desktop, Documents, Pictures, Music, Videos, or a drive path like C:\\."
+            )
+        target = str(parent / folder_name)
         result = create_directory(target)
         if result.get("success"):
-            return f"Created folder '{folder_name}' in Downloads."
+            return f"Created folder '{folder_name}' in {parent.name}."
         return agent._friendly_error_response(result.get("error"))
 
     return "File command not recognised. Try: 'list downloads', 'list desktop', 'create folder my project'."

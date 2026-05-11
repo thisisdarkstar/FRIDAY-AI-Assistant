@@ -43,7 +43,7 @@ _PERSONA_KEYS = (
     "notes",
 )
 
-# Keys used internally for frequency tracking — not injected into LLM prompt
+# Keys used internally for frequency tracking - not injected into LLM prompt
 _TRACKING_KEYS = ("_app_freq", "_search_freq")
 
 

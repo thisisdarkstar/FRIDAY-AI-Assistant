@@ -719,6 +719,57 @@ class FridayAgent:
                 return response, "reminder_cancelled"
             return response
 
+        if pending.interaction_type in {"folder_location_choice", "folder_name_and_location"}:
+            folder_name = str(pending.payload.get("folder_name") or "").strip()
+            self.clear_pending_interaction()
+
+            if resolution.cancelled:
+                response = "Cancelled. I won't create any folder."
+                self._remember_interaction(user_input, response, "folder_cancelled")
+                if return_intent:
+                    return response, "folder_cancelled"
+                return response
+
+            from backend.agent.workflows.local_io import _NAMED_DIRS, _resolve_location
+            from backend.tools.files import create_directory
+
+            location_id = str(resolution.choice_id or "").strip().lower()
+
+            # If no name was provided at all, parse it from user_input
+            if not folder_name:
+                loc_match = re.search(
+                    r"\s+(?:in|on|at|inside|under)\s+(.+)$",
+                    user_input.strip(),
+                    re.IGNORECASE,
+                )
+                if loc_match:
+                    folder_name = user_input[: loc_match.start()].strip()
+                    location_id = loc_match.group(1).strip().lower()
+                else:
+                    folder_name = user_input.strip()
+                    location_id = "downloads"
+
+            if not folder_name:
+                response = "I still need a folder name. Please say: 'create folder MyName in Downloads'."
+                if return_intent:
+                    return response, "folder_name_missing"
+                return response
+
+            parent = _NAMED_DIRS.get(location_id) or _resolve_location(location_id)
+            if parent is None:
+                parent = _NAMED_DIRS["downloads"]
+
+            target = str(parent / folder_name)
+            result = create_directory(target)
+            if result.get("success"):
+                response = f"Created folder '{folder_name}' in {parent.name}."
+            else:
+                response = self._friendly_error_response(result.get("error"))
+            self._remember_interaction(user_input, response, "folder_created")
+            if return_intent:
+                return response, "folder_created"
+            return response
+
         return None
 
     def _pending_retry_prompt(self, pending) -> str:
@@ -1033,7 +1084,7 @@ class FridayAgent:
             elif any(k in err_str for k in ("quota", "rate limit", "429")):
                 err_msg = (
                     "My language model is rate-limited right now, Boss. "
-                    "Direct commands still work — try one while it recovers."
+                    "Direct commands still work - try one while it recovers."
                 )
             else:
                 err_msg = self._friendly_error_response(e)

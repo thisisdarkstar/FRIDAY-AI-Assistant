@@ -1,7 +1,7 @@
 """
 Prevent Windows from sleeping while FRIDAY is running.
 
-Uses SetThreadExecutionState — the same mechanism video players and
+Uses SetThreadExecutionState - the same mechanism video players and
 presentation software use.  No dependencies beyond ctypes (stdlib).
 The OS automatically restores normal sleep behaviour when the process
 exits, but _release() is also called explicitly via atexit.
@@ -31,9 +31,9 @@ def acquire() -> bool:
         )
         if result:
             _acquired = True
-            logger.debug("Wake lock acquired — system sleep prevented")
+            logger.debug("Wake lock acquired - system sleep prevented")
             return True
-        logger.warning("SetThreadExecutionState returned 0 — wake lock may not be active")
+        logger.warning("SetThreadExecutionState returned 0 - wake lock may not be active")
         return False
     except Exception as exc:
         logger.debug("Wake lock unavailable: %s", exc)

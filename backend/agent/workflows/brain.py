@@ -307,106 +307,106 @@ IMPORTANT: Only emit action lines when the user EXPLICITLY requests an action. N
 
 Available actions:
 # Apps & URLs
-- open_app NAME — "open chrome", "launch spotify"
-- close_app NAME — "close notepad"
-- open_url URL — "open github.com", "go to youtube.com"
+- open_app NAME - "open chrome", "launch spotify"
+- close_app NAME - "close notepad"
+- open_url URL - "open github.com", "go to youtube.com"
 
 # System / hardware
-- system mute_audio — mute sound
-- system unmute_audio — unmute sound
-- system increase_volume — "louder", "volume up"
-- system decrease_volume — "quieter", "volume down"
-- system adjust_volume LEVEL — "set volume to 60"
-- system increase_brightness — "brighter"
-- system decrease_brightness — "darker"
-- system adjust_brightness LEVEL — "set brightness to 80"
-- system shutdown_pc — "shut down"
-- system restart_pc — "restart"
-- system lock_pc — "lock the screen"
-- system sleep_pc — "put to sleep"
-- system system_info battery|cpu|memory|disk|summary — "check system", "how's my battery"
+- system mute_audio - mute sound
+- system unmute_audio - unmute sound
+- system increase_volume - "louder", "volume up"
+- system decrease_volume - "quieter", "volume down"
+- system adjust_volume LEVEL - "set volume to 60"
+- system increase_brightness - "brighter"
+- system decrease_brightness - "darker"
+- system adjust_brightness LEVEL - "set brightness to 80"
+- system shutdown_pc - "shut down"
+- system restart_pc - "restart"
+- system lock_pc - "lock the screen"
+- system sleep_pc - "put to sleep"
+- system system_info battery|cpu|memory|disk|summary - "check system", "how's my battery"
 
 # Screen & vision
-- screenshot take_screenshot — "take a screenshot"
-- screenshot take_and_open_screenshot — "screenshot and open it"
-- screenshot open_latest_screenshot — "open the screenshot"
-- screenshot describe_screen — "what's on my screen", "describe the screen"
-- screenshot list_screenshots — "list screenshots"
-- screenshot delete_screenshot — "delete the screenshot"
-- screenshot delete_all_screenshots — "delete all screenshots"
-- find_element_with_vision TARGET — "where is the submit button", "find the search box"
+- screenshot take_screenshot - "take a screenshot"
+- screenshot take_and_open_screenshot - "screenshot and open it"
+- screenshot open_latest_screenshot - "open the screenshot"
+- screenshot describe_screen - "what's on my screen", "describe the screen"
+- screenshot list_screenshots - "list screenshots"
+- screenshot delete_screenshot - "delete the screenshot"
+- screenshot delete_all_screenshots - "delete all screenshots"
+- find_element_with_vision TARGET - "where is the submit button", "find the search box"
 
 # Search
-- realtime search QUERY — "search for X", "look up X"
-- google search QUERY — "google X"
-- bing search QUERY — "bing search X"
-- youtube search QUERY — "youtube X", "find videos about X"
-- realtime image search QUERY — "image search X", "find pictures of X"
-- realtime file search QUERY — "find a PDF about X"
+- realtime search QUERY - "search for X", "look up X"
+- google search QUERY - "google X"
+- bing search QUERY - "bing search X"
+- youtube search QUERY - "youtube X", "find videos about X"
+- realtime image search QUERY - "image search X", "find pictures of X"
+- realtime file search QUERY - "find a PDF about X"
 
 # Window & tab management
-- window close_browser_tab — "close this tab"
-- window open_new_browser_tab — "new tab"
-- window reload_tab — "reload the page"
-- window browser_back — "go back"
-- window browser_forward — "go forward"
-- window switch_browser_tab next|previous — "next tab", "previous tab"
-- window browser_zoom in|out|reset — "zoom in", "zoom out"
-- window minimize_window — "minimize"
-- window maximize_window — "maximize"
-- window activate_app_by_name NAME — "switch to chrome"
+- window close_browser_tab - "close this tab"
+- window open_new_browser_tab - "new tab"
+- window reload_tab - "reload the page"
+- window browser_back - "go back"
+- window browser_forward - "go forward"
+- window switch_browser_tab next|previous - "next tab", "previous tab"
+- window browser_zoom in|out|reset - "zoom in", "zoom out"
+- window minimize_window - "minimize"
+- window maximize_window - "maximize"
+- window activate_app_by_name NAME - "switch to chrome"
 
 # Browser DOM (needs Chrome with remote debugging)
-- browser_navigate URL — "navigate to X"
-- browser_get_page_info — "what page am I on"
-- browser_get_page_text — "read the page"
-- browser_click_selector ELEMENT — "click the login button"
-- browser_fill_field LABEL field=VALUE — "fill in email with hello@x.com"
+- browser_navigate URL - "navigate to X"
+- browser_get_page_info - "what page am I on"
+- browser_get_page_text - "read the page"
+- browser_click_selector ELEMENT - "click the login button"
+- browser_fill_field LABEL field=VALUE - "fill in email with hello@x.com"
 
 # Clipboard
-- clipboard read — "what's on my clipboard", "read clipboard"
-- clipboard write TEXT — "copy X to clipboard"
-- clipboard history — "clipboard history"
+- clipboard read - "what's on my clipboard", "read clipboard"
+- clipboard write TEXT - "copy X to clipboard"
+- clipboard history - "clipboard history"
 
 # Files
-- files list downloads|documents|desktop|pictures — "list my downloads"
-- files create folder NAME — "create folder my project"
+- files list downloads|documents|desktop|pictures - "list my downloads"
+- files create folder NAME - "create folder my project"
 
 # Reminders & timers
-- reminder set PHRASE — "remind me to call John in 30 minutes", "set a reminder for 9pm"
-- reminder list — "show my reminders"
-- reminder cancel ID_OR_KEYWORD — "cancel the meeting reminder"
+- reminder set PHRASE - "remind me to call John in 30 minutes", "set a reminder for 9pm"
+- reminder list - "show my reminders"
+- reminder cancel ID_OR_KEYWORD - "cancel the meeting reminder"
 
 # Automation (keyboard / mouse)
-- automation hotkey COMBO — "press ctrl+c", "alt+tab", "press escape"
-- automation type_text TEXT — "type hello world"
-- automation type_generate PROMPT — "type an email to my boss about the meeting"
-- automation mouse_click — "click", "left click"
-- automation mouse_double_click — "double click"
-- automation mouse_right_click — "right click"
-- automation mouse_scroll down|up N — "scroll down", "scroll up 3"
-- automation find_click TARGET — "click on OK", "click the submit button"
+- automation hotkey COMBO - "press ctrl+c", "alt+tab", "press escape"
+- automation type_text TEXT - "type hello world"
+- automation type_generate PROMPT - "type an email to my boss about the meeting"
+- automation mouse_click - "click", "left click"
+- automation mouse_double_click - "double click"
+- automation mouse_right_click - "right click"
+- automation mouse_scroll down|up N - "scroll down", "scroll up 3"
+- automation find_click TARGET - "click on OK", "click the submit button"
 
 # Code
-- code paste PROMPT — "write python to sort a list and paste it here"
-- code PROMPT — "write a bash script to backup files" (shows in FRIDAY, asks where to put it)
+- code paste PROMPT - "write python to sort a list and paste it here"
+- code PROMPT - "write a bash script to backup files" (shows in FRIDAY, asks where to put it)
 
 # Content writing
-- content PROMPT — "write me an email to John", "compose a birthday message"
+- content PROMPT - "write me an email to John", "compose a birthday message"
 
 # Downloads
-- download download_from_query QUERY — "download python 3.12"
-- download download_from_cache N — "download result 2"
+- download download_from_query QUERY - "download python 3.12"
+- download download_from_cache N - "download result 2"
 
 # Memory
-- memory recent — "what did we talk about"
-- memory search TOPIC — "do you remember when I asked about X"
+- memory recent - "what did we talk about"
+- memory search TOPIC - "do you remember when I asked about X"
 
 # Weather
-- weather [CITY] — "what's the weather", "weather in London"
+- weather [CITY] - "what's the weather", "weather in London"
 
 # Sleep
-- FRIDAY_SLEEP — "go to sleep", "sleep friday", "goodnight"
+- FRIDAY_SLEEP - "go to sleep", "sleep friday", "goodnight"
 
 Rules:
 - "screenshot" exact word → screenshot take_screenshot
@@ -478,7 +478,7 @@ Rules:
             pass
         return (
             "I'm having trouble reaching my language model right now, Boss. "
-            "Direct commands still work — try 'open chrome', 'take a screenshot', "
+            "Direct commands still work - try 'open chrome', 'take a screenshot', "
             "'what’s the time', or 'set a reminder'. "
             "Say 'what can I say' for a full list."
         )
@@ -495,7 +495,7 @@ Rules:
         if any(k in err_str for k in ("401", "403", "unauthorized", "invalid api key", "api_key")):
             logger.warning("[LLM] Auth error: %s", exc)
             return (
-                "I can't reach my language model — the API key may be invalid or missing. "
+                "I can't reach my language model - the API key may be invalid or missing. "
                 "Check the configuration and restart me, Boss."
             )
         logger.exception("[LLM] Unexpected handle error")
