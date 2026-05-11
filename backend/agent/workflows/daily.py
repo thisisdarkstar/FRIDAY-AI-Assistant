@@ -149,8 +149,10 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     if action_lower.startswith("cancel "):
         ref = action[len("cancel "):].strip()
         ref_lower = ref.lower().strip()
+        # Normalise "all the reminders" → "all reminders" etc. before set lookup
+        ref_lower_norm = re.sub(r"\ball\s+the\s+", "all ", ref_lower)
         pending = list_reminders()
-        if ref_lower in {
+        if ref_lower_norm in {
             "all",
             "all reminder",
             "all reminders",
@@ -286,13 +288,24 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
         raw_for_time,
         flags=re.IGNORECASE,
     ).strip()
+    # Strip common leading verb/noun phrases — ordered from most to least specific.
+    # The "(?:a\s+)?(?:reminder|alarm|timer)..." branch handles cases where "set "
+    # was already stripped from raw, leaving "a reminder to …" at the front.
+    # The "me\s+to\s+" branch handles LLM outputs like "set me to …" after "set" strip.
     message = re.sub(
-        r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+|for\s+)?|"
-        r"remind\s+me\s+(?:to\s+)?|timer\s+for\s+)",
+        r"^(?:"
+        r"set\s+(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+|for\s+)?|"
+        r"(?:a\s+)?(?:reminder|alarm|timer)\s+(?:to\s+|that\s+|about\s+|for\s+)?|"
+        r"remind\s+me\s+(?:to\s+)?|"
+        r"me\s+to\s+|"
+        r"timer\s+for\s+"
+        r")",
         "",
         message,
         flags=re.IGNORECASE,
     ).strip()
+    # Strip any stray leading preposition remaining after partial cleanup
+    message = re.sub(r"^(?:to|for|about)\s+", "", message, flags=re.IGNORECASE).strip()
     if not message or re.match(
         r"^(?:(?:set\s+)?(?:a\s+|an\s+)?(?:reminder|alarm|timer)|remind(?:\s+me)?|add|create|set|for|a)\s*$",
         message,
@@ -300,13 +313,18 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     ):
         message = "Reminder"
 
+    # Capitalise first letter for display
+    message = message[0].upper() + message[1:] if message else "Reminder"
+
     reminder = add_reminder(message, fire_at, recurrence=recurrence)
     time_str = fire_at.strftime("%I:%M %p")
     delta_s = (fire_at - datetime.now()).total_seconds()
     if delta_s < 60:
-        delta_str = f"in {int(delta_s)} second(s)"
+        n = int(delta_s)
+        delta_str = f"in {n} second{'s' if n != 1 else ''}"
     elif delta_s < 3600:
-        delta_str = f"in {int(delta_s // 60)} minute(s)"
+        n = int(delta_s // 60)
+        delta_str = f"in {n} minute{'s' if n != 1 else ''}"
     else:
         delta_str = f"at {time_str}"
 
@@ -314,9 +332,9 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
         unit = recurrence.get("unit", "hour")
         n = recurrence.get("n", 1)
         recur_label = f"every {n} {unit}{'s' if n != 1 else ''}" if n > 1 else f"every {unit}"
-        return f"Recurring reminder set ({recur_label}), first firing {delta_str}: '{message}'. ID: {reminder['id']}."
+        return f"Recurring reminder set — {message}, {recur_label}, first firing {delta_str}."
 
-    return f"Reminder set {delta_str}: '{message}'. ID: {reminder['id']}."
+    return f"Reminder set, Boss — {message}, {delta_str}."
 
 
 def handle_memory_recall(agent: Any, action: str) -> str:

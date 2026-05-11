@@ -170,7 +170,6 @@ const WAKE_ACK_PHRASES = [
     "Yeah, Boss?",
     "What's up, Boss?",
     "Right here.",
-    "Talk to me.",
     "Go ahead.",
     "I'm listening.",
     "What do you need?",
