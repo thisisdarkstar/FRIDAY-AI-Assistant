@@ -9,6 +9,7 @@ from backend.utils.voice_phrases import FRIDAY_SLEEP_PHRASES
 SAFE_BRAIN_ACTION_PREFIXES = (
     "open_app ",
     "close_app ",
+    "open_url ",
     "system ",
     "system_info ",
     "realtime ",
@@ -18,6 +19,8 @@ SAFE_BRAIN_ACTION_PREFIXES = (
     "download ",
     "window ",
     "screenshot ",
+    "find_element_with_vision ",
+    "browser_",
     "code ",
     "clipboard ",
     "automation ",
@@ -25,6 +28,7 @@ SAFE_BRAIN_ACTION_PREFIXES = (
     "reminder ",
     "memory ",
     "weather",
+    "content ",
     "FRIDAY_SLEEP",
 )
 

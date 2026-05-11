@@ -170,7 +170,8 @@ class FridayAgent:
         
         self._init_components()
         self.dispatcher = ToolDispatcher(self)
-        
+        self._briefing_delivered: bool = False
+
         # Pending follow-up questions live in InteractionSession.  Compatibility
         # properties named _pending_* are kept below for older tests/callers.
     
@@ -448,7 +449,6 @@ class FridayAgent:
         return intent_name in _CONVERSATIONAL_MODES or intent_name in {
             "chat",
             "chat_low_confidence",
-            "llm_brain",
             "negated_command",
         }
 
@@ -717,6 +717,57 @@ class FridayAgent:
                 response = "That reminder is no longer available."
             if return_intent:
                 return response, "reminder_cancelled"
+            return response
+
+        if pending.interaction_type in {"folder_location_choice", "folder_name_and_location"}:
+            folder_name = str(pending.payload.get("folder_name") or "").strip()
+            self.clear_pending_interaction()
+
+            if resolution.cancelled:
+                response = "Cancelled. I won't create any folder."
+                self._remember_interaction(user_input, response, "folder_cancelled")
+                if return_intent:
+                    return response, "folder_cancelled"
+                return response
+
+            from backend.agent.workflows.local_io import _NAMED_DIRS, _resolve_location
+            from backend.tools.files import create_directory
+
+            location_id = str(resolution.choice_id or "").strip().lower()
+
+            # If no name was provided at all, parse it from user_input
+            if not folder_name:
+                loc_match = re.search(
+                    r"\s+(?:in|on|at|inside|under)\s+(.+)$",
+                    user_input.strip(),
+                    re.IGNORECASE,
+                )
+                if loc_match:
+                    folder_name = user_input[: loc_match.start()].strip()
+                    location_id = loc_match.group(1).strip().lower()
+                else:
+                    folder_name = user_input.strip()
+                    location_id = "downloads"
+
+            if not folder_name:
+                response = "I still need a folder name. Please say: 'create folder MyName in Downloads'."
+                if return_intent:
+                    return response, "folder_name_missing"
+                return response
+
+            parent = _NAMED_DIRS.get(location_id) or _resolve_location(location_id)
+            if parent is None:
+                parent = _NAMED_DIRS["downloads"]
+
+            target = str(parent / folder_name)
+            result = create_directory(target)
+            if result.get("success"):
+                response = f"Created folder '{folder_name}' in {parent.name}."
+            else:
+                response = self._friendly_error_response(result.get("error"))
+            self._remember_interaction(user_input, response, "folder_created")
+            if return_intent:
+                return response, "folder_created"
             return response
 
         return None
@@ -1023,7 +1074,20 @@ class FridayAgent:
             return response
         except Exception as e:
             logger.exception("Error processing intent")
-            err_msg = self._friendly_error_response(e)
+            err_str = str(e).lower()
+            if any(k in err_str for k in ("connection", "timeout", "network", "refused", "unreachable")):
+                err_msg = (
+                    "I'm having trouble connecting to my services right now, Boss. "
+                    "Direct commands like 'open chrome', 'screenshot', 'what's the time', "
+                    "or 'set a reminder' still work while the connection is restored."
+                )
+            elif any(k in err_str for k in ("quota", "rate limit", "429")):
+                err_msg = (
+                    "My language model is rate-limited right now, Boss. "
+                    "Direct commands still work - try one while it recovers."
+                )
+            else:
+                err_msg = self._friendly_error_response(e)
             if return_intent:
                 return err_msg, "error"
             return err_msg
@@ -1153,6 +1217,19 @@ class FridayAgent:
         }:
             return self._repeat_last_command()
 
+        sub_match = re.fullmatch(
+            r"(?:(?:do\s+)?(?:that|it|same|the\s+same)\s+(?:again\s+)?(?:but\s+)?(?:for|with|using)\s+|"
+            r"(?:repeat)\s+(?:again\s+)?(?:but\s+)?(?:for\s+)?|"
+            r"(?:search|find|look\s+up|download|open)\s+(?:again|but)\s+(?:for\s+)?)"
+            r"(?P<new_term>.+)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if sub_match:
+            new_term = sub_match.group("new_term").strip()
+            if new_term:
+                return self._repeat_with_substitution(new_term)
+
         if text in {
             "summarize what we just did",
             "summarize what we did",
@@ -1161,13 +1238,116 @@ class FridayAgent:
         }:
             return self._summarize_recent_activity()
 
+        if re.fullmatch(
+            r"(?:what\s+(?:were|was)\s+we\s+(?:doing|talking\s+about|working\s+on)|"
+            r"what\s+did\s+we\s+(?:do|talk\s+about|discuss|work\s+on)\s+last\s+(?:time|session)|"
+            r"recap\s+(?:last|previous)\s+session|"
+            r"what\s+happened\s+last\s+(?:time|session)|"
+            r"remind\s+me\s+(?:what|where)\s+we\s+(?:left\s+off|were)|"
+            r"where\s+did\s+we\s+leave\s+off|"
+            r"catch\s+me\s+up)(?:\s*\?)?",
+            text,
+            flags=re.IGNORECASE,
+        ):
+            return self._recap_last_session()
+
         if re.fullmatch(r"(?:continue|resume)(?:\s+(?:that|the|my))?(?:\s+(?:task|work|search|download|code))?", text):
             return self._continue_last_task()
 
         if text in {"open my work setup", "start my work setup", "launch my work setup"}:
             return self._open_work_setup()
 
+        try:
+            from backend.agent.workflows.schedule import handle_schedule_command
+            schedule_response = handle_schedule_command(text)
+            if schedule_response is not None:
+                return schedule_response
+        except Exception:
+            pass
+
+        if text in {
+            "read selected", "read selected text", "what's selected",
+            "whats selected", "read selection", "what is selected",
+        }:
+            return self._read_selected_text()
+
+        if text in {
+            "summarize selected", "summarise selected", "summarize selection",
+            "summarise selection", "summarize selected text", "tldr selected",
+        }:
+            return self._summarize_selected_text()
+
+        if text in {
+            "search selected", "search selected text", "search selection",
+            "look up selected", "google selected", "look up selection",
+            "search what i selected", "search for this",
+        }:
+            return self._search_selected_text()
+
+        if text in {
+            "morning briefing", "daily briefing", "startup briefing",
+            "what's my briefing", "give me a briefing", "give me my briefing",
+            "whats my briefing", "good morning briefing",
+        }:
+            return self._get_startup_briefing()
+
         return None
+
+    def _get_startup_briefing(self) -> str:
+        from backend.agent.workflows.briefing import build_startup_briefing
+        briefing = build_startup_briefing()
+        return briefing or "Nothing urgent to report. All clear, Boss."
+
+    def _recap_last_session(self) -> str:
+        """Summarize recent session history using the LLM."""
+        interactions = self._mem.recent_interactions(limit=10)
+        if not interactions:
+            return "I don't have any history from our previous sessions, Boss."
+
+        history_lines = []
+        for item in interactions:
+            user_msg = str(item.get("user", "")).strip()
+            assistant_msg = str(item.get("assistant", "")).strip()
+            if user_msg:
+                history_lines.append(f"User: {user_msg[:120]}")
+            if assistant_msg:
+                history_lines.append(f"FRIDAY: {assistant_msg[:120]}")
+
+        if not history_lines:
+            return "I don't have any history from our previous sessions, Boss."
+
+        history_text = "\n".join(history_lines)
+        try:
+            client = self.llm_client
+            if client is None:
+                raise RuntimeError("LLM client unavailable")
+            resp = client.chat.completions.create(
+                model=self.config.get("model_name", "gpt-4o-mini"),
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are FRIDAY, a personal AI assistant. "
+                            "Summarize the following conversation history in 2-3 concise sentences, "
+                            "focusing on what the user was trying to accomplish. "
+                            "Speak naturally as if briefing the user at the start of a new session."
+                        ),
+                    },
+                    {"role": "user", "content": f"Previous session history:\n{history_text}"},
+                ],
+                max_tokens=150,
+                temperature=0.4,
+            )
+            summary = resp.choices[0].message.content.strip()
+            return summary or "Last session covered several tasks. Check the history for details."
+        except Exception as exc:
+            logger.debug("[recap] LLM summarization failed: %s", exc)
+            # Fallback: surface the last few user messages verbatim
+            user_msgs = [str(i.get("user", "")).strip() for i in interactions[-3:] if i.get("user")]
+            if user_msgs:
+                joined = "; ".join(f'"{m[:80]}"' for m in user_msgs)
+                return f"Last session you asked about: {joined}."
+            return "I have some history but couldn't summarize it right now, Boss."
 
     def _repeat_last_command(self) -> str:
         snapshot = self.assistant_state.snapshot()
@@ -1182,6 +1362,41 @@ class FridayAgent:
         if repeated_intent == "daily_workflow":
             return "I do not have a safe command to repeat yet."
         return f"Repeating: {query}. {response}"
+
+    # Variable-slot patterns: (regex to match the query template, group name for the slot)
+    _REPEAT_SLOT_PATTERNS: List[tuple] = [
+        (re.compile(r"^(search\s+for\s+)", re.IGNORECASE), "search for "),
+        (re.compile(r"^((?:google|bing|youtube)\s+search\s+)", re.IGNORECASE), None),
+        (re.compile(r"^(find\s+)", re.IGNORECASE), "find "),
+        (re.compile(r"^(look\s+up\s+)", re.IGNORECASE), "look up "),
+        (re.compile(r"^(download\s+)", re.IGNORECASE), "download "),
+        (re.compile(r"^(open\s+)", re.IGNORECASE), "open "),
+        (re.compile(r"^(play\s+)", re.IGNORECASE), "play "),
+    ]
+
+    def _repeat_with_substitution(self, new_term: str) -> str:
+        """Replay the last repeatable query with its argument replaced by new_term."""
+        snapshot = self.assistant_state.snapshot()
+        last = snapshot.get("last_repeatable_action") or {}
+        query = str(last.get("query") or "").strip()
+        intent = str(last.get("intent") or "").strip()
+
+        if not query:
+            return "I don't have a previous command to repeat with that substitution, Boss."
+
+        for pattern, prefix in self._REPEAT_SLOT_PATTERNS:
+            m = pattern.match(query)
+            if m:
+                matched_prefix = m.group(1)
+                new_query = matched_prefix + new_term
+                response, _ = self.process(new_query, source=self._last_source or "text", return_intent=True)
+                return response
+
+        # Fallback: append new_term to the base command (first word)
+        first_word = query.split()[0] if query.split() else query
+        new_query = f"{first_word} {new_term}"
+        response, _ = self.process(new_query, source=self._last_source or "text", return_intent=True)
+        return response
 
     def _extract_plan_preview_query(self, text: str) -> Optional[str]:
         match = re.fullmatch(
@@ -1435,8 +1650,44 @@ class FridayAgent:
     def _classify_with_brain(self, user_input: str):
         """Classify using the brain (model.py). Returns ClassificationDetail or None on failure."""
         try:
-            from backend.core.model import classify_query_detailed
-            return classify_query_detailed(user_input)
+            from backend.core.model import classify_query_detailed, _normalize_prompt_text
+            from backend.core.intent_cache import get_intent_cache, IntentCache
+
+            history = list(self._mem.context_messages)
+            history_empty = not any(
+                m.get("role") in {"user", "assistant"} for m in history[1:]
+            )
+            cache = get_intent_cache()
+            normalized = _normalize_prompt_text(user_input)
+            cache_key = normalized.lower().strip()
+            use_cache = history_empty and IntentCache.is_cacheable(cache_key)
+
+            if use_cache:
+                cached = cache.get(cache_key)
+                if cached:
+                    from backend.core.model import ClassificationDetail
+                    try:
+                        return ClassificationDetail(**cached)
+                    except Exception:
+                        pass
+
+            detail = classify_query_detailed(user_input, history=history)
+
+            if use_cache and detail and getattr(detail, "source", "") == "llm_classifier":
+                try:
+                    cache.set(cache_key, {
+                        "prompt": detail.prompt,
+                        "normalized_prompt": detail.normalized_prompt,
+                        "mode": detail.mode,
+                        "actions": list(detail.actions),
+                        "source": detail.source,
+                        "confidence": detail.confidence,
+                        "reason": detail.reason,
+                    })
+                except Exception:
+                    pass
+
+            return detail
         except Exception as exc:
             logger.warning("Brain classification failed: %s", exc, exc_info=True)
             return None
@@ -1778,14 +2029,29 @@ class FridayAgent:
         return filtered_candidates[requested_index - 1], None
 
     def _handle_search_request(self, query: str, *, provider: str = "auto", kind: str = "web") -> str:
+        try:
+            from backend.core.user_profile import get_profile
+            get_profile().record_search(provider)
+        except Exception:
+            pass
         return _workflow_handle_search_request(self, query, provider=provider, kind=kind)
-    
+
     def _handle_realtime(self, query: str) -> str:
         """Handle realtime/search queries."""
+        try:
+            from backend.core.user_profile import get_profile
+            get_profile().record_search("auto")
+        except Exception:
+            pass
         return _workflow_handle_realtime(self, query)
-    
+
     def _handle_youtube(self, query: str) -> str:
         """Handle YouTube search - opens in browser."""
+        try:
+            from backend.core.user_profile import get_profile
+            get_profile().record_search("youtube")
+        except Exception:
+            pass
         return _workflow_handle_youtube(query)
     
     def _handle_screenshot(self, action: str, confirmed: bool = False) -> str:
@@ -1907,6 +2173,51 @@ class FridayAgent:
             return "Here's what I know about you, Boss:\n" + "\n".join(lines)
 
         return None
+
+    def _get_selected_text(self) -> Optional[str]:
+        """Return the currently selected text in the active window, or None."""
+        try:
+            from backend.tools.window import get_selected_text
+            result = get_selected_text()
+            if result.get("success"):
+                return result.get("text", "")
+        except Exception as exc:
+            logger.debug("[FridayAgent] get_selected_text failed: %s", exc)
+        return None
+
+    def _read_selected_text(self) -> str:
+        text = self._get_selected_text()
+        if not text:
+            return "No text appears to be selected right now, Boss."
+        preview = text[:400] + ("…" if len(text) > 400 else "")
+        return f"Selected text:\n{preview}"
+
+    def _summarize_selected_text(self) -> str:
+        text = self._get_selected_text()
+        if not text or not text.strip():
+            return "No text appears to be selected right now, Boss."
+        try:
+            from backend.core.llm import chat_completion
+            messages = [
+                {
+                    "role": "system",
+                    "content": "Summarize the following text in 2-3 concise sentences, preserving key facts:",
+                },
+                {"role": "user", "content": text[:3000]},
+            ]
+            summary = (chat_completion(messages, temperature=0.3) or "").strip()
+            if summary:
+                return f"Summary of selected text:\n{summary}"
+        except Exception as exc:
+            logger.debug("[FridayAgent] summarize_selected failed: %s", exc)
+        return "Couldn't summarize the selection right now, Boss."
+
+    def _search_selected_text(self) -> str:
+        text = self._get_selected_text()
+        if not text or not text.strip():
+            return "No text appears to be selected right now, Boss."
+        query = text[:120].strip()
+        return self._handle_search_request(query, provider="auto", kind="web")
 
     def _handle_chat(self, query: str) -> str:
         """Handle general conversation."""

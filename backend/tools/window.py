@@ -155,6 +155,53 @@ def list_windows() -> List[Dict[str, Any]]:
 def get_active_window() -> Dict[str, Any]:
     return WindowManager.get_active()
 
+
+def get_selected_text() -> Dict[str, Any]:
+    """
+    Get the currently selected text in the active window.
+    Sends Ctrl+C, reads the new clipboard content, then restores the original clipboard.
+    """
+    if not IS_WINDOWS:
+        return {"success": False, "error": "Only Windows is supported"}
+    try:
+        import time
+        import pyautogui
+        import pyperclip
+
+        # Save existing clipboard
+        try:
+            original = pyperclip.paste()
+        except Exception:
+            original = ""
+
+        # Clear clipboard and copy selection
+        try:
+            pyperclip.copy("")
+        except Exception:
+            pass
+        pyautogui.hotkey("ctrl", "c")
+        time.sleep(0.2)  # Let the clipboard settle
+
+        try:
+            selected = pyperclip.paste()
+        except Exception:
+            selected = ""
+
+        # Restore original clipboard content
+        try:
+            if original:
+                pyperclip.copy(original)
+        except Exception:
+            pass
+
+        if selected and selected.strip():
+            return {"success": True, "text": selected.strip()}
+        return {"success": False, "error": "No text selected"}
+    except Exception as exc:
+        logger.warning("[get_selected_text] Failed: %s", exc)
+        return {"success": False, "error": str(exc)}
+
+
 def close_browser_tab() -> Dict[str, Any]:
     """Close current browser tab (Ctrl+W)."""
     try:

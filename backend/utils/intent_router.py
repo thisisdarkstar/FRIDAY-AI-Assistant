@@ -1492,9 +1492,47 @@ _CLIPBOARD_HISTORY_EXACT = frozenset({
     "view clipboard history", "show clipboard log",
     "past clipboard items", "clipboard history list",
 })
+_CLIPBOARD_SUMMARIZE_EXACT = frozenset({
+    "summarize clipboard", "summarise clipboard", "summarize my clipboard",
+    "summarise my clipboard", "tldr clipboard", "tl;dr clipboard",
+    "clipboard summary", "summarize what i copied", "summarize what's on my clipboard",
+    "summarize the clipboard", "sum up clipboard",
+})
+_CLIPBOARD_SEARCH_EXACT = frozenset({
+    "search clipboard", "search what i copied", "look up clipboard",
+    "google clipboard", "search my clipboard", "search this clipboard content",
+    "search for this", "search for it", "look this up",
+})
+_CLIPBOARD_TRANSLATE_RE = re.compile(
+    r"^translate\s+(?:my\s+)?clipboard(?:\s+(?:to|into)\s+(?P<lang>\w+))?$",
+    re.IGNORECASE,
+)
 
 
 def _route_clipboard_command(text: str) -> SimpleIntentRoute | None:
+    if text in _CLIPBOARD_SUMMARIZE_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard summarize",
+            normalized_text=text,
+            matched_rule="clipboard_summarize",
+        )
+    if text in _CLIPBOARD_SEARCH_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard search",
+            normalized_text=text,
+            matched_rule="clipboard_search",
+        )
+    m = _CLIPBOARD_TRANSLATE_RE.match(text)
+    if m:
+        lang = (m.group("lang") or "English").capitalize()
+        return _make_route(
+            category="clipboard",
+            canonical_action=f"clipboard translate to {lang}",
+            normalized_text=text,
+            matched_rule="clipboard_translate",
+        )
     if text in _CLIPBOARD_READ_EXACT:
         return _make_route(
             category="clipboard",
@@ -2060,6 +2098,8 @@ def _route_code_generate_command(text: str) -> SimpleIntentRoute | None:
     # Don't steal prose/document drafting requests.
     if _CODE_GENERATE_EXCLUDE_RE.search(text):
         return None
+    if _PROSE_APPLICATION_RE.search(text):
+        return None
     return _make_route(
         category="code",
         canonical_action=f"code {text}",
@@ -2376,6 +2416,18 @@ _FILES_LIST_EXACT = frozenset({
     "list downloads", "show downloads", "my downloads",
 })
 
+_FILES_CREATE_FOLDER_RE = re.compile(
+    r"^(?:create|make|new)\s+(?:a\s+)?(?:folder|directory)"
+    r"(?:\s+(?:called|named))?\s+(?P<name>.+?)(?:\s+(?:in|on|at|inside|under)\s+(?P<location>.+))?$",
+    re.IGNORECASE,
+)
+_FILES_CREATE_FOLDER_BARE = frozenset({
+    "create folder", "make folder", "new folder",
+    "create directory", "make directory", "new directory",
+    "create a folder", "make a folder", "new a folder",
+    "create a directory", "make a directory",
+})
+
 
 # ---------------------------------------------------------------------------
 # Reminder router
@@ -2384,10 +2436,13 @@ _FILES_LIST_EXACT = frozenset({
 _REMINDER_SET_RE = re.compile(
     r"^(?:set\s+(?:a\s+)?(?:reminder|alarm|timer)|remind\s+me|"
     r"(?:add|create)\s+(?:a\s+)?reminder)\s+"
-    r"(?:to\s+|that\s+|about\s+)?"
+    r"(?:to\s+|that\s+|about\s+|for\s+)?"
     r"(?:(?P<message>.+?)\s+)?"
     r"(?:in\s+\d+\s+(?:second|minute|hour|day)s?|"
-    r"(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?).*$",
+    r"(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|"
+    r"every\s+(?:\d+\s+(?:and\s+(?:a\s+)?half\s+)?|half\s+(?:an?\s+)?)?(?:second|minute|hour|day|week)s?"
+    r"(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?|"
+    r"daily|hourly|weekly|minutely).*$",
     re.IGNORECASE,
 )
 _TIMER_RE = re.compile(
@@ -2490,6 +2545,27 @@ def _route_files_command(text: str) -> SimpleIntentRoute | None:
             canonical_action=f"files list {dir_key}",
             normalized_text=text,
             matched_rule="files_list_named_dir",
+        )
+    if text in _FILES_CREATE_FOLDER_BARE:
+        return _make_route(
+            category="files",
+            canonical_action="files create folder",
+            normalized_text=text,
+            matched_rule="files_create_folder_bare",
+        )
+    m = _FILES_CREATE_FOLDER_RE.match(text)
+    if m:
+        name = m.group("name").strip()
+        location = (m.group("location") or "").strip()
+        action = f"files create folder {name}"
+        if location:
+            action += f" in {location}"
+        return _make_route(
+            category="files",
+            canonical_action=action,
+            target=name,
+            normalized_text=text,
+            matched_rule="files_create_folder",
         )
     return None
 
@@ -2642,10 +2718,22 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
     return None
 
 
+_VOICE_FILLER_PREFIX_RE = re.compile(r"^(?:okay|ok|please|well)\s+", re.IGNORECASE)
+
+
 def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") -> list[SimpleIntentRoute]:
     normalized = normalize_intent_text(text, source=source)
     if not normalized:
         return []
+
+    # For voice input, try routing after stripping common filler prefixes so
+    # "okay open whatsapp" reaches the same handler as "open whatsapp".
+    if source == "voice":
+        _stripped = _VOICE_FILLER_PREFIX_RE.sub("", normalized).strip()
+        if _stripped and _stripped != normalized:
+            _stripped_route = route_simple_intent(_stripped, source=source)
+            if _stripped_route:
+                return [_stripped_route]
 
     # FRIDAY_SLEEP must be checked BEFORE negation - "stop listening" is a
     # deactivation command, not a negated action, and must not be swallowed by

@@ -35,11 +35,16 @@ _PERSONA_KEYS = (
     "city",
     "preferred_browser",
     "preferred_editor",
+    "preferred_search",
+    "preferred_voice",
     "work_apps",
     "work_urls",
     "wake_time",
     "notes",
 )
+
+# Keys used internally for frequency tracking - not injected into LLM prompt
+_TRACKING_KEYS = ("_app_freq", "_search_freq")
 
 
 class UserProfile:
@@ -91,6 +96,43 @@ class UserProfile:
         with _lock:
             return dict(self._prefs)
 
+    # ------------------------------------------------------------------
+    # Frequency / usage learning
+    # ------------------------------------------------------------------
+
+    def record_app_open(self, app_name: str) -> None:
+        """Increment usage count for an app. Auto-promotes top app to preferred_browser/editor."""
+        if not app_name:
+            return
+        with _lock:
+            freq: dict[str, int] = self._prefs.get("_app_freq") or {}
+            freq[app_name] = freq.get(app_name, 0) + 1
+            self._prefs["_app_freq"] = freq
+            self._save()
+
+    def record_search(self, provider: str) -> None:
+        """Increment usage count for a search provider. Auto-promotes to preferred_search."""
+        if not provider:
+            return
+        with _lock:
+            freq: dict[str, int] = self._prefs.get("_search_freq") or {}
+            freq[provider] = freq.get(provider, 0) + 1
+            self._prefs["_search_freq"] = freq
+            # Auto-promote if one provider dominates (>= 5 uses and leads by 3)
+            if freq[provider] >= 5:
+                top = max(freq, key=lambda k: freq[k])
+                current = self._prefs.get("preferred_search", "")
+                if top != current and freq[top] - freq.get(current, 0) >= 3:
+                    self._prefs["preferred_search"] = top
+                    logger.info("[UserProfile] Auto-set preferred_search=%s", top)
+            self._save()
+
+    def top_apps(self, n: int = 5) -> list[str]:
+        """Return the N most-used app names."""
+        with _lock:
+            freq: dict[str, int] = self._prefs.get("_app_freq") or {}
+        return sorted(freq, key=lambda k: freq[k], reverse=True)[:n]
+
     def context_snippet(self) -> str:
         """Return a short persona-injection string for the LLM system prompt."""
         lines = []
@@ -100,9 +142,16 @@ class UserProfile:
                 if val:
                     label = key.replace("_", " ").capitalize()
                     lines.append(f"{label}: {val}")
-            # Any extra keys not in the persona list
+            # Surface top apps if available and not already set as work_apps
+            freq: dict[str, int] = self._prefs.get("_app_freq") or {}
+            if freq and not self._prefs.get("work_apps"):
+                top = sorted(freq, key=lambda k: freq[k], reverse=True)[:3]
+                if top:
+                    lines.append(f"Frequently used apps: {', '.join(top)}")
+            # Any extra non-tracking keys
+            skip = set(_PERSONA_KEYS) | set(_TRACKING_KEYS)
             for key, val in self._prefs.items():
-                if key not in _PERSONA_KEYS and val:
+                if key not in skip and val:
                     label = key.replace("_", " ").capitalize()
                     lines.append(f"{label}: {val}")
         if not lines:

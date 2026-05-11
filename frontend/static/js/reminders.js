@@ -1,12 +1,12 @@
 /**
- * FRIDAY reminders panel — live countdown, cancel support, auto-refresh.
+ * FRIDAY reminders panel - live countdown, cancel support, auto-refresh.
  */
 
 let _reminderCountdownInterval = null;
 let _reminderData = [];
 
 function _formatCountdown(seconds) {
-    if (seconds == null) return '—';
+    if (seconds == null) return '-';
     if (seconds <= 0)    return 'Firing...';
     const d = Math.floor(seconds / 86400);
     const h = Math.floor((seconds % 86400) / 3600);

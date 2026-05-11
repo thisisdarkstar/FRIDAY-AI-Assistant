@@ -17,3 +17,4 @@ test
 .claude
 generate_project_md.py
 *PLAN.md
+data/*

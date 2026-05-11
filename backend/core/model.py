@@ -300,6 +300,7 @@ CONVERSATIONAL_REFERENCE_PATTERNS = (
 
 DIRECT_COMMAND_PREFIX_PATTERNS = (
     re.compile(r"^(?:please\s+)+"),
+    re.compile(r"^ok(?:ay)?\s+"),
     re.compile(r"^(?:can|could|would|will)\s+you\s+"),
     re.compile(r"^(?:can|could|would|will)\s+u\s+"),
     re.compile(r"^(?:i\s+need\s+you\s+to|i\s+want\s+you\s+to)\s+"),
@@ -868,6 +869,18 @@ def _extract_recent_opened_app(history: List[dict] | None) -> str | None:
     return None
 
 
+def _extract_recent_search_query(history: List[dict] | None) -> str | None:
+    """Return the most recent search query that FRIDAY executed, or None."""
+    for content in reversed(_history_contents(history)):
+        # Look for patterns like "search python tutorial" in user turns
+        m = re.search(r"\b(?:search(?:ing)?\s+(?:for\s+)?|look(?:ing)?\s+up\s+)(?P<q>[a-z0-9][^\n]{2,40})", content)
+        if m:
+            q = _normalize_search_query(m.group("q"))
+            if q and q not in {"it", "that", "this", "more"}:
+                return q
+    return None
+
+
 def _classify_history_reference(prompt_text: str, history: List[dict] | None = None) -> List[str]:
     recent_contents = _history_contents(history)
     if not recent_contents:
@@ -875,9 +888,11 @@ def _classify_history_reference(prompt_text: str, history: List[dict] | None = N
 
     recent_text = " ".join(recent_contents)
 
+    # "open it" / "open that" after a screenshot
     if prompt_text in {"open it", "show it", "view it", "open that"} and "screenshot" in recent_text:
         return ["screenshot open_latest_screenshot"]
 
+    # "open the first result", "show the second one" after a search
     ordinal_match = re.fullmatch(
         r"(?:open|view|show|display)(?:\s+(?:the\s+))?(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+(?:one|result)",
         prompt_text,
@@ -885,10 +900,42 @@ def _classify_history_reference(prompt_text: str, history: List[dict] | None = N
     if ordinal_match and any(token in recent_text for token in ("search", "results", "result")):
         return [f"search open_search_result {ORDINAL_WORDS[ordinal_match.group(1)]}"]
 
+    # "close it" / "close that" → close the most recently opened app
     if prompt_text in {"close it", "close that", "quit it", "exit it"}:
         app_name = _extract_recent_opened_app(history)
         if app_name:
             return [f"close_app {app_name}"]
+
+    # "search for that" / "look that up" / "search it" → re-use last search query
+    if re.fullmatch(
+        r"(?:search(?:\s+for)?|look\s+up|find)\s+(?:it|that|this|those)(?:\s+(?:again|too|also))?",
+        prompt_text,
+    ):
+        q = _extract_recent_search_query(history)
+        if q:
+            return [f"realtime search {q}"]
+
+    # "youtube search that" / "search for that on youtube"
+    if re.search(r"\byoutube\b", prompt_text) and re.search(r"\b(it|that|this)\b", prompt_text):
+        q = _extract_recent_search_query(history)
+        if q:
+            return [f"youtube search {q}"]
+
+    # "google that" / "google it"
+    if re.search(r"\bgoogle\b", prompt_text) and re.search(r"\b(it|that|this)\b", prompt_text):
+        q = _extract_recent_search_query(history)
+        if q:
+            return [f"google search {q}"]
+
+    # "download it" / "download that" → download most recent search result candidate
+    if prompt_text in {"download it", "download that", "download this"}:
+        if any(token in recent_text for token in ("download", "result", "results", "search")):
+            return ["download download_from_cache 1"]
+
+    # "open the result" / "show the result" after a search
+    if re.fullmatch(r"(?:open|show|view)\s+the\s+result", prompt_text):
+        if any(token in recent_text for token in ("search", "results", "result")):
+            return ["search open_search_result 1"]
 
     return []
 

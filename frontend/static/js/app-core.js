@@ -165,15 +165,18 @@ let voicePhrasePolicy = {
     probableInterruptStems: DEFAULT_PROBABLE_INTERRUPT_STEMS.slice()
 };
 
-const WAKE_ACK_REFERENCE_TEXT = "I'm back, Boss.";
+const WAKE_ACK_REFERENCE_TEXT = "Yeah, Boss?";
 const WAKE_ACK_PHRASES = [
-    "I'm back, Boss.",
-    "Ready, Boss.",
-    "I'm here, Boss.",
-    "Listening, Boss.",
-    "Online, Boss.",
-    "Go ahead, Boss.",
-    "At your service, Boss."
+    "Yeah, Boss?",
+    "What's up, Boss?",
+    "Right here.",
+    "Go ahead.",
+    "I'm listening.",
+    "What do you need?",
+    "Ready when you are.",
+    "Say the word.",
+    "Here, Boss.",
+    "What can I do for you?"
 ];
 let _lastWakeAckPhrase = '';
 

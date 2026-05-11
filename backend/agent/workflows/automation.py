@@ -11,14 +11,19 @@ def handle_automation(agent: Any, action: str, confirmed: bool = False) -> str:
     action_lower = raw_action.lower()
 
     if action_lower.startswith("type_generate "):
-        from backend.tools.automation import type_stream_chunks
+        from backend.tools.automation import type_via_clipboard
         from backend.agent.workflows.writing import generate_for_typing_stream
 
         prompt = raw_action[len("type_generate "):].strip()
-        token_stream = generate_for_typing_stream(prompt)
-        result = type_stream_chunks(token_stream)
+        # Collect all tokens first, then paste via clipboard.
+        # pyautogui.write() drops characters when typing long-form content
+        # because it simulates keystrokes at speed the OS can't always keep up with.
+        text = "".join(generate_for_typing_stream(prompt))
+        if not text:
+            return agent._friendly_error_response("Generation returned no content.")
+        result = type_via_clipboard(text)
         if result.get("success"):
-            return f"Typed {result['chars']} chars."
+            return f"Typed {result['length']} chars."
         return agent._friendly_error_response(result.get("error"))
 
     for prefix in ("find_double_click", "find_right_click", "find_click"):

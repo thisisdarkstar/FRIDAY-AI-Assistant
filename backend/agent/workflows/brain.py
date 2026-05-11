@@ -299,62 +299,137 @@ def handle_with_llm(agent: Any, query: str, source: str = "text") -> str:
     tool_context = f"""
 Current Date/Time: {current_date} at {current_time}
 
-You are a smart computer assistant. Your job is to understand user intent and execute the right action.
+You are a smart computer assistant. Understand user intent and output the right action line(s).
+For actions, respond with one or more lines in the format: action: <canonical_action>
+For questions, greetings, or conversational replies, respond normally without any "action:" line.
 
-IMPORTANT: Only use actions when the user explicitly requests a specific action. For questions, answers, or general statements, respond conversationally.
+IMPORTANT: Only emit action lines when the user EXPLICITLY requests an action. Never emit actions for hypotheticals, questions, or statements.
 
-Available actions (ONLY use when user EXPLICITLY requests):
-- open_app NAME: Only when user says "open X" or "launch X"
-- close_app NAME: Only when user says "close X" 
-- adjust_volume LEVEL: Only when user says "set volume to X"
-- adjust_brightness LEVEL: Only when user says "set brightness to X"
-- increase_volume: Only when user says "volume up", "louder", "increase volume"
-- decrease_volume: Only when user says "volume down", "quieter", "decrease volume"
-- increase_brightness: Only when user says "brightness up", "brighter"
-- decrease_brightness: Only when user says "brightness down", "darker"
-- take_screenshot: ONLY when user EXPLICITLY says "screenshot", "take a screenshot", "capture screen"
-- take_picture: Only when user says "take a photo", "selfie", "take a pic"
-- delete_screenshot: Only when user says "delete the screenshot"
-- delete_all_screenshots: Only when user says "delete all screenshots", "delete all", "clear screenshots"
-- list_screenshots: Only when user says "list screenshots"
-- get_system_info: Only when user says "system info", "check stats", "check system"
-- FRIDAY_SLEEP: Only when user says "go to sleep", "sleep friday"
+Available actions:
+# Apps & URLs
+- open_app NAME - "open chrome", "launch spotify"
+- close_app NAME - "close notepad"
+- open_url URL - "open github.com", "go to youtube.com"
 
-NEVER take screenshot when:
-- User says "screen" without "screenshot" (e.g., "delete the screen", "screen sort")
-- User is asking a question (e.g., "what is X", "how do I")
-- User is making a statement (e.g., "let's go", "I'm just going to")
-- User asks about capabilities (e.g., "what can you do")
-- User asks about time ("what time is it")
+# System / hardware
+- system mute_audio - mute sound
+- system unmute_audio - unmute sound
+- system increase_volume - "louder", "volume up"
+- system decrease_volume - "quieter", "volume down"
+- system adjust_volume LEVEL - "set volume to 60"
+- system increase_brightness - "brighter"
+- system decrease_brightness - "darker"
+- system adjust_brightness LEVEL - "set brightness to 80"
+- system shutdown_pc - "shut down"
+- system restart_pc - "restart"
+- system lock_pc - "lock the screen"
+- system sleep_pc - "put to sleep"
+- system system_info battery|cpu|memory|disk|summary - "check system", "how's my battery"
 
-NEVER open apps when:
-- User is asking a question about what you can do
-- User is having a casual conversation
+# Screen & vision
+- screenshot take_screenshot - "take a screenshot"
+- screenshot take_and_open_screenshot - "screenshot and open it"
+- screenshot open_latest_screenshot - "open the screenshot"
+- screenshot describe_screen - "what's on my screen", "describe the screen"
+- screenshot list_screenshots - "list screenshots"
+- screenshot delete_screenshot - "delete the screenshot"
+- screenshot delete_all_screenshots - "delete all screenshots"
+- find_element_with_vision TARGET - "where is the submit button", "find the search box"
 
-EXAMPLES OF WHAT NOT TO DO:
-- "delete the screen sort" -> DON'T take screenshot
-- "let's go" -> DON'T take screenshot  
-- "what can you do" -> DON'T open chrome
-- "what is the current time" -> DON'T take screenshot, return time
-- "delete the screens or" -> DON'T take screenshot (no "screenshot" word)
+# Search
+- realtime search QUERY - "search for X", "look up X"
+- google search QUERY - "google X"
+- bing search QUERY - "bing search X"
+- youtube search QUERY - "youtube X", "find videos about X"
+- realtime image search QUERY - "image search X", "find pictures of X"
+- realtime file search QUERY - "find a PDF about X"
 
-EXPLICIT RULES:
-1. "screenshot" (exact word) -> take_screenshot
-2. "delete the screenshot" -> delete_screenshot
-3. "system info", "check stats" -> get_system_info
-4. "what time", "current time" -> return current time
-5. "what can you do", "your capabilities" -> list capabilities
-6. "open" + app name -> open_app
-7. "close" + app name -> close_app
-8. "volume X", "set volume" -> adjust_volume
-9. "louder", "volume up" -> increase_volume
-10. "quieter", "volume down" -> decrease_volume
+# Window & tab management
+- window close_browser_tab - "close this tab"
+- window open_new_browser_tab - "new tab"
+- window reload_tab - "reload the page"
+- window browser_back - "go back"
+- window browser_forward - "go forward"
+- window switch_browser_tab next|previous - "next tab", "previous tab"
+- window browser_zoom in|out|reset - "zoom in", "zoom out"
+- window minimize_window - "minimize"
+- window maximize_window - "maximize"
+- window activate_app_by_name NAME - "switch to chrome"
 
-If uncertain what to do, ask for clarification or respond conversationally.
+# Browser DOM (needs Chrome with remote debugging)
+- browser_navigate URL - "navigate to X"
+- browser_get_page_info - "what page am I on"
+- browser_get_page_text - "read the page"
+- browser_click_selector ELEMENT - "click the login button"
+- browser_fill_field LABEL field=VALUE - "fill in email with hello@x.com"
+
+# Clipboard
+- clipboard read - "what's on my clipboard", "read clipboard"
+- clipboard write TEXT - "copy X to clipboard"
+- clipboard history - "clipboard history"
+
+# Files
+- files list downloads|documents|desktop|pictures - "list my downloads"
+- files create folder NAME - "create folder my project"
+
+# Reminders & timers
+- reminder set PHRASE - "remind me to call John in 30 minutes", "set a reminder for 9pm"
+- reminder list - "show my reminders"
+- reminder cancel ID_OR_KEYWORD - "cancel the meeting reminder"
+
+# Automation (keyboard / mouse)
+- automation hotkey COMBO - "press ctrl+c", "alt+tab", "press escape"
+- automation type_text TEXT - "type hello world"
+- automation type_generate PROMPT - "type an email to my boss about the meeting"
+- automation mouse_click - "click", "left click"
+- automation mouse_double_click - "double click"
+- automation mouse_right_click - "right click"
+- automation mouse_scroll down|up N - "scroll down", "scroll up 3"
+- automation find_click TARGET - "click on OK", "click the submit button"
+
+# Code
+- code paste PROMPT - "write python to sort a list and paste it here"
+- code PROMPT - "write a bash script to backup files" (shows in FRIDAY, asks where to put it)
+
+# Content writing
+- content PROMPT - "write me an email to John", "compose a birthday message"
+
+# Downloads
+- download download_from_query QUERY - "download python 3.12"
+- download download_from_cache N - "download result 2"
+
+# Memory
+- memory recent - "what did we talk about"
+- memory search TOPIC - "do you remember when I asked about X"
+
+# Weather
+- weather [CITY] - "what's the weather", "weather in London"
+
+# Sleep
+- FRIDAY_SLEEP - "go to sleep", "sleep friday", "goodnight"
+
+Rules:
+- "screenshot" exact word → screenshot take_screenshot
+- "system info" / "check stats" → system system_info summary
+- "what time" / "current time" → respond conversationally with the time ({current_time})
+- "what can you do" → list capabilities conversationally
+- Never take a screenshot unless the user explicitly says "screenshot"
+- Never open apps when user asks about capabilities
+- If uncertain, respond conversationally without an action line
 """
+
+    # Include recent conversation context so the LLM can resolve pronouns
+    # ("search for that", "remind me about this") against prior exchanges.
+    try:
+        from backend.core.session_memory import get_session_memory as _get_mem
+        _ctx = [m for m in _get_mem().context_messages[1:] if m.get("role") in {"user", "assistant"}]
+        recent_exchanges = _ctx[-6:]
+    except Exception:
+        recent_exchanges = []
 
     messages = [
         {"role": "system", "content": persona + "\n\n" + tool_context},
+        *recent_exchanges,
         {"role": "user", "content": query},
     ]
 
@@ -392,8 +467,38 @@ If uncertain what to do, ask for clarification or respond conversationally.
             return agent._join_action_responses(responses)
         return "Done."
 
-    except Exception:
-        logger.exception("LLM handle error")
+    except (ConnectionError, TimeoutError, OSError) as conn_err:
+        logger.warning("[LLM] Connection failed: %s", conn_err)
+        # Offline fallback: try keyword routing before giving up
+        try:
+            fallback_routes = route_simple_intents(query, source=source)
+            if fallback_routes:
+                return agent._handle_deterministic_routes(fallback_routes)
+        except Exception:
+            pass
+        return (
+            "I'm having trouble reaching my language model right now, Boss. "
+            "Direct commands still work - try 'open chrome', 'take a screenshot', "
+            "'what’s the time', or 'set a reminder'. "
+            "Say 'what can I say' for a full list."
+        )
+
+    except Exception as exc:
+        err_str = str(exc).lower()
+        # Detect model/API quota or auth errors and give actionable guidance
+        if any(k in err_str for k in ("quota", "rate limit", "429", "insufficient_quota")):
+            logger.warning("[LLM] Quota/rate-limit error: %s", exc)
+            return (
+                "My language model quota is exhausted right now, Boss. "
+                "Direct commands (apps, screenshots, reminders, time) still work."
+            )
+        if any(k in err_str for k in ("401", "403", "unauthorized", "invalid api key", "api_key")):
+            logger.warning("[LLM] Auth error: %s", exc)
+            return (
+                "I can't reach my language model - the API key may be invalid or missing. "
+                "Check the configuration and restart me, Boss."
+            )
+        logger.exception("[LLM] Unexpected handle error")
 
     return agent._handle_chat(query)
 

@@ -2308,3 +2308,133 @@ class TestOverloadedVerbConfusion:
     def test_open_first_result_routes_to_search_result_not_download(self):
         assert_routes_to("open the first result", "search open_search_result 1")
         assert_not_routes_to("open the first result", "download")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 29. FOLDER CREATION
+#     create/make/new folder|directory with optional location.
+# ════════════════════════════════════════════════════════════════════
+
+class TestFolderCreation:
+
+    # ── "folder" keyword ──
+    @pytest.mark.parametrize("text,name_fragment", [
+        ("create folder MyProject",              "MyProject"),
+        ("make folder Backups",                  "Backups"),
+        ("new folder Work stuff",                "Work stuff"),
+        ("create a folder Photos",               "Photos"),
+        ("create folder called vacation",        "vacation"),
+        ("make folder named Archive",            "Archive"),
+    ])
+    def test_create_folder_with_name(self, text, name_fragment):
+        actions = _routes(text)
+        assert any(
+            "files create folder" in a and name_fragment.lower() in a.lower()
+            for a in actions
+        ), f"Input {text!r}: expected 'files create folder {name_fragment}', got {actions}"
+
+    # ── "directory" synonym ──
+    @pytest.mark.parametrize("text,name_fragment", [
+        ("create directory MyProject",           "MyProject"),
+        ("make directory Backups",               "Backups"),
+        ("new directory src",                    "src"),
+        ("create a directory config",            "config"),
+    ])
+    def test_create_directory_synonym(self, text, name_fragment):
+        actions = _routes(text)
+        assert any(
+            "files create folder" in a and name_fragment.lower() in a.lower()
+            for a in actions
+        ), f"Input {text!r}: expected 'files create folder {name_fragment}', got {actions}"
+
+    # ── name + location ──
+    @pytest.mark.parametrize("text,name_frag,loc_frag", [
+        ("create folder Photos in Desktop",      "Photos",   "desktop"),
+        ("make folder Backups in Downloads",     "Backups",  "downloads"),
+        ("create folder Work in Documents",      "Work",     "documents"),
+        ("create directory src in Desktop",      "src",      "desktop"),
+        ("new folder Music in D:\\",             "Music",    "d:"),
+    ])
+    def test_create_folder_with_name_and_location(self, text, name_frag, loc_frag):
+        actions = _routes(text)
+        assert any(
+            "files create folder" in a
+            and name_frag.lower() in a.lower()
+            and loc_frag.lower() in a.lower()
+            for a in actions
+        ), f"Input {text!r}: expected action with '{name_frag}' and '{loc_frag}', got {actions}"
+
+    # ── bare triggers (no name → follow-up expected) ──
+    @pytest.mark.parametrize("text", [
+        "create folder",
+        "make folder",
+        "new folder",
+        "create directory",
+        "make directory",
+        "new directory",
+        "create a folder",
+        "create a directory",
+    ])
+    def test_bare_create_folder_routes_to_files(self, text):
+        actions = _routes(text)
+        assert any("files create folder" in a for a in actions), (
+            f"Input {text!r}: expected 'files create folder' route, got {actions}"
+        )
+
+
+# ════════════════════════════════════════════════════════════════════
+# 30. REMINDER ROUTING – RECURRING & DURATION PATTERNS
+#     Ensures newly-added _REMINDER_SET_RE patterns are caught
+#     deterministically (no LLM fallback needed).
+# ════════════════════════════════════════════════════════════════════
+
+class TestReminderRecurringAndDuration:
+
+    # ── every X unit ──
+    @pytest.mark.parametrize("text", [
+        "remind me every hour to drink water",
+        "remind me every 2 hours to stretch",
+        "set a reminder every 30 minutes to stand up",
+        "set reminder every day at 8am to take medicine",
+        "remind me every week to call mom",
+    ])
+    def test_recurring_reminder_routes_deterministically(self, text):
+        actions = _routes(text)
+        assert any("reminder" in a for a in actions), (
+            f"Input {text!r}: expected reminder route, got {actions}"
+        )
+
+    # ── daily / hourly / weekly aliases ──
+    @pytest.mark.parametrize("text", [
+        "remind me daily to exercise",
+        "set a reminder hourly to check messages",
+        "set reminder weekly to review my goals",
+    ])
+    def test_reminder_aliases_route_deterministically(self, text):
+        actions = _routes(text)
+        assert any("reminder" in a for a in actions), (
+            f"Input {text!r}: expected reminder route, got {actions}"
+        )
+
+    # ── fractional intervals ──
+    @pytest.mark.parametrize("text", [
+        "remind me every 1 and half hours to drink water",
+        "remind me every half hour to check email",
+    ])
+    def test_fractional_recurring_reminder_routes(self, text):
+        actions = _routes(text)
+        assert any("reminder" in a for a in actions), (
+            f"Input {text!r}: expected reminder route, got {actions}"
+        )
+
+    # ── "for N minutes" duration form ──
+    @pytest.mark.parametrize("text", [
+        "set a reminder for 5 minutes",
+        "remind me for 30 minutes",
+        "set alarm for 2 hours",
+    ])
+    def test_for_duration_reminder_routes(self, text):
+        actions = _routes(text)
+        assert any("reminder" in a for a in actions), (
+            f"Input {text!r}: expected reminder route, got {actions}"
+        )
