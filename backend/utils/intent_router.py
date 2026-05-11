@@ -1492,9 +1492,47 @@ _CLIPBOARD_HISTORY_EXACT = frozenset({
     "view clipboard history", "show clipboard log",
     "past clipboard items", "clipboard history list",
 })
+_CLIPBOARD_SUMMARIZE_EXACT = frozenset({
+    "summarize clipboard", "summarise clipboard", "summarize my clipboard",
+    "summarise my clipboard", "tldr clipboard", "tl;dr clipboard",
+    "clipboard summary", "summarize what i copied", "summarize what's on my clipboard",
+    "summarize the clipboard", "sum up clipboard",
+})
+_CLIPBOARD_SEARCH_EXACT = frozenset({
+    "search clipboard", "search what i copied", "look up clipboard",
+    "google clipboard", "search my clipboard", "search this clipboard content",
+    "search for this", "search for it", "look this up",
+})
+_CLIPBOARD_TRANSLATE_RE = re.compile(
+    r"^translate\s+(?:my\s+)?clipboard(?:\s+(?:to|into)\s+(?P<lang>\w+))?$",
+    re.IGNORECASE,
+)
 
 
 def _route_clipboard_command(text: str) -> SimpleIntentRoute | None:
+    if text in _CLIPBOARD_SUMMARIZE_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard summarize",
+            normalized_text=text,
+            matched_rule="clipboard_summarize",
+        )
+    if text in _CLIPBOARD_SEARCH_EXACT:
+        return _make_route(
+            category="clipboard",
+            canonical_action="clipboard search",
+            normalized_text=text,
+            matched_rule="clipboard_search",
+        )
+    m = _CLIPBOARD_TRANSLATE_RE.match(text)
+    if m:
+        lang = (m.group("lang") or "English").capitalize()
+        return _make_route(
+            category="clipboard",
+            canonical_action=f"clipboard translate to {lang}",
+            normalized_text=text,
+            matched_rule="clipboard_translate",
+        )
     if text in _CLIPBOARD_READ_EXACT:
         return _make_route(
             category="clipboard",
@@ -2059,6 +2097,8 @@ def _route_code_generate_command(text: str) -> SimpleIntentRoute | None:
         return None
     # Don't steal prose/document drafting requests.
     if _CODE_GENERATE_EXCLUDE_RE.search(text):
+        return None
+    if _PROSE_APPLICATION_RE.search(text):
         return None
     return _make_route(
         category="code",
@@ -2642,10 +2682,22 @@ def route_simple_intent(text: str, source: Literal["voice", "text"] = "voice") -
     return None
 
 
+_VOICE_FILLER_PREFIX_RE = re.compile(r"^(?:okay|ok|please|well)\s+", re.IGNORECASE)
+
+
 def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") -> list[SimpleIntentRoute]:
     normalized = normalize_intent_text(text, source=source)
     if not normalized:
         return []
+
+    # For voice input, try routing after stripping common filler prefixes so
+    # "okay open whatsapp" reaches the same handler as "open whatsapp".
+    if source == "voice":
+        _stripped = _VOICE_FILLER_PREFIX_RE.sub("", normalized).strip()
+        if _stripped and _stripped != normalized:
+            _stripped_route = route_simple_intent(_stripped, source=source)
+            if _stripped_route:
+                return [_stripped_route]
 
     # FRIDAY_SLEEP must be checked BEFORE negation - "stop listening" is a
     # deactivation command, not a negated action, and must not be swallowed by

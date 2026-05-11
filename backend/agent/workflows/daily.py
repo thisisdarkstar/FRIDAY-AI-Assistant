@@ -92,6 +92,7 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
         cancel_all_reminders,
         cancel_reminder,
         list_reminders,
+        parse_recurrence,
         parse_reminder_time,
         reschedule_reminder,
     )
@@ -109,7 +110,13 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
                 time_str = fire_at.strftime("%I:%M %p, %b %d")
             except Exception:
                 time_str = reminder.get("fire_at", "?")
-            lines.append(f"\u2022 {reminder['message']} \u2014 {time_str}")
+            recurrence = reminder.get("recurrence")
+            recur_label = ""
+            if recurrence:
+                unit = recurrence.get("unit", "hour")
+                n = recurrence.get("n", 1)
+                recur_label = f" [repeats every {n} {unit}{'s' if n != 1 else ''}]"
+            lines.append(f"\u2022 {reminder['message']} \u2014 {time_str}{recur_label}")
         return "Pending reminders:\n" + "\n".join(lines)
 
     if action_lower.startswith(("snooze ", "delay ", "postpone ", "reschedule ", "move ", "change ")):
@@ -230,17 +237,35 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     raw = re.sub(r"\ba\.m\.?", "am", raw, flags=re.IGNORECASE)
     raw = re.sub(r"\bp\.m\.?", "pm", raw, flags=re.IGNORECASE)
 
-    fire_at = parse_reminder_time(raw)
+    # Detect recurring schedule before one-shot time parsing
+    recurrence = parse_recurrence(raw)
+
+    # Strip recurrence tokens before time/message extraction
+    raw_for_time = re.sub(
+        r"\b(?:every\s+(?:\d+\s+)?(?:second|minute|hour|day|week)s?(?:\s+at\b)?|daily|hourly|weekly|minutely)\b",
+        " ",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    fire_at = parse_reminder_time(raw_for_time if raw_for_time.strip() else raw)
+
     if not fire_at:
-        return (
-            "I couldn't figure out the time for that reminder, Boss. "
-            "Try: 'remind me to drink water in 30 minutes' or 'set alarm at 9am'."
-        )
+        if recurrence:
+            # No explicit first-fire time — schedule first occurrence now + interval
+            from backend.tools.reminders import _next_recurrence
+            fire_at = _next_recurrence(recurrence)
+        else:
+            return (
+                "I couldn't figure out the time for that reminder, Boss. "
+                "Try: 'remind me to drink water in 30 minutes', 'set alarm at 9am', "
+                "or 'remind me every day at 8am to take medicine'."
+            )
 
     message = re.sub(
         r"\s*(in\s+\d+\s+(?:second|minute|hour|day)s?|(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*",
         " ",
-        raw,
+        raw_for_time,
         flags=re.IGNORECASE,
     ).strip()
     message = re.sub(
@@ -257,13 +282,20 @@ def handle_reminder(agent: Any, action: str, confirmed: bool = False) -> str:
     ):
         message = "Reminder"
 
-    reminder = add_reminder(message, fire_at)
+    reminder = add_reminder(message, fire_at, recurrence=recurrence)
     time_str = fire_at.strftime("%I:%M %p")
     delta_s = (fire_at - datetime.now()).total_seconds()
     if delta_s < 3600:
         delta_str = f"in {int(delta_s // 60)} minute(s)"
     else:
         delta_str = f"at {time_str}"
+
+    if recurrence:
+        unit = recurrence.get("unit", "hour")
+        n = recurrence.get("n", 1)
+        recur_label = f"every {n} {unit}{'s' if n != 1 else ''}" if n > 1 else f"every {unit}"
+        return f"Recurring reminder set ({recur_label}), first firing {delta_str}: '{message}'. ID: {reminder['id']}."
+
     return f"Reminder set {delta_str}: '{message}'. ID: {reminder['id']}."
 
 

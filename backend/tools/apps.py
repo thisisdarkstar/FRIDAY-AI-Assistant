@@ -475,7 +475,14 @@ class AppManager:
 
 # Public API
 def open_app(app_name: str) -> Dict[str, Any]:
-    return AppManager.open(app_name)
+    result = AppManager.open(app_name)
+    if result.get("success"):
+        try:
+            from backend.core.user_profile import get_profile
+            get_profile().record_app_open(app_name)
+        except Exception:
+            pass
+    return result
 
 def close_app(app_name: str) -> Dict[str, Any]:
     return AppManager.close(app_name)

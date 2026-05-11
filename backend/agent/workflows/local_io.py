@@ -8,6 +8,39 @@ from pathlib import Path
 from typing import Any
 
 
+def _clipboard_llm_op(agent: Any, content: str, op: str, extra: str = "") -> str:
+    """Run an LLM operation (summarize/translate/search) on clipboard content."""
+    try:
+        from backend.core.llm import chat_completion
+        prompt_map = {
+            "summarize": (
+                "Summarize the following text in 2-3 concise sentences, preserving key facts:",
+                content[:3000],
+            ),
+            "translate": (
+                f"Translate the following text to {extra or 'English'}. "
+                "Output only the translated text, nothing else:",
+                content[:3000],
+            ),
+            "search": (
+                "Extract the most important searchable topic or question from this text. "
+                "Output only a short search query (5 words max):",
+                content[:1000],
+            ),
+        }
+        system_prompt, user_content = prompt_map.get(op, ("Process this text:", content[:3000]))
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+        result = chat_completion(messages, temperature=0.3)
+        return (result or "").strip()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("[clipboard_llm_op] %s failed: %s", op, exc)
+        return ""
+
+
 def handle_clipboard(agent: Any, action: str) -> str:
     """Handle clipboard commands for a FridayAgent-like coordinator."""
     from backend.tools.clipboard import get_clipboard_history, read_clipboard, write_clipboard
@@ -39,6 +72,38 @@ def handle_clipboard(agent: Any, action: str) -> str:
         if result:
             return f"Copied to clipboard: {payload[:80]}"
         return agent._friendly_error_response("clipboard write failed")
+
+    # Summarize clipboard content
+    if action_lower in {"summarize", "summarise", "summary", "tldr", "tl;dr"}:
+        content = read_clipboard()
+        if not content or not content.strip():
+            return "Clipboard is empty, Boss. Nothing to summarize."
+        summary = _clipboard_llm_op(agent, content, "summarize")
+        if not summary:
+            return "Couldn't summarize the clipboard content right now, Boss."
+        return f"Clipboard summary: {summary}"
+
+    # Translate clipboard content
+    translate_match = re.match(r"^translate(?:\s+to\s+(?P<lang>\w+))?$", action_lower)
+    if translate_match:
+        content = read_clipboard()
+        if not content or not content.strip():
+            return "Clipboard is empty, Boss. Nothing to translate."
+        lang = (translate_match.group("lang") or "English").capitalize()
+        translated = _clipboard_llm_op(agent, content, "translate", extra=lang)
+        if not translated:
+            return "Couldn't translate the clipboard content right now, Boss."
+        return f"Translation ({lang}):\n{translated}"
+
+    # Search for clipboard content
+    if action_lower in {"search", "search for it", "search this", "look this up"}:
+        content = read_clipboard()
+        if not content or not content.strip():
+            return "Clipboard is empty, Boss. Nothing to search."
+        query = _clipboard_llm_op(agent, content, "search")
+        if not query:
+            query = content[:80].strip()
+        return agent._handle_search_request(query, provider="auto", kind="web")
 
     content = read_clipboard()
     if content:

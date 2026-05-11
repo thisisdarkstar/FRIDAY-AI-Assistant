@@ -84,6 +84,23 @@ def create_command_blueprint(
             logger.exception("Command error")
             return jsonify({"success": False, "error": str(exc)}), 500
 
+    @blueprint.route("/api/briefing", methods=["GET"])
+    def get_briefing():
+        """Return the startup briefing text. Called once on page load."""
+        try:
+            from backend.agent.workflows.briefing import build_startup_briefing
+
+            agent = ensure_text_agent()
+            # Mark as delivered so process() doesn't double-fire it
+            if not getattr(agent, "_briefing_delivered", True):
+                agent._briefing_delivered = True
+
+            text = build_startup_briefing() or ""
+            return jsonify({"success": True, "text": text, "speech": text})
+        except Exception as exc:
+            logger.exception("Briefing error")
+            return jsonify({"success": False, "text": "", "speech": "", "error": str(exc)})
+
     @blueprint.route("/api/action/<action>", methods=["POST"])
     def execute_action(action: str):
         """Execute a dashboard quick action."""

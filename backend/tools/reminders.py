@@ -15,7 +15,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,80 @@ _RELATIVE_RE = re.compile(
     r"in\s+(\d+)\s+(second|minute|hour|day)s?",
     re.IGNORECASE,
 )
+
+# Matches "every 30 minutes", "every hour", "every day at 9am", "every week", "daily", "hourly"
+_RECURRENCE_RE = re.compile(
+    r"every\s+(?:(?P<n>\d+)\s+)?(?P<unit>second|minute|hour|day|week)s?"
+    r"(?:\s+at\s+(?P<at_time>\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?",
+    re.IGNORECASE,
+)
+_RECURRENCE_ALIASES = re.compile(
+    r"\b(?P<alias>daily|hourly|weekly|minutely)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_recurrence(text: str) -> Optional[dict[str, Any]]:
+    """
+    Parse a recurring schedule from natural-language text.
+
+    Returns a dict with keys:
+      - unit: "second" | "minute" | "hour" | "day" | "week"
+      - n: int (interval, e.g. 30 for "every 30 minutes")
+      - at_time: str | None  (e.g. "9am" for "every day at 9am")
+    Returns None if no recurrence pattern is found.
+    """
+    text_lower = text.lower().strip()
+
+    alias_match = _RECURRENCE_ALIASES.search(text_lower)
+    if alias_match:
+        alias = alias_match.group("alias")
+        unit_map = {"daily": "day", "hourly": "hour", "weekly": "week", "minutely": "minute"}
+        return {"unit": unit_map[alias], "n": 1, "at_time": None}
+
+    m = _RECURRENCE_RE.search(text)
+    if m:
+        n = int(m.group("n") or 1)
+        unit = m.group("unit").lower().rstrip("s")
+        at_time = (m.group("at_time") or "").strip() or None
+        return {"unit": unit, "n": n, "at_time": at_time}
+
+    return None
+
+
+def _next_recurrence(recurrence: dict[str, Any], from_dt: Optional[datetime] = None) -> datetime:
+    """Compute the next fire time based on a recurrence dict."""
+    from_dt = from_dt or datetime.now()
+    unit = recurrence.get("unit", "hour")
+    n = int(recurrence.get("n") or 1)
+    at_time_str = recurrence.get("at_time")
+
+    delta_map = {
+        "second": timedelta(seconds=n),
+        "minute": timedelta(minutes=n),
+        "hour": timedelta(hours=n),
+        "day": timedelta(days=n),
+        "week": timedelta(weeks=n),
+    }
+    delta = delta_map.get(unit, timedelta(hours=n))
+
+    if at_time_str and unit in {"day", "week"}:
+        # Try to place next fire at the specified clock time on the next occurrence day
+        try:
+            next_base = from_dt + delta
+            parsed_at = parse_reminder_time(f"at {at_time_str}")
+            if parsed_at:
+                next_fire = next_base.replace(
+                    hour=parsed_at.hour,
+                    minute=parsed_at.minute,
+                    second=0,
+                    microsecond=0,
+                )
+                return next_fire
+        except Exception:
+            pass
+
+    return from_dt + delta
 
 
 def parse_reminder_time(text: str) -> datetime | None:
@@ -135,31 +209,62 @@ def _fire_reminder(reminder_id: str, message: str) -> None:
     except Exception:
         pass
 
-    # Mark as fired in store
+    # Check for recurrence — reschedule instead of marking fired
     with _store_lock:
         reminders = _load()
+        recurrence = None
         for r in reminders:
             if r.get("id") == reminder_id:
-                r["fired"] = True
-        _save(reminders)
-        _active_timers.pop(reminder_id, None)
+                recurrence = r.get("recurrence")
+                break
+
+        if recurrence:
+            next_fire = _next_recurrence(recurrence)
+            for r in reminders:
+                if r.get("id") == reminder_id:
+                    r["fire_at"] = next_fire.isoformat()
+                    r["last_fired_at"] = datetime.now().isoformat()
+                    break
+            _save(reminders)
+            _active_timers.pop(reminder_id, None)
+            # Re-arm the timer for next occurrence
+            timer = threading.Timer(
+                _seconds_until(next_fire), _fire_reminder, args=(reminder_id, message)
+            )
+            timer.daemon = True
+            timer.start()
+            _active_timers[reminder_id] = timer
+            logger.info("[Reminder] Recurring '%s' rescheduled for %s", message, next_fire.isoformat())
+        else:
+            # One-shot: mark as fired
+            for r in reminders:
+                if r.get("id") == reminder_id:
+                    r["fired"] = True
+            _save(reminders)
+            _active_timers.pop(reminder_id, None)
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-def add_reminder(message: str, fire_at: datetime) -> dict[str, Any]:
+def add_reminder(
+    message: str,
+    fire_at: datetime,
+    recurrence: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """Schedule a new reminder. Returns the reminder dict."""
     rid = str(uuid.uuid4())[:8]
     delay = _seconds_until(fire_at)
-    reminder = {
+    reminder: dict[str, Any] = {
         "id": rid,
         "message": message,
         "fire_at": fire_at.isoformat(),
         "fired": False,
         "created_at": datetime.now().isoformat(),
     }
+    if recurrence:
+        reminder["recurrence"] = recurrence
 
     with _store_lock:
         reminders = _load()
