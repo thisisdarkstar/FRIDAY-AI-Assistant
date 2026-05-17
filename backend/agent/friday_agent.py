@@ -164,6 +164,7 @@ class FridayAgent:
         self._last_download_query: Optional[str] = self._mem.last_download_query
         self._last_downloaded_path: Optional[str] = self._mem.last_downloaded_path  # Store path for "open that"
         self._last_source: str = self._mem.last_source  # Track source (text/voice) for speech optimization
+        self._pending_client_llm_context: Optional[Dict[str, Any]] = None
         
         if config:
             self.config.update(config)
@@ -552,6 +553,74 @@ class FridayAgent:
             return False
         return all(action in allowed_exact or action.startswith(allowed_prefixes) for action in actions)
 
+    def _client_llm_enabled(self) -> bool:
+        """Return True when optional browser-side chat fallback is enabled."""
+        return bool(getattr(self.llm_config, "use_chrome_gemini_nano", False))
+
+    def _prepare_client_llm_response(self, query: str, *, source: str = "text") -> str:
+        """Queue a safe client-side LLM chat request for process_envelope()."""
+        from datetime import datetime
+
+        now = datetime.now()
+        try:
+            recent_messages = [
+                dict(message)
+                for message in self._mem.context_messages[1:]
+                if message.get("role") in {"user", "assistant"}
+            ][-2:]
+        except Exception:
+            recent_messages = []
+
+        self._pending_client_llm_context = {
+            "provider": "chrome-gemini-nano",
+            "mode": "chat",
+            "system": (
+                "You are FRIDAY, a concise Windows assistant. "
+                "Call the user Boss when it feels natural. "
+                "Do not claim you performed computer actions. "
+                "Keep answers to two short paragraphs unless asked otherwise."
+            ),
+            "messages": recent_messages,
+            "query": query,
+            "source": source,
+            "metadata": {
+                "date": now.strftime("%A, %B %d, %Y"),
+                "time": now.strftime("%I:%M %p"),
+            },
+        }
+        return "I'll answer that in the browser."
+
+    def record_client_llm_result(
+        self,
+        *,
+        query: str,
+        response: str,
+        provider: str = "chrome-gemini-nano",
+        status: str = "completed",
+        source: str = "client_llm",
+        request_id: str = "",
+    ) -> Dict[str, Any]:
+        """Persist a browser-side LLM response back into normal FRIDAY state."""
+        intent_name = f"client_llm {provider}".strip()
+        response_text = self._polish_action_response(response)
+
+        global _last_meaningful_response
+        if status == "completed" and response_text:
+            _last_meaningful_response = response_text
+            self._remember_interaction(query, response_text, intent_name)
+
+        envelope = self.build_response_envelope(
+            query,
+            response_text,
+            intent_name if status == "completed" else "client_llm_error",
+            source=source,
+            request_id=request_id,
+        )
+        if status != "completed":
+            envelope["status"] = "failed"
+        envelope["client_llm_provider"] = provider
+        return envelope
+
     def clear_pending_interaction(self) -> None:
         self.interactions.clear()
 
@@ -786,11 +855,14 @@ class FridayAgent:
         *,
         source: str = "text",
         request_id: str = "",
+        client_llm: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         pending = self.pending_interaction_snapshot()
         response_text = str(response or "")
         status = "completed"
-        if pending:
+        if client_llm:
+            status = "client_llm_required"
+        elif pending:
             status = "needs_input"
         elif intent_name in {"cancelled", "code_cancelled"}:
             status = "cancelled"
@@ -798,7 +870,7 @@ class FridayAgent:
             status = "failed"
 
         choices = list(pending.get("choices", [])) if pending else []
-        speech = self._voice_speech_text(response_text, status=status)
+        speech = "" if client_llm else self._voice_speech_text(response_text, status=status)
         artifacts = self._current_artifacts_for_response(intent_name)
         current_request_id = request_id or get_request_id()
         if current_request_id == "-":
@@ -806,7 +878,7 @@ class FridayAgent:
 
         envelope = {
             "text": response_text,
-            "display": response_text,
+            "display": "Thinking..." if client_llm else response_text,
             "speech": speech,
             "intent": intent_name,
             "status": status,
@@ -818,8 +890,10 @@ class FridayAgent:
             "choices": choices,
             "artifacts": artifacts,
         }
+        if client_llm:
+            envelope["client_llm"] = client_llm
         self.assistant_state.record_event(
-            "interaction",
+            "client_llm_requested" if client_llm else "interaction",
             query=user_input,
             response=response_text,
             intent=intent_name,
@@ -839,16 +913,25 @@ class FridayAgent:
 
     def process_envelope(self, user_input: str, source: str = "text") -> Dict[str, Any]:
         request_id = get_request_id()
+        self._pending_client_llm_context = None
         started_at = time.perf_counter()
         response, intent_name = self.process(user_input, source=source, return_intent=True)
         processed_at = time.perf_counter()
+        client_llm = self._pending_client_llm_context
+        self._pending_client_llm_context = None
+        if client_llm:
+            intent_name = "client_llm_required"
+            response = ""
+
         envelope = self.build_response_envelope(
             user_input,
             response,
             intent_name,
             source=source,
             request_id=request_id,
+            client_llm=client_llm,
         )
+
         finished_at = time.perf_counter()
         envelope["timing"] = {
             "process_ms": round((processed_at - started_at) * 1000, 2),
@@ -1718,12 +1801,6 @@ class FridayAgent:
 
         result = self._dispatch_or_legacy(action, confirmed=confirmed)
 
-        # Replace generic tool message with context-aware label when available
-        if route.response_label and result is not None:
-            lowered = (result or "").lower()
-            if not any(w in lowered for w in ("error", "fail", "could not", "unable", "invalid")):
-                return route.response_label
-
         return result
 
     def _format_system_info(self, metric: str = "summary") -> str:
@@ -2224,6 +2301,8 @@ class FridayAgent:
         remember_response = self._handle_remember(query)
         if remember_response is not None:
             return remember_response
+        if self._client_llm_enabled():
+            return self._prepare_client_llm_response(query, source=self._last_source or "text")
         try:
             response = self.chatbot.chat(query, stream=False)
             return self._polish_action_response(response) if response else "No response."
@@ -2236,6 +2315,9 @@ class FridayAgent:
         remember_response = self._handle_remember(query)
         if remember_response is not None:
             yield from self._stream_response_chunks(remember_response)
+            return
+        if self._client_llm_enabled():
+            yield from self._stream_response_chunks("I'll answer that in the browser.")
             return
         try:
             generator = self.chatbot.chat(query, stream=True)

@@ -1214,6 +1214,34 @@ svg {
     margin-top: 6px;
 }
 
+/* ── Optional local chat ─────────────────────────────────────────────────── */
+.client-llm-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 20px;
+    flex-shrink: 0;
+    background: var(--surface-2, rgba(255 255 255 / 0.06));
+    color: var(--text-muted);
+}
+
+.client-llm-badge.available {
+    background: rgba(80 200 120 / 0.15);
+    color: #50c878;
+}
+
+.client-llm-badge.unavailable {
+    background: rgba(255 80 80 / 0.12);
+    color: #ff7070;
+}
+
+.gemini-nano-status {
+    margin-top: 6px;
+    font-size: 11px;
+    color: #ff7070;
+    line-height: 1.4;
+}
+
 .save-btn {
     min-height: 40px;
     padding: 9px 16px;

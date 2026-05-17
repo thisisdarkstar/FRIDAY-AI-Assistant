@@ -43,6 +43,11 @@ def test_mask_secret_does_not_expose_full_value():
 
 
 def test_agent_response_payload_includes_timing() -> None:
+    client_context = {
+        "provider": "chrome-gemini-nano",
+        "mode": "chat",
+        "query": "hello",
+    }
     payload = frontend._agent_response_payload(
         None,
         "open chrome",
@@ -51,12 +56,14 @@ def test_agent_response_payload_includes_timing() -> None:
             "intent": "open_app chrome",
             "source": "voice",
             "request_id": "req-payload",
+            "client_llm": client_context,
             "timing": {"process_ms": 1.2, "envelope_ms": 0.3, "total_ms": 1.5},
         },
     )
 
     assert payload["source"] == "voice"
     assert payload["request_id"] == "req-payload"
+    assert payload["client_llm"] == client_context
     assert payload["timing"]["process_ms"] == 1.2
     assert payload["timing"]["total_ms"] == 1.5
 
@@ -91,6 +98,61 @@ def test_settings_get_masks_api_key(monkeypatch, tmp_path):
     assert "api_key" not in data
     assert data["has_api_key"] is True
     assert data["api_key_preview"] != "sk-super-secret"
+    assert data["client_llm_enabled"] is False
+    assert data["client_llm_provider"] == "chrome-gemini-nano"
+
+
+def test_settings_can_enable_client_llm_without_replacing_backend_brain(monkeypatch, tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("LLM_MODEL=qwen\n", encoding="utf-8")
+    monkeypatch.setenv("FRIDAY_ENV_PATH", str(env_path))
+
+    client = frontend.create_app().test_client()
+    response = client.post(
+        "/api/settings",
+        json={
+            "client_llm_enabled": True,
+            "client_llm_provider": "chrome-gemini-nano",
+        },
+        headers=_write_headers(),
+    )
+
+    assert response.status_code == 200
+    text = env_path.read_text(encoding="utf-8")
+    assert "CLIENT_LLM_ENABLED=true" in text
+    assert "CLIENT_LLM_PROVIDER=chrome-gemini-nano" in text
+    assert "LLM_BRAIN" not in text
+
+
+def test_client_llm_result_sync_returns_normal_payload(monkeypatch):
+    from backend.agent.friday_agent import FridayAgent
+
+    client = frontend.create_app().test_client()
+    old_agent = getattr(frontend.app, "_friday_agent", None)
+    agent = FridayAgent()
+
+    try:
+        frontend.app._friday_agent = agent
+        response = client.post(
+            "/api/client-llm/result",
+            json={
+                "request_id": "req-nano",
+                "provider": "chrome-gemini-nano",
+                "query": "tell me something quick",
+                "response": "Sure, Boss. Quick and clean.",
+                "status": "completed",
+            },
+            headers=_write_headers(),
+        )
+    finally:
+        frontend.app._friday_agent = old_agent
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["success"] is True
+    assert data["request_id"] == "req-nano"
+    assert data["response"] == "Sure, Boss. Quick and clean."
+    assert data["intent"] == "client_llm chrome-gemini-nano"
 
 
 def test_settings_blank_api_key_preserves_existing_key(monkeypatch, tmp_path):

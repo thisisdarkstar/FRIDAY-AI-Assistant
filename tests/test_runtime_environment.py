@@ -108,6 +108,8 @@ def install_fake_pycaw(monkeypatch, speaker):
 
     comtypes_module = types.ModuleType("comtypes")
     comtypes_module.CLSCTX_ALL = 23
+    comtypes_module.CoInitialize = lambda: None
+    comtypes_module.CoUninitialize = lambda: None
 
     monkeypatch.setitem(sys.modules, "pycaw", pycaw_package)
     monkeypatch.setitem(sys.modules, "pycaw.pycaw", pycaw_module)
@@ -359,6 +361,22 @@ def test_frontend_diagnostics_are_loaded_as_split_script() -> None:
     assert "Schema Coverage" in diagnostics_js
     assert "Reminders" in diagnostics_js
     assert "Runtime" in diagnostics_js
+
+
+def test_frontend_client_llm_is_optional_not_active_brain() -> None:
+    template = Path("frontend/templates/index.html").read_text(encoding="utf-8")
+    settings_js = Path("frontend/static/js/settings.js").read_text(encoding="utf-8")
+    nano_js = Path("frontend/static/js/gemini-nano.js").read_text(encoding="utf-8")
+    activity_js = Path("frontend/static/js/activity.js").read_text(encoding="utf-8")
+
+    assert "clientLlmEnabled" in template
+    assert 'name="brain"' not in template
+    assert "CLIENT_LLM" not in template
+    assert "client_llm_enabled" in settings_js
+    assert "initialPrompts" in nano_js
+    assert "systemPrompt" not in nano_js
+    assert "data.client_llm" in activity_js
+    assert "gemini_context" not in activity_js
 
 
 def test_configure_tesseract_cmd_from_env(monkeypatch):

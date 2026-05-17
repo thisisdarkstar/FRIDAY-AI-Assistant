@@ -57,12 +57,57 @@ function envelopeDisplayText(data) {
 
 function applyResponseEnvelope(data) {
     const text = envelopeDisplayText(data);
-    showResponse(text);
     renderPendingChoices(data);
     if (Array.isArray(data?.artifacts) && data.artifacts.length > 0) {
         renderArtifacts(data.artifacts);
     }
+
+    // Optional client-side chat fallback. Backend routing/safety remains
+    // authoritative; this is only used for safe conversational responses.
+    if (data.client_llm?.provider === 'chrome-gemini-nano' && typeof streamGeminiNano === 'function') {
+        showResponse('Thinking…');
+        let accumulated = '';
+        streamGeminiNano(
+            data.client_llm,
+            (chunk) => {
+                accumulated += chunk;
+                showResponse(accumulated);
+            },
+            (fullText) => {
+                showResponse(fullText);
+                if (typeof speakText === 'function' && fullText) speakText(fullText);
+                syncClientLlmResult(data, fullText, 'completed');
+            },
+            (errMsg) => {
+                showResponse(`Gemini Nano error: ${errMsg}`);
+                syncClientLlmResult(data, errMsg, 'failed');
+            },
+        );
+        return 'Thinking…';
+    }
+
+    showResponse(text);
     return text;
+}
+
+async function syncClientLlmResult(data, response, status = 'completed') {
+    const context = data?.client_llm || {};
+    try {
+        await fetch(`${CONFIG.apiBase}/client-llm/result`, {
+            method: 'POST',
+            headers: apiJsonHeaders(),
+            body: JSON.stringify({
+                request_id: data?.request_id || '',
+                provider: context.provider || 'chrome-gemini-nano',
+                query: context.query || data?.query || '',
+                response: response || '',
+                status,
+                source: 'client_llm',
+            }),
+        });
+    } catch (err) {
+        console.error('[Client LLM] result sync failed:', err);
+    }
 }
 
 function noteBackendSpeechForEchoSuppression(data = {}) {

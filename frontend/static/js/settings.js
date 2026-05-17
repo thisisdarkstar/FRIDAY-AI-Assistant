@@ -3,38 +3,102 @@
  * Loaded after app.js so it can reuse CONFIG, apiJsonHeaders, and speakText.
  */
 
+// ── Gemini Nano availability ──────────────────────────────────────────────────
+
+async function refreshGeminiNanoStatus() {
+    const badge = document.getElementById('geminiNanoBadge');
+    const statusEl = document.getElementById('geminiNanoStatus');
+
+    if (!badge) return;
+
+    badge.hidden = false;
+    badge.textContent = 'Checking…';
+    badge.className = 'client-llm-badge';
+
+    if (typeof checkGeminiNanoAvailability !== 'function') {
+        badge.textContent = 'N/A';
+        badge.className = 'client-llm-badge unavailable';
+        return;
+    }
+
+    const result = await checkGeminiNanoAvailability();
+    if (result.available) {
+        badge.textContent = 'Ready';
+        badge.className = 'client-llm-badge available';
+        if (statusEl) statusEl.hidden = true;
+    } else {
+        badge.textContent = 'Unavailable';
+        badge.className = 'client-llm-badge unavailable';
+        if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.textContent = result.reason || 'Gemini Nano is not available in this browser.';
+        }
+    }
+}
+
+// ── Load settings ─────────────────────────────────────────────────────────────
+
 async function loadSettings() {
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`);
         const data = await res.json();
 
-        const endpointInput = document.getElementById('apiEndpoint');
-        const apiKeyInput = document.getElementById('apiKey');
-        const modelSelect = document.getElementById('modelSelect');
-        const codingModelSelect = document.getElementById('codingModelSelect');
-        const currentModelDiv = document.getElementById('currentModel');
-        const currentCodingModelDiv = document.getElementById('currentCodingModel');
+        // Optional client-side chat fallback
+        const clientLlmEnabled = document.getElementById('clientLlmEnabled');
+        if (clientLlmEnabled) clientLlmEnabled.checked = !!data.client_llm_enabled;
 
+        // LM Studio connection
+        const endpointInput = document.getElementById('apiEndpoint');
+        const apiKeyInput   = document.getElementById('apiKey');
         if (endpointInput && data.api_endpoint) endpointInput.value = data.api_endpoint;
-        if (apiKeyInput && data.api_key) apiKeyInput.value = data.api_key;
-        if (currentModelDiv && data.model_name) currentModelDiv.textContent = `Current: ${data.model_name}`;
-        if (currentCodingModelDiv && data.coding_model) currentCodingModelDiv.textContent = `Current: ${data.coding_model}`;
+
+        // Models (populated after loadModels)
+        const modelSelect       = document.getElementById('modelSelect');
+        const codingModelSelect = document.getElementById('codingModelSelect');
+        const currentModelDiv   = document.getElementById('currentModel');
+        const currentCodingDiv  = document.getElementById('currentCodingModel');
+
+        if (currentModelDiv && data.model_name)
+            currentModelDiv.textContent = `Current: ${data.model_name}`;
+        if (currentCodingDiv && data.coding_model)
+            currentCodingDiv.textContent = `Current: ${data.coding_model}`;
 
         await loadModels();
 
-        if (modelSelect && data.model_name) modelSelect.value = data.model_name;
+        if (modelSelect && data.model_name)       modelSelect.value = data.model_name;
         if (codingModelSelect && data.coding_model) codingModelSelect.value = data.coding_model;
 
-        console.log('[JS] Settings loaded:', data);
+        // Vision
+        const visionInput = document.getElementById('visionModelInput');
+        if (visionInput && data.vision_model) visionInput.value = data.vision_model;
+
+        // Generation
+        const tempSlider = document.getElementById('temperatureSlider');
+        const tempValue  = document.getElementById('temperatureValue');
+        if (tempSlider && data.temperature != null) {
+            tempSlider.value = data.temperature;
+            if (tempValue) tempValue.textContent = parseFloat(data.temperature).toFixed(2);
+        }
+        const maxTokInput = document.getElementById('maxTokensInput');
+        if (maxTokInput && data.max_tokens != null) maxTokInput.value = data.max_tokens;
+        const timeoutInput = document.getElementById('timeoutInput');
+        if (timeoutInput && data.timeout != null) timeoutInput.value = data.timeout;
+
+        // Run Gemini Nano check silently in background
+        refreshGeminiNanoStatus();
+
+        console.log('[Settings] loaded:', data);
     } catch (e) {
-        console.error('[JS] Load settings error:', e);
+        console.error('[Settings] load error:', e);
     }
 }
 
+// ── Load models from endpoint ─────────────────────────────────────────────────
+
 async function loadModels() {
-    const endpointInput = document.getElementById('apiEndpoint');
-    const apiKeyInput = document.getElementById('apiKey');
-    const modelSelect = document.getElementById('modelSelect');
+    const endpointInput     = document.getElementById('apiEndpoint');
+    const apiKeyInput       = document.getElementById('apiKey');
+    const modelSelect       = document.getElementById('modelSelect');
     const codingModelSelect = document.getElementById('codingModelSelect');
 
     if (!endpointInput || !modelSelect || !codingModelSelect) return;
@@ -46,84 +110,125 @@ async function loadModels() {
     try {
         const baseUrl = endpointInput.value.replace(/\/$/, '');
         const headers = {};
-        if (apiKeyInput?.value) {
-            headers['X-LLM-API-Key'] = apiKeyInput.value;
-        }
-        const modelsRes = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`, { headers });
-        const modelsData = await modelsRes.json();
+        if (apiKeyInput?.value) headers['X-LLM-API-Key'] = apiKeyInput.value;
 
-        const models = (modelsData.data && modelsData.data.length > 0)
-            ? modelsData.data
-            : [];
+        const modelsRes  = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`, { headers });
+        const modelsData = await modelsRes.json();
+        const models     = (modelsData.data && modelsData.data.length > 0) ? modelsData.data : [];
 
         if (models.length === 0) {
-            modelSelect.innerHTML = '<option value="">No models found</option>';
+            modelSelect.innerHTML       = '<option value="">No models found</option>';
             codingModelSelect.innerHTML = '<option value="">No models found</option>';
             return;
         }
 
         modelSelect.innerHTML = '';
         codingModelSelect.innerHTML = '';
-
-        models.forEach(m => {
-            const makOpt = () => {
+        models.forEach((m) => {
+            const makeOpt = () => {
                 const opt = document.createElement('option');
                 opt.value = m.id;
                 opt.textContent = m.id;
                 return opt;
             };
-            modelSelect.appendChild(makOpt());
-            codingModelSelect.appendChild(makOpt());
+            modelSelect.appendChild(makeOpt());
+            codingModelSelect.appendChild(makeOpt());
         });
     } catch (e) {
-        console.log('[JS] Could not fetch models:', e);
-        const errOption = '<option value="">Enter URL and click refresh</option>';
-        modelSelect.innerHTML = errOption;
-        codingModelSelect.innerHTML = errOption;
+        console.log('[Settings] Could not fetch models:', e);
+        const errOpt = '<option value="">Enter URL and click refresh</option>';
+        modelSelect.innerHTML       = errOpt;
+        codingModelSelect.innerHTML = errOpt;
     }
 }
 
+// ── Save settings ─────────────────────────────────────────────────────────────
+
 async function saveSettings() {
-    const endpointInput = document.getElementById('apiEndpoint');
-    const apiKeyInput = document.getElementById('apiKey');
-    const modelSelect = document.getElementById('modelSelect');
+    const clientLlmEnabled = document.getElementById('clientLlmEnabled')?.checked || false;
+
+    // Block enabling Gemini Nano if it is unavailable. LM Studio remains active.
+    if (clientLlmEnabled && typeof checkGeminiNanoAvailability === 'function') {
+        const check = await checkGeminiNanoAvailability();
+        if (!check.available) {
+            showToast(
+                check.reason || 'Gemini Nano is not available in this browser.',
+                'error',
+                'Unavailable',
+            );
+            return;
+        }
+    }
+
+    const endpointInput     = document.getElementById('apiEndpoint');
+    const apiKeyInput       = document.getElementById('apiKey');
+    const modelSelect       = document.getElementById('modelSelect');
     const codingModelSelect = document.getElementById('codingModelSelect');
-    const currentModelDiv = document.getElementById('currentModel');
-    const currentCodingModelDiv = document.getElementById('currentCodingModel');
+    const currentModelDiv   = document.getElementById('currentModel');
+    const currentCodingDiv  = document.getElementById('currentCodingModel');
+    const visionInput       = document.getElementById('visionModelInput');
+    const tempSlider        = document.getElementById('temperatureSlider');
+    const maxTokInput       = document.getElementById('maxTokensInput');
+    const timeoutInput      = document.getElementById('timeoutInput');
 
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`, {
             method: 'POST',
             headers: apiJsonHeaders(),
             body: JSON.stringify({
-                api_endpoint: endpointInput?.value || '',
-                api_key: apiKeyInput?.value || '',
-                model_name: modelSelect?.value || '',
-                coding_model: codingModelSelect?.value || ''
-            })
+                client_llm_enabled: clientLlmEnabled,
+                client_llm_provider: 'chrome-gemini-nano',
+                api_endpoint:  endpointInput?.value  || '',
+                api_key:       apiKeyInput?.value    || '',
+                clear_api_key: document.getElementById('clearApiKey')?.checked || false,
+                model_name:    modelSelect?.value    || '',
+                coding_model:  codingModelSelect?.value || '',
+                vision_model:  visionInput?.value    || '',
+                temperature:   tempSlider  ? parseFloat(tempSlider.value)  : undefined,
+                max_tokens:    maxTokInput ? parseInt(maxTokInput.value, 10) : undefined,
+                timeout:       timeoutInput ? parseFloat(timeoutInput.value) : undefined,
+            }),
         });
 
         const data = await res.json();
         if (data.success) {
-            if (currentModelDiv && modelSelect?.value) currentModelDiv.textContent = `Current: ${modelSelect.value}`;
-            if (currentCodingModelDiv && codingModelSelect?.value) currentCodingModelDiv.textContent = `Current: ${codingModelSelect.value}`;
-            console.log('[JS] Settings saved');
-            const msg = data.runtime_reloaded ? 'Settings saved and applied to runtime.' : 'Settings saved successfully.';
+            if (currentModelDiv && modelSelect?.value)
+                currentModelDiv.textContent = `Current: ${modelSelect.value}`;
+            if (currentCodingDiv && codingModelSelect?.value)
+                currentCodingDiv.textContent = `Current: ${codingModelSelect.value}`;
+
+            const msg = data.runtime_reloaded
+                ? 'Settings saved and applied to runtime.'
+                : 'Settings saved successfully.';
             showToast(msg, 'success', 'Saved');
+        } else {
+            showToast(data.error || 'Save failed.', 'error', 'Error');
         }
     } catch (e) {
-        console.error('[JS] Save settings error:', e);
+        console.error('[Settings] save error:', e);
+        showToast('Could not save settings.', 'error', 'Error');
     }
 }
 
+// ── Temperature slider live update ───────────────────────────────────────────
+
+function initTemperatureSlider() {
+    const slider = document.getElementById('temperatureSlider');
+    const label  = document.getElementById('temperatureValue');
+    if (!slider || !label) return;
+    slider.addEventListener('input', () => {
+        label.textContent = parseFloat(slider.value).toFixed(2);
+    });
+}
+
+// ── Voice catalog ────────────────────────────────────────────────────────────
+
 async function loadVoiceCatalog() {
     const voiceSelect = document.getElementById('voiceSelect');
-    if (!voiceSelect) {
-        return;
-    }
+    if (!voiceSelect) return;
 
     try {
-        const res = await fetch(`${CONFIG.apiBase}/voices`);
+        const res  = await fetch(`${CONFIG.apiBase}/voices`);
         const data = await res.json();
         if (!data.success || !Array.isArray(data.voices)) {
             throw new Error(data.error || 'No voices available');
@@ -132,56 +237,53 @@ async function loadVoiceCatalog() {
 
         voiceSelect.innerHTML = '';
         data.voices.forEach((voice, index) => {
-            const option = document.createElement('option');
-            option.value = voice.voice_id;
+            const option     = document.createElement('option');
+            option.value     = voice.voice_id;
             option.textContent = voice.label;
             if (index === 0) option.selected = true;
             voiceSelect.appendChild(option);
         });
 
         voiceSelect.addEventListener('change', () => {
-            console.log('Voice changed to:', voiceSelect.value);
             localStorage.setItem('friday_voice', voiceSelect.value);
         });
 
         const testVoiceBtn = document.getElementById('testVoiceBtn');
         if (testVoiceBtn) {
             testVoiceBtn.addEventListener('click', () => {
-                const testText = 'Hello, this is a test of the selected voice.';
-                speakText(testText);
+                speakText('Hello, this is a test of the selected voice.');
             });
         }
 
         const savedVoice = localStorage.getItem('friday_voice');
-        if (savedVoice && data.voices.some(v => v.voice_id === savedVoice)) {
+        if (savedVoice && data.voices.some((v) => v.voice_id === savedVoice)) {
             voiceSelect.value = savedVoice;
         }
     } catch (error) {
-        console.error('[JS] Voice catalog error:', error);
+        console.error('[Settings] Voice catalog error:', error);
         voiceSelect.innerHTML = '<option value="friday">FRIDAY Local</option>';
     }
 }
 
 function applyVoicePhrasePolicy(policy = null) {
-    if (!policy || typeof policy !== 'object') {
-        return;
-    }
-
-    if (Array.isArray(policy.tts_interrupt_phrases)) {
+    if (!policy || typeof policy !== 'object') return;
+    if (Array.isArray(policy.tts_interrupt_phrases))
         voicePhrasePolicy.ttsInterruptPhrases = new Set(policy.tts_interrupt_phrases);
-    }
-    if (Array.isArray(policy.interrupt_stop_objects)) {
+    if (Array.isArray(policy.interrupt_stop_objects))
         voicePhrasePolicy.interruptStopObjects = new Set(policy.interrupt_stop_objects);
-    }
-    if (Array.isArray(policy.interrupt_action_prefixes)) {
+    if (Array.isArray(policy.interrupt_action_prefixes))
         voicePhrasePolicy.interruptActionPrefixes = policy.interrupt_action_prefixes.slice();
-    }
-    if (Array.isArray(policy.probable_interrupt_stems)) {
+    if (Array.isArray(policy.probable_interrupt_stems))
         voicePhrasePolicy.probableInterruptStems = policy.probable_interrupt_stems.slice();
-    }
 }
 
 function getSelectedVoiceId() {
     const voiceSelect = document.getElementById('voiceSelect');
     return voiceSelect?.value || localStorage.getItem('friday_voice') || 'friday';
 }
+
+// ── Init (called by bootstrap.js DOMContentLoaded) ───────────────────────────
+
+document.addEventListener('DOMContentLoaded', () => {
+    initTemperatureSlider();
+}, { once: true });

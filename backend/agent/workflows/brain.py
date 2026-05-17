@@ -433,6 +433,9 @@ Rules:
         {"role": "user", "content": query},
     ]
 
+    if getattr(agent, "_client_llm_enabled", lambda: False)():
+        return agent._prepare_client_llm_response(query, source=source)
+
     try:
         response = chat_completion(messages, temperature=0.1)
         if not response:

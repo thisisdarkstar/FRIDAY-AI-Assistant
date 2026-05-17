@@ -449,6 +449,58 @@ def test_response_envelope_reports_agent_timing(monkeypatch) -> None:
     assert envelope["timing"]["total_ms"] >= envelope["timing"]["process_ms"] >= 0
 
 
+def test_client_llm_enabled_does_not_bypass_deterministic_actions(monkeypatch) -> None:
+    agent = FridayAgent()
+    monkeypatch.setattr(agent.llm_config, "_client_llm_enabled", True)
+    monkeypatch.setattr(agent.llm_config, "_client_llm_provider", "chrome-gemini-nano")
+    monkeypatch.setattr(agent.dispatcher, "dispatch", lambda action, **kwargs: f"dispatch:{action}")
+
+    response, intent = agent.process("open chrome", return_intent=True)
+
+    assert response == "dispatch:open_app chrome"
+    assert intent == "open_app chrome"
+    assert agent._pending_client_llm_context is None
+
+
+def test_client_llm_enabled_conversation_returns_typed_envelope(monkeypatch) -> None:
+    agent = FridayAgent()
+    monkeypatch.setattr(agent.llm_config, "_client_llm_enabled", True)
+    monkeypatch.setattr(agent.llm_config, "_client_llm_provider", "chrome-gemini-nano")
+    detail = ClassificationDetail(
+        prompt="tell me something interesting",
+        normalized_prompt="tell me something interesting",
+        mode="conversational_query",
+        actions=(),
+        source="test",
+        confidence="high",
+        reason="test_client_llm_chat",
+    )
+    monkeypatch.setattr(agent, "_classify_with_brain", lambda _query: detail)
+
+    envelope = agent.process_envelope("tell me something interesting", source="voice")
+
+    assert envelope["status"] == "client_llm_required"
+    assert envelope["intent"] == "client_llm_required"
+    assert envelope["speech"] == ""
+    assert envelope["client_llm"]["provider"] == "chrome-gemini-nano"
+    assert envelope["client_llm"]["query"] == "tell me something interesting"
+
+
+def test_client_llm_result_updates_last_response(monkeypatch) -> None:
+    agent = FridayAgent()
+
+    envelope = agent.record_client_llm_result(
+        query="tell me something quick",
+        response="Done, Boss.",
+        provider="chrome-gemini-nano",
+        request_id="req-client",
+    )
+
+    assert envelope["status"] == "completed"
+    assert envelope["text"] == "Done, Boss."
+    assert envelope["request_id"] == "req-client"
+
+
 def test_unified_confirmation_session_executes_confirmed(monkeypatch) -> None:
     agent = FridayAgent()
     agent._handle_confirmation_required(

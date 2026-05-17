@@ -79,6 +79,9 @@ class LLMConfig:
         self._temperature = float(os.getenv("LLM_TEMPERATURE", "0.7"))
         self._max_tokens = int(os.getenv("LLM_MAX_TOKENS", "1500"))
         self._timeout = float(os.getenv("LLM_TIMEOUT", "30"))
+        self._vision_model = os.getenv("VISION_MODEL", os.getenv("LLM_VISION_MODEL", ""))
+        self._client_llm_enabled = self._env_bool("CLIENT_LLM_ENABLED", False)
+        self._client_llm_provider = os.getenv("CLIENT_LLM_PROVIDER", "chrome-gemini-nano").lower()
         
         # Provider-specific API keys
         if not self._api_key:
@@ -103,6 +106,13 @@ class LLMConfig:
             logger.warning(f"No API key set for cloud provider. Set LLM_API_KEY.")
         
         logger.info(f"LLM Config: provider={self._provider}, model={self._model}, endpoint={self._endpoint or 'default'}")
+
+    @staticmethod
+    def _env_bool(name: str, default: bool = False) -> bool:
+        value = os.getenv(name)
+        if value is None:
+            return default
+        return value.strip().lower() in {"1", "true", "yes", "on"}
     
     def _get_default_model(self) -> str:
         """Get default model for provider type."""
@@ -113,7 +123,7 @@ class LLMConfig:
     @property
     def provider(self) -> str:
         return self._provider
-    
+
     @property
     def model(self) -> str:
         return self._model
@@ -144,10 +154,29 @@ class LLMConfig:
         return self._timeout
     
     @property
+    def vision_model(self) -> str:
+        return self._vision_model
+
+    @property
+    def client_llm_enabled(self) -> bool:
+        """Whether browser-side auxiliary LLM support is enabled."""
+        return self._client_llm_enabled
+
+    @property
+    def client_llm_provider(self) -> str:
+        """Browser/client-side auxiliary provider name."""
+        return self._client_llm_provider
+
+    @property
+    def use_chrome_gemini_nano(self) -> bool:
+        """True when Chrome Gemini Nano may be used for safe chat fallback."""
+        return self._client_llm_enabled and self._client_llm_provider == "chrome-gemini-nano"
+
+    @property
     def is_local(self) -> bool:
         """True if running truly local models (LM Studio, Ollama on localhost)."""
         return self._provider == "local"
-    
+
     @property
     def is_cloud(self) -> bool:
         """True if using cloud API services (AgentRouter, OpenAI, Anthropic, etc.)."""
@@ -185,13 +214,28 @@ class LLMConfig:
         """Switch to a different provider at runtime."""
         old_provider = self._provider
         self._provider = provider.lower()
-        
+
         if model:
             self._model = model
         elif self._model == self._get_default_model() or self._model == "":
             self._model = self._get_default_model()
-        
+
         logger.info(f"Switched LLM provider from {old_provider} to {self._provider}")
+
+    def switch_client_llm(self, *, enabled: bool, provider: Optional[str] = None) -> None:
+        """Switch optional browser/client-side LLM support at runtime."""
+        old_enabled = self._client_llm_enabled
+        old_provider = self._client_llm_provider
+        self._client_llm_enabled = bool(enabled)
+        if provider:
+            self._client_llm_provider = provider.lower()
+        logger.info(
+            "Switched client LLM enabled=%s/%s provider=%s/%s",
+            old_enabled,
+            self._client_llm_enabled,
+            old_provider,
+            self._client_llm_provider,
+        )
     
     def to_dict(self) -> Dict[str, Any]:
         """Export config as dict (without exposing API key)."""
@@ -202,8 +246,12 @@ class LLMConfig:
             "temperature": self._temperature,
             "max_tokens": self._max_tokens,
             "timeout": self._timeout,
+            "vision_model": self._vision_model,
+            "client_llm_enabled": self._client_llm_enabled,
+            "client_llm_provider": self._client_llm_provider,
             "is_local": self.is_local,
             "is_cloud": self.is_cloud,
+            "use_chrome_gemini_nano": self.use_chrome_gemini_nano,
         }
 
 

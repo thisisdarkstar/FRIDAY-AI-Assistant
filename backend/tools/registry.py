@@ -599,11 +599,15 @@ def get_registry() -> ToolRegistry:
 _tools_registered = False
 
 
-def register_all_tools():
-    """Register all available tools. Idempotent - skips re-registration after first call."""
+def register_all_tools(force: bool = False):
+    """Register all available tools.
+
+    By default this is idempotent. Passing ``force=True`` refreshes function
+    references while preserving the singleton registry object used by agents.
+    """
     global _tools_registered
     registry = get_registry()
-    if _tools_registered:
+    if _tools_registered and not force:
         return registry
 
     # System tools

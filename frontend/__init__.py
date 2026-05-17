@@ -43,6 +43,7 @@ def _agent_response_payload(agent, query: str, envelope: dict) -> dict:
         'choices': envelope.get('choices') or [],
         'artifacts': envelope.get('artifacts') or [],
         'timing': envelope.get('timing') or {},
+        'client_llm': envelope.get('client_llm'),
     }
     return payload
 
@@ -77,7 +78,7 @@ def _dispatch_tool_for_api(action_line: str, **kwargs) -> dict:
     from backend.tools.registry import register_all_tools
 
     agent = _ensure_text_agent()
-    register_all_tools()
+    register_all_tools(force=True)
     result = agent.dispatcher.dispatch_result(action_line, **kwargs)
     if result is None:
         return {'success': False, 'error': 'Tool not found'}
@@ -239,6 +240,13 @@ def index():
 from frontend.routes.client import create_client_blueprint
 
 app.register_blueprint(create_client_blueprint())
+
+from frontend.routes.client_llm import create_client_llm_blueprint
+
+app.register_blueprint(create_client_llm_blueprint(
+    lambda: _current_session_agent(),
+    lambda agent, query, envelope: _agent_response_payload(agent, query, envelope),
+))
 
 # ---------------------------------------------------------------------------
 # System Status API Endpoints
