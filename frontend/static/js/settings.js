@@ -62,24 +62,25 @@ async function loadSettings() {
         if (endpointInput && data.api_endpoint) endpointInput.value = data.api_endpoint;
 
         // Models (populated after loadModels)
-        const modelSelect       = document.getElementById('modelSelect');
-        const codingModelSelect = document.getElementById('codingModelSelect');
-        const currentModelDiv   = document.getElementById('currentModel');
-        const currentCodingDiv  = document.getElementById('currentCodingModel');
+        const modelSelect        = document.getElementById('modelSelect');
+        const codingModelSelect  = document.getElementById('codingModelSelect');
+        const visionModelSelect  = document.getElementById('visionModelSelect');
+        const currentModelDiv    = document.getElementById('currentModel');
+        const currentCodingDiv   = document.getElementById('currentCodingModel');
+        const currentVisionDiv   = document.getElementById('currentVisionModel');
 
         if (currentModelDiv && data.model_name)
             currentModelDiv.textContent = `Current: ${data.model_name}`;
         if (currentCodingDiv && data.coding_model)
             currentCodingDiv.textContent = `Current: ${data.coding_model}`;
+        if (currentVisionDiv && data.vision_model)
+            currentVisionDiv.textContent = `Current: ${data.vision_model}`;
 
         await loadModels();
 
-        if (modelSelect && data.model_name)       modelSelect.value = data.model_name;
+        if (modelSelect && data.model_name)        modelSelect.value = data.model_name;
         if (codingModelSelect && data.coding_model) codingModelSelect.value = data.coding_model;
-
-        // Vision
-        const visionInput = document.getElementById('visionModelInput');
-        if (visionInput && data.vision_model) visionInput.value = data.vision_model;
+        if (visionModelSelect && data.vision_model) visionModelSelect.value = data.vision_model;
 
         // Generation
         const tempSlider = document.getElementById('temperatureSlider');
@@ -109,12 +110,14 @@ async function loadModels() {
     const apiKeyInput       = document.getElementById('apiKey');
     const modelSelect       = document.getElementById('modelSelect');
     const codingModelSelect = document.getElementById('codingModelSelect');
+    const visionModelSelect = document.getElementById('visionModelSelect');
 
-    if (!endpointInput || !modelSelect || !codingModelSelect) return;
+    if (!endpointInput || !modelSelect || !codingModelSelect || !visionModelSelect) return;
 
     const loadingOption = '<option value="">Fetching models...</option>';
     modelSelect.innerHTML = loadingOption;
     codingModelSelect.innerHTML = loadingOption;
+    visionModelSelect.innerHTML = loadingOption;
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
@@ -135,11 +138,13 @@ async function loadModels() {
         if (models.length === 0) {
             modelSelect.innerHTML       = '<option value="">No models found</option>';
             codingModelSelect.innerHTML = '<option value="">No models found</option>';
+            visionModelSelect.innerHTML = '<option value="">No models found</option>';
             return;
         }
 
         modelSelect.innerHTML = '';
         codingModelSelect.innerHTML = '';
+        visionModelSelect.innerHTML = '';
         models.forEach((m) => {
             const makeOpt = () => {
                 const opt = document.createElement('option');
@@ -149,6 +154,7 @@ async function loadModels() {
             };
             modelSelect.appendChild(makeOpt());
             codingModelSelect.appendChild(makeOpt());
+            visionModelSelect.appendChild(makeOpt());
         });
     } catch (e) {
         clearTimeout(timeoutId);
@@ -158,6 +164,7 @@ async function loadModels() {
         const errOpt = `<option value="">${errMsg}</option>`;
         modelSelect.innerHTML       = errOpt;
         codingModelSelect.innerHTML = errOpt;
+        visionModelSelect.innerHTML = errOpt;
     }
 }
 
@@ -181,11 +188,12 @@ async function saveSettings() {
 
     const endpointInput     = document.getElementById('apiEndpoint');
     const apiKeyInput       = document.getElementById('apiKey');
-    const modelSelect       = document.getElementById('modelSelect');
-    const codingModelSelect = document.getElementById('codingModelSelect');
-    const currentModelDiv   = document.getElementById('currentModel');
-    const currentCodingDiv  = document.getElementById('currentCodingModel');
-    const visionInput       = document.getElementById('visionModelInput');
+    const modelSelect        = document.getElementById('modelSelect');
+    const codingModelSelect  = document.getElementById('codingModelSelect');
+    const visionModelSelect  = document.getElementById('visionModelSelect');
+    const currentModelDiv    = document.getElementById('currentModel');
+    const currentCodingDiv   = document.getElementById('currentCodingModel');
+    const currentVisionDiv   = document.getElementById('currentVisionModel');
     const tempSlider        = document.getElementById('temperatureSlider');
     const maxTokInput       = document.getElementById('maxTokensInput');
     const timeoutInput      = document.getElementById('timeoutInput');
@@ -224,7 +232,7 @@ async function saveSettings() {
                 clear_api_key: document.getElementById('clearApiKey')?.checked || false,
                 model_name:    modelSelect?.value    || '',
                 coding_model:  codingModelSelect?.value || '',
-                vision_model:  visionInput?.value    || '',
+                vision_model:  visionModelSelect?.value || '',
                 temperature:   tempSlider  ? parseFloat(tempSlider.value)  : undefined,
                 max_tokens:    maxTokInput ? parseInt(maxTokInput.value, 10) : undefined,
                 timeout:       timeoutInput ? parseFloat(timeoutInput.value) : undefined,
@@ -237,6 +245,8 @@ async function saveSettings() {
                 currentModelDiv.textContent = `Current: ${modelSelect.value}`;
             if (currentCodingDiv && codingModelSelect?.value)
                 currentCodingDiv.textContent = `Current: ${codingModelSelect.value}`;
+            if (currentVisionDiv && visionModelSelect?.value)
+                currentVisionDiv.textContent = `Current: ${visionModelSelect.value}`;
 
             const msg = data.runtime_reloaded
                 ? 'Settings saved and applied to runtime.'

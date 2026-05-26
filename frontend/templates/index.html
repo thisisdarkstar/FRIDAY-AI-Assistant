@@ -393,8 +393,11 @@
                 <section class="settings-group">
                     <h3>Vision</h3>
                     <div class="setting-item">
-                        <label for="visionModelInput">Vision Model</label>
-                        <input type="text" id="visionModelInput" class="setting-input" placeholder="e.g. qwen3-vl-2b-instruct">
+                        <label for="visionModelSelect">Vision Model</label>
+                        <select id="visionModelSelect" class="setting-select">
+                            <option value="">Enter URL and click refresh...</option>
+                        </select>
+                        <div class="current-model" id="currentVisionModel"></div>
                     </div>
                 </section>
 
