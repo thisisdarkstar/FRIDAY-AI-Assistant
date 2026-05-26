@@ -370,6 +370,23 @@
                 </section>
 
                 <!-- ── Generation ──────────────────────────────────────── -->
+                <section class="settings-group">
+                    <h3>Language</h3>
+                    <div class="setting-item">
+                        <label for="languageSelect">STT Language</label>
+                        <select id="languageSelect" class="setting-select">
+                            <option value="en">English</option>
+                            <option value="hi">Hindi</option>
+                            <option value="es">Spanish</option>
+                            <option value="fr">French</option>
+                            <option value="de">German</option>
+                            <option value="zh">Chinese</option>
+                            <option value="ja">Japanese</option>
+                            <option value="ko">Korean</option>
+                        </select>
+                    </div>
+                </section>
+
                 <section class="settings-group" id="generationSection">
                     <h3>Generation</h3>
                     <div class="setting-item">
@@ -393,8 +410,11 @@
                 <section class="settings-group">
                     <h3>Vision</h3>
                     <div class="setting-item">
-                        <label for="visionModelInput">Vision Model</label>
-                        <input type="text" id="visionModelInput" class="setting-input" placeholder="e.g. qwen3-vl-2b-instruct">
+                        <label for="visionModelSelect">Vision Model</label>
+                        <select id="visionModelSelect" class="setting-select">
+                            <option value="">Enter URL and click refresh...</option>
+                        </select>
+                        <div class="current-model" id="currentVisionModel"></div>
                     </div>
                 </section>
 
@@ -427,19 +447,20 @@
         </div>
     </div>
 
-    <script src="{{ url_for('static', filename='js/app-core.js') }}?v=20260505-core-split"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=20260505-voice-recognizer"></script>
-    <script src="{{ url_for('static', filename='js/system-status.js') }}?v=20260505-system-split"></script>
-    <script src="{{ url_for('static', filename='js/activity.js') }}?v=20260511-nano-handoff"></script>
-    <script src="{{ url_for('static', filename='js/gemini-nano.js') }}?v=20260511-nano"></script>
-    <script src="{{ url_for('static', filename='js/settings.js') }}?v=20260511-brain-config"></script>
-    <script src="{{ url_for('static', filename='js/voice-tts.js') }}?v=20260505-tts-split"></script>
-    <script src="{{ url_for('static', filename='js/voice-transcript.js') }}?v=20260505-transcript-split"></script>
-    <script src="{{ url_for('static', filename='js/voice-visualizer.js') }}?v=20260505-visualizer-split"></script>
-    <script src="{{ url_for('static', filename='js/ui.js') }}?v=20260510-dialog"></script>
-    <script src="{{ url_for('static', filename='js/diagnostics.js') }}?v=20260505-diagnostics-split"></script>
-    <script src="{{ url_for('static', filename='js/screenshots.js') }}?v=20260510-dialog"></script>
-    <script src="{{ url_for('static', filename='js/reminders.js') }}?v=20260510-dialog"></script>
-    <script src="{{ url_for('static', filename='js/bootstrap.js') }}?v=20260505-bootstrap-split"></script>
+    <script defer src="{{ url_for('static', filename='js/app-core.js') }}?v=20260505-core-split"></script>
+    <script defer src="{{ url_for('static', filename='js/app.js') }}?v=20260505-voice-recognizer"></script>
+    <script defer src="{{ url_for('static', filename='js/system-status.js') }}?v=20260505-system-split"></script>
+    <script defer src="{{ url_for('static', filename='js/activity.js') }}?v=20260511-nano-handoff"></script>
+    <script defer src="{{ url_for('static', filename='js/gemini-nano.js') }}?v=20260511-nano"></script>
+    <script defer src="{{ url_for('static', filename='js/settings.js') }}?v=20260511-brain-config"></script>
+    <script defer src="{{ url_for('static', filename='js/voice-tts.js') }}?v=20260505-tts-split"></script>
+    <script defer src="{{ url_for('static', filename='js/voice-transcript.js') }}?v=20260505-transcript-split"></script>
+    <script defer src="{{ url_for('static', filename='js/voice-visualizer.js') }}?v=20260505-visualizer-split"></script>
+    <script defer src="{{ url_for('static', filename='js/ui.js') }}?v=20260510-dialog"></script>
+    <script defer src="{{ url_for('static', filename='js/diagnostics.js') }}?v=20260505-diagnostics-split"></script>
+    <script defer src="{{ url_for('static', filename='js/screenshots.js') }}?v=20260510-dialog"></script>
+    <script defer src="{{ url_for('static', filename='js/reminders.js') }}?v=20260510-dialog"></script>
+    <script defer src="{{ url_for('static', filename='js/telemetry.js') }}?v=1.0"></script>
+    <script defer src="{{ url_for('static', filename='js/bootstrap.js') }}?v=20260505-bootstrap-split"></script>
 </body>
 </html>

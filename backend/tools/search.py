@@ -8,6 +8,9 @@ import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
+from cachetools import cached, TTLCache
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote_plus, urlparse, urlsplit, urlunsplit
 
@@ -95,6 +98,7 @@ def _normalize_kind(kind: str) -> str:
     return aliases.get(normalized, normalized or "web")
 
 
+@lru_cache(maxsize=1)
 def _parse_provider_priority(raw_priority: str) -> List[str]:
     providers = [
         provider.strip().lower()
@@ -290,13 +294,10 @@ class SearchManager:
         aggregated: List[Dict[str, Any]] = []
         errors: List[str] = []
 
-        for provider_name in provider_chain:
-            remaining = max_results - len(_dedupe_results(aggregated))
-            if remaining <= 0:
-                break
-
-            try:
-                provider_results = SearchManager._run_provider(
+        with ThreadPoolExecutor(max_workers=min(len(provider_chain), 3)) as executor:
+            future_map = {
+                executor.submit(
+                    SearchManager._run_provider,
                     provider_name,
                     query=query,
                     kind=kind,
@@ -304,11 +305,18 @@ class SearchManager:
                     site=site,
                     file_ext=file_ext,
                     safe_search=safe_search,
-                )
-                aggregated.extend(provider_results[:remaining])
-            except Exception as exc:
-                logger.warning("%s search failed for %s: %s", provider_name, kind, exc)
-                errors.append(f"{provider_name}: {exc}")
+                ): provider_name
+                for provider_name in provider_chain
+            }
+
+            for future in as_completed(future_map):
+                provider_name = future_map[future]
+                try:
+                    provider_results = future.result()
+                    aggregated.extend(provider_results)
+                except Exception as exc:
+                    logger.warning("%s search failed for %s: %s", provider_name, kind, exc)
+                    errors.append(f"{provider_name}: {exc}")
 
         deduped = _dedupe_results(aggregated)
         ranked = sorted(
@@ -665,6 +673,7 @@ def youtube_search_and_open(query: str, max_results: Optional[int] = None) -> Di
     }
 
 
+@cached(cache=TTLCache(maxsize=128, ttl=300))
 def wikipedia_search(query: str, sentences: int = 3) -> Dict[str, Any]:
     return SearchManager.wikipedia_search(query, sentences)
 

@@ -7,6 +7,7 @@ import platform
 import subprocess
 import logging
 import warnings
+from cachetools import cached, TTLCache
 from contextlib import contextmanager, redirect_stderr
 from typing import Dict, Any
 
@@ -156,7 +157,7 @@ class _SystemController:
             try:
                 with _suppress_windows_com_stderr():
                     import screen_brightness_control as sbc
-                    return sbc.get_brightness()[0]
+                    return sbc.get_brightness(display=0)[0]
             except Exception as exc:
                 logger.warning(
                     "screen_brightness_control get_brightness failed: %s",
@@ -174,7 +175,7 @@ class _SystemController:
             try:
                 with _suppress_windows_com_stderr():
                     import screen_brightness_control as sbc
-                    sbc.set_brightness(level)
+                    sbc.set_brightness(level, display=0)
                     return {"success": True, "brightness": level, "message": f"Brightness set to {level}%"}
             except Exception as e:
                 logger.warning(
@@ -286,6 +287,7 @@ class _SystemController:
         date_str = now.strftime("%A, %B %d, %Y")
         return f"The current time is {time_str} on {date_str}."
 
+    @cached(cache=TTLCache(maxsize=64, ttl=300))
     def get_weather(self, location: str = "") -> str:
         """Get weather for a location."""
         import requests
@@ -411,6 +413,7 @@ _APP_TAG_MAP: dict[str, str] = {
 }
 
 
+@cached(cache=TTLCache(maxsize=1, ttl=60))
 def get_foreground_app_info() -> dict:
     """Return the active foreground window's process name, title, and app tag."""
     try:

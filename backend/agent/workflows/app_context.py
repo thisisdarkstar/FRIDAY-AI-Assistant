@@ -131,9 +131,9 @@ _COMMAND_ALIASES: dict[str, str] = {
 
 
 def _normalize_command(text: str) -> str:
-    """Lower-case, collapse whitespace."""
-    import re
-    return re.sub(r"\s+", " ", (text or "").lower().strip())
+    """Lower-case, collapse whitespace, remove apostrophes."""
+    from backend.utils.voice_normalization import normalize_transcript
+    return normalize_transcript(text or "", source="text")
 
 
 def resolve_app_command(

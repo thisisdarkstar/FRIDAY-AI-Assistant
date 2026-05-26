@@ -123,7 +123,6 @@ def run_web_dashboard():
     
     flask_thread = threading.Thread(target=start_server, daemon=True)
     flask_thread.start()
-    time.sleep(2)
     
     open_app_window(url, new_window=True)
     
@@ -242,7 +241,7 @@ def main():
     
     # Run desktop GUI if requested
     if args.gui or '-u' in sys.argv:
-        run_web_dashboard()
+        run_gui_mode()
         return
     
     # Run text mode if requested
@@ -414,9 +413,8 @@ def main():
 
                 # Wait for the final chunk to finish playing before clearing is_speaking
                 if last_request_id:
-                    from backend.core.tts import is_playing
-                    while is_playing():
-                        time.sleep(0.05)
+                    from backend.core.tts import wait_until_quiet
+                    wait_until_quiet()
 
         except Exception as e:
             logger.exception("process_response failed: %s", e)

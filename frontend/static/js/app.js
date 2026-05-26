@@ -110,6 +110,125 @@ function startSttWatchdog() {
     }, STT_WATCHDOG_INTERVAL_MS);
 }
 
+// ==================== Client-side Transcript Normalization ====================
+
+const CLIENT_CORRECTIONS = {
+    'screen slot': 'screenshot',
+    'screen sort': 'screenshot',
+    'screen shot': 'screenshot',
+    'skreen shot': 'screenshot',
+    'close the edges': 'close edge',
+    'close the edge': 'close edge',
+    'close microsoft edge': 'close edge',
+    'close ms edge': 'close edge',
+    'whats app': 'whatsapp',
+    'face book': 'facebook',
+    'close the page': 'close the tab',
+    'close page': 'close tab',
+    'screen saap': 'screenshot',
+    'screen salt': 'screenshot',
+    'screen soot': 'screenshot',
+    'scare shot': 'screenshot',
+    'screen source': 'screenshot',
+    'screen source shot': 'screenshot',
+    'skrip': 'screenshot',
+    'scrap': 'screenshot',
+    'tank you': 'thank you',
+    'thanks you': 'thank you',
+    'thank u': 'thank you',
+    'thnx': 'thanks',
+    'thx': 'thanks',
+    'tq': 'thank you',
+    'whats up': 'whatsapp',
+    'watsapp': 'whatsapp',
+    'wats up': 'whatsapp',
+    'quit whatsapp': 'close whatsapp',
+    'be quite': 'be quiet',
+    'quite please': 'quiet please',
+    'tipe': 'type',
+    'kleek': 'click',
+    'klik': 'click',
+    'clik': 'click',
+    'double quick': 'double click',
+    'double kick': 'double click',
+    'rite': 'write',
+    'writ': 'write',
+    'pest hair': 'paste here',
+    'best hair': 'paste here',
+    'pest here': 'paste here',
+    'pest code': 'paste code',
+    'chicken log': 'check log',
+};
+
+const CLIENT_WAKE_WORD_VARIANTS = ['friday', 'fridai', 'frieday', 'fridy', 'fridae', 'fridday'];
+
+const CLIENT_SHORT_FALSE_POSITIVES = new Set([
+    'you', 'yeah', 'yep', 'nope', 'okay', 'ok', 'uh', 'um', 'ah', 'oh',
+    'sorry', 'please', 'welcome', 'ya', 'yup', 'k', 'kk', 'hmm', 'huh', 'huhu',
+]);
+
+const CLIENT_ACKNOWLEDGMENT_PHRASES = new Set([
+    'thank you', 'thanks you', 'thanks', 'thanks a lot', 'thank you very much',
+    "you're welcome", 'welcome', 'no problem', "it's okay", 'sure', 'ok', 'okay',
+    'alright', 'got it', 'understood', 'i see',
+]);
+
+function _clientNormalizeTranscript(text) {
+    let normalized = text.toLowerCase().trim();
+    normalized = normalized.replace(/\s+/g, ' ');
+    for (const [wrong, correct] of Object.entries(CLIENT_CORRECTIONS)) {
+        const escaped = wrong.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp('\\b' + escaped + '\\b', 'g');
+        normalized = normalized.replace(regex, correct);
+    }
+    normalized = normalized.replace(/'/g, '');
+    normalized = normalized.replace(/\s+/g, ' ').trim();
+    return normalized;
+}
+
+function _clientContainsWakeWord(normalized, sensitivity = 5) {
+    if (!normalized) return false;
+    const words = normalized.split(/\s+/);
+    if (words.includes('friday')) return true;
+    sensitivity = Math.max(1, Math.min(10, Number(sensitivity) || 5));
+    if (sensitivity >= 6) {
+        return CLIENT_WAKE_WORD_VARIANTS.some(v => words.includes(v));
+    }
+    return false;
+}
+
+async function _clientNormalizeVoiceText(text, mode, ttsReferenceText = '') {
+    const normalized = _clientNormalizeTranscript(text);
+    const wakeDetected = _clientContainsWakeWord(normalized);
+
+    let shouldIgnore = false;
+    let ignoreReason = null;
+
+    if (!normalized) {
+        shouldIgnore = true;
+        ignoreReason = 'empty';
+    } else if (mode === 'wake') {
+        shouldIgnore = !wakeDetected;
+        ignoreReason = wakeDetected ? null : 'wake_word_not_detected';
+    }
+
+    return {
+        success: true,
+        raw_text: text,
+        normalized_text: normalized,
+        should_ignore: shouldIgnore,
+        ignore_reason: ignoreReason,
+        wake_word_detected: wakeDetected,
+        interrupt_detected: false,
+        probable_tts_echo: false,
+        confirmation_pending: false,
+        pending_interaction: false,
+        pending: null,
+        choices: [],
+        confirmation_response: null,
+    };
+}
+
 // ==================== Speech Recognition ====================
 function initSpeechRecognition() {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -243,11 +362,7 @@ function initSpeechRecognition() {
             return;
         }
 
-        const normalized = await normalizeVoiceText(transcript, mode, echoReferenceText);
-        if (!normalized.success) {
-            console.error('[JS] Normalize error:', normalized.error);
-            return;
-        }
+        const normalized = await _clientNormalizeVoiceText(transcript, mode, echoReferenceText);
 
         if (normalized.interrupt_detected) {
             if (shouldHandleTtsInterruptNow()) {
@@ -454,13 +569,26 @@ function toggleFridayVoice() {
     }
 }
 
+async function cancelCurrentCommand() {
+    try {
+        await fetch(`${CONFIG.apiBase}/command/cancel`, {
+            method: 'POST',
+            headers: apiWriteHeaders()
+        });
+    } catch (e) {
+        console.warn('[Cancel] Error cancelling command:', e);
+    }
+}
+
 async function processVoiceCommand(text) {
+    const _tc = performance.now();
     console.log('processVoiceCommand:', text);
     try {
         if (isTtsInterruptPhrase(text) && shouldHandleTtsInterruptNow()) {
             stopTtsPlayback();
             showResponse('Stopping speech...');
             flashVoiceStatus('Speech stopped.');
+            telemetry.record('processVoiceCommand', 'interrupt', performance.now() - _tc);
             return;
         }
         showResponse('Processing: ' + text);
@@ -478,6 +606,10 @@ async function processVoiceCommand(text) {
         });
 
         const data = await res.json();
+        const serverTime = data.timing_ms || 0;
+        const clientTime = performance.now() - _tc;
+        telemetry.record('processVoiceCommand', 'server', serverTime);
+        telemetry.record('processVoiceCommand', 'total', clientTime);
 
         if (data.success) {
             if (data.ignored) {
@@ -494,21 +626,17 @@ async function processVoiceCommand(text) {
             addToHistory(text, responseText);
             loadArtifacts();
 
-            // Handle FRIDAY_SLEEP - restart listening for trigger word
             if (responseText && responseText.includes('FRIDAY_SLEEP')) {
                 flashVoiceStatus('FRIDAY going to sleep...');
-                // Stop listening
                 if (recognition) {
                     try { recognition.stop(); } catch (e) { }
                 }
                 state.listeningForCommand = false;
                 state.fridayListening = false;
-
-                // Wait a moment then restart listening for trigger word
                 setTimeout(() => {
                     flashVoiceStatus('Say "Friday" to wake up...');
                     if (!state.fridayListening) {
-                        toggleFridayVoice(); // Auto-restart
+                        toggleFridayVoice();
                     }
                 }, 2000);
                 return;
@@ -522,6 +650,97 @@ async function processVoiceCommand(text) {
     } catch (err) {
         console.error('Voice command error:', err);
         showResponse('Error: ' + err.message);
+    }
+}
+
+// ── Streaming code generation (SSE via POST + ReadableStream) ───────────────────
+
+let _codeStreamAbort = null;
+
+function _parseSseEvent(line) {
+    if (line.startsWith('event: ')) return {type: 'event', value: line.slice(7).trim()};
+    if (line.startsWith('data: ')) {
+        try { return {type: 'data', value: JSON.parse(line.slice(6))}; }
+        catch { return {type: 'data', value: line.slice(6)}; }
+    }
+    return null;
+}
+
+async function streamCodeGeneration(query) {
+    const el = document.getElementById('responseText');
+    showResponse('Generating code...');
+    _codeStreamAbort = new AbortController();
+
+    try {
+        const res = await fetch(`${CONFIG.apiBase}/code/stream`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({query}),
+            signal: _codeStreamAbort.signal,
+        });
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let planText = '';
+        let codeText = '';
+        let currentEvent = '';
+
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+
+            buf += decoder.decode(value, {stream: true});
+            const lines = buf.split('\n');
+            buf = lines.pop() || '';
+
+            for (const line of lines) {
+                if (!line.trim()) {
+                    if (currentEvent === 'code' && codeText) {
+                        el.textContent = codeText;
+                    }
+                    currentEvent = '';
+                    continue;
+                }
+
+                const parsed = _parseSseEvent(line);
+                if (!parsed) continue;
+
+                if (parsed.type === 'event') {
+                    currentEvent = parsed.value;
+                } else if (parsed.type === 'data' && parsed.value) {
+                    const d = parsed.value;
+                    if (currentEvent === 'plan' && d.token) {
+                        planText += d.token;
+                    } else if (currentEvent === 'code' && d.token) {
+                        codeText += d.token;
+                        el.textContent = codeText;
+                    } else if (currentEvent === 'code_done' && d.code) {
+                        codeText = d.code;
+                        el.textContent = codeText;
+                    } else if (currentEvent === 'error' && d.error) {
+                        showResponse('Error: ' + d.error);
+                    }
+                }
+            }
+        }
+
+        if (codeText) {
+            showResponse(codeText);
+            addToHistory(query, codeText);
+        }
+    } catch (err) {
+        if (err.name !== 'AbortError') {
+            console.error('Stream code error:', err);
+            showResponse('Code generation failed: ' + err.message);
+        }
+    }
+}
+
+function abortCodeStream() {
+    if (_codeStreamAbort) {
+        _codeStreamAbort.abort();
+        _codeStreamAbort = null;
     }
 }
 

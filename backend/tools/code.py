@@ -13,8 +13,9 @@ import sys
 import logging
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -287,3 +288,89 @@ def create_code_file(
     except Exception as e:
         logger.error("create_code_file error: %s", e)
         return {"success": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Sandbox execution
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SandboxConfig:
+    """Resource limits for sandboxed code execution."""
+    timeout: int = 30
+    max_output_chars: int = 100_000
+    max_files: int = 50
+    cleanup: bool = True
+    restricted_path: bool = True
+
+
+_SANDBOX_COUNTER = 0
+_SANDBOXES: list[str] = []
+
+
+def run_in_sandbox(
+    code: str,
+    language: str = "python",
+    config: SandboxConfig | None = None,
+) -> Dict[str, Any]:
+    """Execute code in an isolated temp directory with resource limits."""
+    global _SANDBOX_COUNTER
+    cfg = config or SandboxConfig()
+
+    _SANDBOX_COUNTER += 1
+    sandbox_dir = Path(tempfile.mkdtemp(prefix=f"friday_sandbox_{_SANDBOX_COUNTER}_"))
+    _SANDBOXES.append(str(sandbox_dir))
+
+    original_cwd = os.getcwd()
+    original_path = os.environ.get("PATH", "")
+
+    try:
+        os.chdir(str(sandbox_dir))
+
+        if cfg.restricted_path:
+            safe_paths = [
+                r"C:\Windows\system32",
+                r"C:\Windows",
+                r"C:\Program Files\Python313",
+                r"C:\Program Files\Python313\Scripts",
+            ]
+            os.environ["PATH"] = ";".join(p for p in safe_paths if os.path.isdir(p))
+
+        # Also set TEMP/TMP to point inside sandbox
+        os.environ["TEMP"] = str(sandbox_dir)
+        os.environ["TMP"] = str(sandbox_dir)
+
+        result = execute_code(code, language, timeout=cfg.timeout)
+
+        # Truncate output if too large
+        if result.get("output") and len(result["output"]) > cfg.max_output_chars:
+            result["output"] = result["output"][:cfg.max_output_chars] + "\n... (truncated)"
+        if result.get("error") and len(result["error"]) > cfg.max_output_chars:
+            result["error"] = result["error"][:cfg.max_output_chars] + "\n... (truncated)"
+
+        result["sandbox_dir"] = str(sandbox_dir)
+        return result
+
+    finally:
+        os.chdir(original_cwd)
+        os.environ["PATH"] = original_path
+
+        if cfg.cleanup:
+            try:
+                shutil.rmtree(sandbox_dir, ignore_errors=True)
+                _SANDBOXES[:] = [d for d in _SANDBOXES if d != str(sandbox_dir)]
+            except OSError:
+                pass
+
+
+def cleanup_all_sandboxes() -> int:
+    """Remove all sandbox directories. Returns count cleaned."""
+    count = 0
+    for d in list(_SANDBOXES):
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+            count += 1
+        except OSError:
+            pass
+    _SANDBOXES.clear()
+    return count

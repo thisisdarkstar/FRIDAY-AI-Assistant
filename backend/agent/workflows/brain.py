@@ -535,17 +535,14 @@ def execute_action(agent: Any, action_line: str, confirmed: bool = False) -> Opt
     if action_line.startswith("realtime "):
         return agent._handle_realtime(action_line[len("realtime "):].strip())
 
-    app_result = agent._dispatch_legacy_app_action(action_line, confirmed=confirmed)
-    if app_result is not None:
-        return app_result
-
-    window_result = agent._dispatch_legacy_window_action(action_line, confirmed=confirmed)
-    if window_result is not None:
-        return window_result
-
-    system_result = agent._dispatch_legacy_system_action(action_line, confirmed=confirmed)
-    if system_result is not None:
-        return system_result
+    for dispatch_fn in (
+        agent._dispatch_legacy_app_action,
+        agent._dispatch_legacy_window_action,
+        agent._dispatch_legacy_system_action,
+    ):
+        result = dispatch_fn(action_line, confirmed=confirmed)
+        if result is not None:
+            return result
 
     if action_line.startswith("download "):
         return agent._handle_download(action_line[len("download "):].strip())

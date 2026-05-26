@@ -22,6 +22,36 @@ async function _primeNonDuckingMicCapture() {
     } catch (_) { /* permission denied or not supported - silently skip */ }
 }
 
+function _speakBrowserTts(text) {
+    if (!window.speechSynthesis) return false;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 0.9;
+    utterance.pitch = 1.0;
+    utterance.volume = 1.0;
+    utterance.onstart = () => {
+        console.log('[TTS] Browser fallback speech started');
+        state.ttsState.playing = true;
+    };
+    utterance.onend = () => {
+        console.log('[TTS] Browser fallback speech ended');
+        _onTtsFinished();
+    };
+    utterance.onerror = (e) => {
+        console.warn('[TTS] Browser fallback speech error:', e);
+        _onTtsFinished();
+    };
+    window.speechSynthesis.speak(utterance);
+    return true;
+}
+
+function _onTtsFinished() {
+    state.ttsState.playing = false;
+    state.ttsState.echoReferenceText = '';
+    const stopBtn = document.getElementById('stopTtsBtn');
+    if (stopBtn) stopBtn.style.display = 'none';
+    _setTtsPollRate(_TTS_POLL_IDLE_MS);
+}
+
 function speakText(text, options = {}) {
     const { wakeAck = false, suppressMs = 0 } = options;
     console.log('Speaking:', text.substring(0, 50));
@@ -55,7 +85,8 @@ function speakText(text, options = {}) {
             console.log('[TTS] Playback requested');
         })
         .catch(e => {
-            console.error('[TTS] Error:', e);
+            console.error('[TTS] Error, falling back to browser TTS:', e);
+            _speakBrowserTts(text);
         });
 }
 
@@ -173,10 +204,14 @@ function stopTtsPlayback() {
     fetch(`${CONFIG.apiBase}/tts/stop`, { method: 'POST', headers: apiWriteHeaders() })
         .then(() => console.log('[TTS] Stopped'))
         .catch(e => console.error('[TTS] Stop error:', e));
+
+    fetch(`${CONFIG.apiBase}/command/cancel`, { method: 'POST', headers: apiWriteHeaders() })
+        .then(() => console.log('[Cancel] Command cancelled'))
+        .catch(e => console.error('[Cancel] Error:', e));
 }
 
 const _TTS_POLL_IDLE_MS = 400;
-const _TTS_POLL_ACTIVE_MS = 80;
+const _TTS_POLL_ACTIVE_MS = 300;
 
 function _applyTtsStatusSnapshot(snapshot = null) {
     const nextState = snapshot || {};

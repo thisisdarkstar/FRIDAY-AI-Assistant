@@ -570,6 +570,8 @@ class SpeechManager:
         self._current_text: str | None = None
         self._previous_request_text: str | None = None
         self._playing_event = threading.Event()
+        self._finished_event = threading.Event()
+        self._finished_event.set()
         self._lock = threading.Lock()
         self._generator_thread: threading.Thread | None = None
         self._player_thread: threading.Thread | None = None
@@ -826,6 +828,7 @@ class SpeechManager:
                     self._current_voice_id = request.voice_id
                     self._current_text = request.text
                     self._playing_event.set()
+                    self._finished_event.clear()
 
                 self._play_file(request)
             except Exception as exc:
@@ -839,6 +842,7 @@ class SpeechManager:
                         self._current_voice_id = None
                         self._current_text = None
                         self._playing_event.clear()
+                        self._finished_event.set()
                         self._clear_barge_in_locked(cancel_timer=True)
                 request.done_event.set()
                 self._playback_queue.task_done()
@@ -919,6 +923,10 @@ class SpeechManager:
 
     def is_playing(self) -> bool:
         return self._playing_event.is_set()
+
+    def wait_until_quiet(self, timeout: float | None = None) -> bool:
+        """Block until TTS playback finishes. Returns True if completed, False if timed out."""
+        return self._finished_event.wait(timeout=timeout)
 
     def get_status(self) -> dict:
         with self._lock:
@@ -1042,6 +1050,11 @@ def stop():
 
 def is_playing() -> bool:
     return _speech_manager.is_playing()
+
+
+def wait_until_quiet(timeout: float | None = None) -> bool:
+    """Block until TTS playback finishes. Returns True if completed, False if timed out."""
+    return _speech_manager.wait_until_quiet(timeout=timeout)
 
 
 def get_status() -> dict:

@@ -75,10 +75,7 @@ def _agent_for_command():
 
 def _dispatch_tool_for_api(action_line: str, **kwargs) -> dict:
     """Run a tool through the dispatcher and return a JSON-ready payload."""
-    from backend.tools.registry import register_all_tools
-
     agent = _ensure_text_agent()
-    register_all_tools(force=True)
     result = agent.dispatcher.dispatch_result(action_line, **kwargs)
     if result is None:
         return {'success': False, 'error': 'Tool not found'}
@@ -421,35 +418,49 @@ def _refresh_runtime_llm_settings(env_path: str) -> None:
     """Refresh cached LLM config/clients after settings are saved."""
     global _voice_agent
 
-    try:
-        from backend.config.llm_config import reload_llm_config
-        reload_llm_config(env_path)
-    except Exception:
-        logger.warning("Could not reload LLM config", exc_info=True)
+    from concurrent.futures import ThreadPoolExecutor
 
-    try:
-        from backend.config.coding_config import reload_coding_config
-        reload_coding_config(env_path)
-    except Exception:
-        logger.warning("Could not reload coding config", exc_info=True)
+    def _reload_llm():
+        try:
+            from backend.config.llm_config import reload_llm_config
+            reload_llm_config(env_path)
+        except Exception:
+            logger.warning("Could not reload LLM config", exc_info=True)
 
-    try:
-        from backend.core.llm import reset_llm_client
-        reset_llm_client()
-    except Exception:
-        logger.warning("Could not reset LLM client", exc_info=True)
+    def _reload_coding():
+        try:
+            from backend.config.coding_config import reload_coding_config
+            reload_coding_config(env_path)
+        except Exception:
+            logger.warning("Could not reload coding config", exc_info=True)
 
-    try:
-        from backend.core import model as model_module
-        model_module.reload_model_config(env_path)
-    except Exception:
-        logger.warning("Could not reload model classifier config", exc_info=True)
+    def _reset_llm_client():
+        try:
+            from backend.core.llm import reset_llm_client
+            reset_llm_client()
+        except Exception:
+            logger.warning("Could not reset LLM client", exc_info=True)
 
-    try:
-        from backend.core.coding_agent import reset_coding_agent
-        reset_coding_agent()
-    except Exception:
-        logger.warning("Could not reset coding agent", exc_info=True)
+    def _reload_model():
+        try:
+            from backend.core import model as model_module
+            model_module.reload_model_config(env_path)
+        except Exception:
+            logger.warning("Could not reload model classifier config", exc_info=True)
+
+    def _reset_coding():
+        try:
+            from backend.core.coding_agent import reset_coding_agent
+            reset_coding_agent()
+        except Exception:
+            logger.warning("Could not reset coding agent", exc_info=True)
+
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        executor.submit(_reload_llm)
+        executor.submit(_reload_coding)
+        executor.submit(_reset_llm_client)
+        executor.submit(_reload_model)
+        executor.submit(_reset_coding)
 
     if hasattr(app, '_friday_agent'):
         delattr(app, '_friday_agent')
@@ -470,6 +481,18 @@ from frontend.routes.reminders import create_reminders_blueprint
 
 app.register_blueprint(create_reminders_blueprint())
 
+from frontend.routes.telemetry import create_telemetry_blueprint
+
+app.register_blueprint(create_telemetry_blueprint())
+
+from frontend.routes.code_stream import create_code_stream_blueprint
+
+app.register_blueprint(create_code_stream_blueprint())
+
+from frontend.routes.code_sandbox import create_code_sandbox_blueprint
+
+app.register_blueprint(create_code_sandbox_blueprint())
+
 
 # ---------------------------------------------------------------------------
 # Factory Function
@@ -477,6 +500,8 @@ app.register_blueprint(create_reminders_blueprint())
 
 def create_app():
     """Create and return the Flask app"""
+    # Warm up the agent eagerly so first request doesn't pay init cost
+    _ensure_text_agent()
     return app
 
 if __name__ == '__main__':

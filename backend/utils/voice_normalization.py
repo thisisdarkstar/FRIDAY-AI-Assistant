@@ -159,15 +159,6 @@ def _collapse_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _normalize_text(text: str) -> str:
-    normalized = _collapse_whitespace(text.lower().strip())
-    normalized = normalized.replace("’", "'")
-    normalized = normalized.replace("‘", "'")
-    normalized = normalized.replace("“", '"')
-    normalized = normalized.replace("”", '"')
-    return normalized
-
-
 def _apply_corrections(text: str, corrections: dict[str, str]) -> str:
     normalized = text
     for wrong, correct in corrections.items():
@@ -175,25 +166,53 @@ def _apply_corrections(text: str, corrections: dict[str, str]) -> str:
     return normalized
 
 
-def normalize_transcript(text: str, source: str = "voice") -> str:
-    normalized = _normalize_text(text)
-    normalized = _apply_corrections(normalized, SHARED_CORRECTIONS)
-    if (source or "voice").lower() == "voice":
-        normalized = _apply_corrections(normalized, VOICE_ONLY_CORRECTIONS)
+def normalize_text(
+    text: str,
+    *,
+    source: str = "voice",
+    apply_corrections_flag: bool = True,
+    remove_apostrophes: bool = False,
+    remove_punct: bool = False,
+) -> str:
+    """Single composable normalization pipeline.
 
-    normalized = normalized.replace("'", "")
-    normalized = _collapse_whitespace(normalized)
-    return normalized
+    Args:
+        text: Input text to normalize.
+        source: ``"voice"`` or ``"text"`` — controls which correction dict is used.
+        apply_corrections_flag: Whether to apply the phonetic correction dicts.
+        remove_apostrophes: Strip apostrophe characters after corrections.
+        remove_punct: Replace non-alphanumeric characters with spaces.
+    """
+    normalized = _collapse_whitespace(text.lower().strip())
+    normalized = normalized.replace("'", "'")
+    normalized = normalized.replace("'", "'")
+    normalized = normalized.replace("\u201c", '"')
+    normalized = normalized.replace("\u201d", '"')
+
+    if apply_corrections_flag:
+        normalized = _apply_corrections(normalized, SHARED_CORRECTIONS)
+        if (source or "voice").lower() == "voice":
+            normalized = _apply_corrections(normalized, VOICE_ONLY_CORRECTIONS)
+
+    if remove_apostrophes:
+        normalized = normalized.replace("'", "")
+
+    if remove_punct:
+        normalized = re.sub(r"[^\w\s]", " ", normalized)
+
+    return _collapse_whitespace(normalized)
+
+
+def normalize_transcript(text: str, source: str = "voice") -> str:
+    return normalize_text(text, source=source, apply_corrections_flag=True, remove_apostrophes=True)
 
 
 def normalize_intent_text(text: str, source: str = "voice") -> str:
-    return normalize_transcript(text, source=source)
+    return normalize_text(text, source=source, apply_corrections_flag=True, remove_apostrophes=True)
 
 
 def normalize_tts_echo_text(text: str, source: str = "voice") -> str:
-    normalized = normalize_transcript(text, source=source)
-    normalized = _collapse_whitespace(re.sub(r"[^\w\s]", " ", normalized))
-    return normalized
+    return normalize_text(text, source=source, apply_corrections_flag=True, remove_apostrophes=True, remove_punct=True)
 
 
 def is_tts_interrupt(text: str, source: str = "voice") -> bool:

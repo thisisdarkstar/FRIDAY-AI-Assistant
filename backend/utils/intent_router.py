@@ -186,9 +186,7 @@ _NEGATION_PREFIX = re.compile(
 )
 
 
-def _collapse_whitespace(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
+from backend.utils.voice_normalization import _collapse_whitespace
 
 def normalize_intent_text(text: str, source: Literal["voice", "text"] = "voice") -> str:
     normalized = _shared_normalize_intent_text(text, source=source)

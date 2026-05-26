@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Callable
 
 from flask import Blueprint, jsonify, request
@@ -33,6 +34,7 @@ def create_voice_blueprint(
     @blueprint.route("/api/voice/process", methods=["POST"])
     def process_voice_command():
         """Process voice command triggered from frontend continuous listening."""
+        _start = time.perf_counter()
         try:
             data = request.get_json() or {}
             query = data.get("transcription", "").strip()
@@ -94,6 +96,7 @@ def create_voice_blueprint(
                                 else None
                             ),
                             "choices": [],
+                            "timing_ms": round((time.perf_counter() - _start) * 1000, 1),
                         })
                 else:
                     stop_current()
@@ -113,6 +116,7 @@ def create_voice_blueprint(
                         "choices": [],
                         "artifacts": [],
                         "interrupted_tts": True,
+                        "timing_ms": round((time.perf_counter() - _start) * 1000, 1),
                     })
 
             if analysis.should_ignore and confirmation_reply is None and not has_pending_interaction:
@@ -128,6 +132,7 @@ def create_voice_blueprint(
                         else None
                     ),
                     "choices": [],
+                    "timing_ms": round((time.perf_counter() - _start) * 1000, 1),
                 })
 
             if agent is None:
@@ -142,10 +147,12 @@ def create_voice_blueprint(
                 response = envelope.get("text", "")
                 speech_text = envelope.get("speech") or response
 
+                duration_ms = round((time.perf_counter() - _start) * 1000, 1)
+                from backend.utils.telemetry import get_telemetry
+                get_telemetry().record("voice_process", "envelope", duration_ms)
+
                 update_voice_state(analysis.normalized_text, response)
 
-                # Skip when the agent already triggered TTS internally (e.g.
-                # speak_full()) to avoid double-queueing audio.
                 no_speak_responses = {
                     "Reading the full response.",
                     "There is no previous response to read.",
@@ -153,12 +160,13 @@ def create_voice_blueprint(
                 if speech_text and response not in no_speak_responses:
                     try:
                         from backend.core.tts import speak
-
                         speak(speech_text, voice=voice, summarize=False)
                     except Exception as exc:
                         logger.warning("TTS failed: %s", exc, exc_info=True)
 
-            return jsonify(agent_response_payload(agent, analysis.normalized_text, envelope))
+            payload = agent_response_payload(agent, analysis.normalized_text, envelope)
+            payload["timing_ms"] = round((time.perf_counter() - _start) * 1000, 1)
+            return jsonify(payload)
         except Exception as exc:
             logger.exception("Voice process error")
             return jsonify({"success": False, "error": str(exc)}), 500

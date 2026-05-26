@@ -94,6 +94,8 @@ def create_config_blueprint(
                 "temperature": float(_get("LLM_TEMPERATURE", default="0.7")),
                 "max_tokens": int(_get("LLM_MAX_TOKENS", default="1500")),
                 "timeout": float(_get("LLM_TIMEOUT", default="30")),
+                # Language
+                "language": _get("STT_LANGUAGE", default="en"),
             })
         except Exception as exc:
             logger.exception("Get settings error")
@@ -173,6 +175,8 @@ def create_config_blueprint(
                 updates["LLM_MAX_TOKENS"] = str(max_tokens)
             if timeout is not None:
                 updates["LLM_TIMEOUT"] = str(round(timeout, 1))
+            if language is not None:
+                updates["STT_LANGUAGE"] = language
 
             update_env_values(env_path, updates, remove_keys=remove_keys)
             load_dotenv(env_path, override=True)

@@ -456,6 +456,31 @@ class CodingAgent:
         )
         return (response.choices[0].message.content or "").strip()
 
+    def llm_stream(
+        self,
+        system: str,
+        user: str,
+        model: str,
+        temperature: float,
+        max_tokens: int,
+    ):
+        """Streaming variant of _llm_call. Yields content tokens."""
+        client = self._get_client()
+        stream = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        for chunk in stream:
+            delta = chunk.choices[0].delta if chunk.choices else None
+            if delta and delta.content:
+                yield delta.content
+
     def _get_client(self):
         if self._client is None:
             from openai import OpenAI

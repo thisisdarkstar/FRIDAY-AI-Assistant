@@ -22,7 +22,7 @@ import json
 import logging
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -114,6 +114,10 @@ class SessionMemory:
         # --- Search index for finding past conversations ---
         self._search_index: Dict[str, List[int]] = {}
         self._rebuild_search_index()
+
+        # --- Tagged facts (persistent key-value store with TTL) ---
+        self._facts: Dict[str, Dict[str, Any]] = {}
+        self._load_facts()
 
         self._initialised = True
         logger.info("[SessionMemory] Initialised (window=%d)", memory_window)
@@ -252,11 +256,116 @@ class SessionMemory:
             logger.error("[SessionMemory] Could not load history: %s", exc)
             return []
 
+    # ------------------------------------------------------------------
+    # Tagged facts API
+    # ------------------------------------------------------------------
+
+    def remember_fact(self, key: str, value: str, ttl_seconds: int = 86400) -> None:
+        """Store a persistent fact with TTL (default 24h)."""
+        expires_at = (datetime.now() + timedelta(seconds=ttl_seconds)).isoformat() if ttl_seconds else None
+        with self._lock:
+            self._facts[key.lower().strip()] = {
+                "value": value,
+                "created_at": datetime.now().isoformat(),
+                "expires_at": expires_at,
+            }
+        self._save_facts()
+
+    def recall_fact(self, key: str) -> Optional[str]:
+        """Retrieve a fact by key. Returns None if not found or expired."""
+        with self._lock:
+            entry = self._facts.get(key.lower().strip())
+            if entry is None:
+                return None
+            if entry.get("expires_at") and datetime.now() > datetime.fromisoformat(entry["expires_at"]):
+                del self._facts[key.lower().strip()]
+                return None
+            return entry["value"]
+
+    def search_facts(self, query: str) -> List[Dict[str, Any]]:
+        """Search stored facts by keyword in key or value."""
+        q = query.lower()
+        results = []
+        with self._lock:
+            now = datetime.now()
+            for key, entry in list(self._facts.items()):
+                if entry.get("expires_at") and now > datetime.fromisoformat(entry["expires_at"]):
+                    del self._facts[key]
+                    continue
+                if q in key or q in entry["value"].lower():
+                    results.append({"key": key, "value": entry["value"], "created_at": entry["created_at"]})
+        return sorted(results, key=lambda x: x["created_at"], reverse=True)
+
+    def forget_fact(self, key: str) -> bool:
+        """Remove a stored fact. Returns True if it existed."""
+        with self._lock:
+            existed = key.lower().strip() in self._facts
+            self._facts.pop(key.lower().strip(), None)
+        if existed:
+            self._save_facts()
+        return existed
+
+    def all_facts(self) -> Dict[str, str]:
+        """Return all non-expired facts as key-value pairs."""
+        result = {}
+        now = datetime.now()
+        with self._lock:
+            for key, entry in list(self._facts.items()):
+                if entry.get("expires_at") and now > datetime.fromisoformat(entry["expires_at"]):
+                    del self._facts[key]
+                    continue
+                result[key] = entry["value"]
+        return result
+
+    def _facts_path(self) -> Path:
+        return self._history_file.parent / "facts.json"
+
+    def _save_facts(self) -> None:
+        try:
+            path = self._facts_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                snapshot = dict(self._facts)
+            threading.Thread(
+                target=self._write_facts_snapshot,
+                args=(snapshot,),
+                daemon=True,
+            ).start()
+        except OSError as exc:
+            logger.error("[SessionMemory] Could not save facts: %s", exc)
+
+    def _write_facts_snapshot(self, snapshot: Dict[str, Any]) -> None:
+        try:
+            with self._facts_path().open("w", encoding="utf-8") as fh:
+                json.dump(snapshot, fh, indent=2, ensure_ascii=False)
+        except OSError as exc:
+            logger.error("[SessionMemory] Could not persist facts: %s", exc)
+
+    def _load_facts(self) -> None:
+        path = self._facts_path()
+        try:
+            if path.exists():
+                content = path.read_text(encoding="utf-8").strip()
+                if content:
+                    self._facts = json.loads(content)
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.error("[SessionMemory] Could not load facts: %s", exc)
+
     def _save_history(self) -> None:
         try:
             self._history_file.parent.mkdir(parents=True, exist_ok=True)
             with self._lock:
                 snapshot = list(self.history)
+            threading.Thread(
+                target=self._write_history_snapshot,
+                args=(snapshot,),
+                daemon=True,
+            ).start()
+        except OSError as exc:
+            logger.error("[SessionMemory] Could not prepare history save: %s", exc)
+
+    def _write_history_snapshot(self, snapshot: List[Dict[str, str]]) -> None:
+        try:
             with self._history_file.open("w", encoding="utf-8") as fh:
                 json.dump(snapshot, fh, indent=4, ensure_ascii=False)
         except OSError as exc:

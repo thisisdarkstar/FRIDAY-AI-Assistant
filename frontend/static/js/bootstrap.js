@@ -17,6 +17,12 @@ async function loadStartupBriefing() {
     }
 }
 
+if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/static/sw.js')
+        .then(() => console.log('[SW] Registered'))
+        .catch((e) => console.warn('[SW] Registration failed:', e));
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     console.log('[JS] DOM loaded, initializing...');
     initUI();
