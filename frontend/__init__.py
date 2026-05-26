@@ -146,7 +146,7 @@ app = Flask(__name__,
     template_folder='templates',
     static_folder='static'
 )
-app.config['SECRET_KEY'] = 'friday-dashboard-secret'
+app.config['SECRET_KEY'] = os.getenv("FRIDAY_SECRET_KEY") or secrets.token_hex(32)
 app.config['FRIDAY_WRITE_TOKEN'] = _WRITE_TOKEN
 
 # Enable CORS only for the local dashboard/API surface.

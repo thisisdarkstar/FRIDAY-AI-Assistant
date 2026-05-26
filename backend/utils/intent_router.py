@@ -2776,10 +2776,12 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
     if code_paste:
         return [code_paste]
 
-    # Standalone code generation: "write assembly program", "generate a sorting function"
-    code_gen = _route_code_generate_command(normalized)
-    if code_gen:
-        return [code_gen]
+    # Standalone code generation WITHOUT an explicit destination (e.g. "write a
+    # python script to sort a list") is intentionally NOT caught here.  Those
+    # queries go to the brain so it can ask whether the user wants the code
+    # pasted at the cursor or saved as a file.  _route_code_generate_command
+    # is still active inside route_simple_intent (singular) which the brain
+    # calls after classification.
 
     # Keep "write an email and type it here" together; otherwise the generic
     # command splitter would separate the draft request from its destination.
@@ -2793,6 +2795,11 @@ def route_simple_intents(text: str, source: Literal["voice", "text"] = "voice") 
         return [route for route in routes if route]
 
     route = route_simple_intent(normalized, source=source)
+    # code_generate routes must go through the brain so it can ask the user
+    # whether to paste or save the generated code.  Only code_paste routes
+    # (which have an explicit destination) are allowed through here.
+    if route and getattr(route, "matched_rule", None) == "code_generate":
+        return []
     return [route] if route else []
 
 

@@ -48,7 +48,7 @@ def create_config_blueprint(
             return jsonify(response.json())
         except Exception as exc:
             logger.warning("Models fetch failed: %s", exc)
-            return jsonify({"data": [], "error": str(exc)}), 200
+            return jsonify({"data": [], "error": str(exc)}), 502
 
     @blueprint.route("/api/settings", methods=["GET"])
     def get_settings():

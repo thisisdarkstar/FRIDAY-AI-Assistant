@@ -17,7 +17,7 @@ Available Models:
 
 import os
 import logging
-from enum import Enum
+import threading
 from typing import Optional, Dict, Any
 from pathlib import Path
 from dotenv import load_dotenv
@@ -27,11 +27,12 @@ logger = logging.getLogger(__name__)
 # Load .env file - check multiple locations
 _project_root = Path(__file__).parent.parent.parent
 
-# Priority: backend/.env (project specific), then root .env or .env.example
+# Priority: backend/.env (project specific), then root .env.
+# .env.example is intentionally excluded — it contains placeholder values
+# and must never be used as live config.
 _env_paths = [
     _project_root / "backend" / ".env",
     _project_root / ".env",
-    _project_root / ".env.example",
 ]
 
 for _env_path in _env_paths:
@@ -61,7 +62,7 @@ class LLMConfig:
     # Defaults
     DEFAULT_PROVIDER = "local"
     DEFAULT_LOCAL_ENDPOINT = "http://localhost:1234/v1"
-    DEFAULT_LOCAL_API_KEY = "sk-lm-y2l9IcPo:NmW1w9fgZWU06B4tZppU"
+    DEFAULT_LOCAL_API_KEY = "lm-studio"  # LM Studio accepts any non-empty string
     DEFAULT_CLOUD_ENDPOINT = "https://api.openai.com/v1"
     DEFAULT_MODEL_LOCAL = "qwen2.5-1.5b-instruct"
     DEFAULT_MODEL_CLOUD = "gpt-4o"
@@ -213,12 +214,23 @@ class LLMConfig:
     def switch_provider(self, provider: str, model: Optional[str] = None):
         """Switch to a different provider at runtime."""
         old_provider = self._provider
-        self._provider = provider.lower()
+        new_provider = provider.strip().lower()
+        if not new_provider:
+            raise ValueError("Provider name must not be empty")
+
+        self._provider = new_provider
 
         if model:
             self._model = model
         elif self._model == self._get_default_model() or self._model == "":
             self._model = self._get_default_model()
+
+        # Warn if switching to cloud without an API key configured
+        if self._provider == "cloud" and not self._api_key:
+            logger.warning(
+                "Switched to cloud provider but LLM_API_KEY is not set; "
+                "calls will likely fail"
+            )
 
         logger.info(f"Switched LLM provider from {old_provider} to {self._provider}")
 
@@ -255,14 +267,19 @@ class LLMConfig:
         }
 
 
-# Singleton
-_config = None
+# Singleton — guarded by a lock so concurrent first-calls don't each create
+# their own instance (double-checked locking pattern).
+_config: Optional[LLMConfig] = None
+_config_lock = threading.Lock()
+
 
 def get_llm_config() -> LLMConfig:
-    """Get the LLM config singleton."""
+    """Get the LLM config singleton (thread-safe)."""
     global _config
     if _config is None:
-        _config = LLMConfig()
+        with _config_lock:
+            if _config is None:
+                _config = LLMConfig()
     return _config
 
 
@@ -276,7 +293,8 @@ def reload_llm_config(env_path: Optional[str | Path] = None) -> LLMConfig:
             if _env_path.exists():
                 load_dotenv(_env_path, override=True)
                 break
-    _config = LLMConfig()
+    with _config_lock:
+        _config = LLMConfig()
     return _config
 
 

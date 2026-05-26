@@ -21,17 +21,26 @@ async function refreshGeminiNanoStatus() {
         return;
     }
 
-    const result = await checkGeminiNanoAvailability();
-    if (result.available) {
-        badge.textContent = 'Ready';
-        badge.className = 'client-llm-badge available';
-        if (statusEl) statusEl.hidden = true;
-    } else {
-        badge.textContent = 'Unavailable';
+    try {
+        const result = await checkGeminiNanoAvailability();
+        if (result.available) {
+            badge.textContent = 'Ready';
+            badge.className = 'client-llm-badge available';
+            if (statusEl) statusEl.hidden = true;
+        } else {
+            badge.textContent = 'Unavailable';
+            badge.className = 'client-llm-badge unavailable';
+            if (statusEl) {
+                statusEl.hidden = false;
+                statusEl.textContent = result.reason || 'Gemini Nano is not available in this browser.';
+            }
+        }
+    } catch (err) {
+        badge.textContent = 'Error';
         badge.className = 'client-llm-badge unavailable';
         if (statusEl) {
             statusEl.hidden = false;
-            statusEl.textContent = result.reason || 'Gemini Nano is not available in this browser.';
+            statusEl.textContent = err.message || 'Could not check Gemini Nano availability.';
         }
     }
 }
@@ -107,12 +116,19 @@ async function loadModels() {
     modelSelect.innerHTML = loadingOption;
     codingModelSelect.innerHTML = loadingOption;
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
     try {
         const baseUrl = endpointInput.value.replace(/\/$/, '');
         const headers = {};
         if (apiKeyInput?.value) headers['X-LLM-API-Key'] = apiKeyInput.value;
 
-        const modelsRes  = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`, { headers });
+        const modelsRes  = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`, {
+            headers,
+            signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
         const modelsData = await modelsRes.json();
         const models     = (modelsData.data && modelsData.data.length > 0) ? modelsData.data : [];
 
@@ -135,8 +151,11 @@ async function loadModels() {
             codingModelSelect.appendChild(makeOpt());
         });
     } catch (e) {
+        clearTimeout(timeoutId);
+        const isTimeout = e.name === 'AbortError';
         console.log('[Settings] Could not fetch models:', e);
-        const errOpt = '<option value="">Enter URL and click refresh</option>';
+        const errMsg = isTimeout ? 'Endpoint timed out — check URL and click refresh' : 'Enter URL and click refresh';
+        const errOpt = `<option value="">${errMsg}</option>`;
         modelSelect.innerHTML       = errOpt;
         codingModelSelect.innerHTML = errOpt;
     }
@@ -170,6 +189,28 @@ async function saveSettings() {
     const tempSlider        = document.getElementById('temperatureSlider');
     const maxTokInput       = document.getElementById('maxTokensInput');
     const timeoutInput      = document.getElementById('timeoutInput');
+
+    // Client-side validation
+    const tempVal = tempSlider ? parseFloat(tempSlider.value) : NaN;
+    if (tempSlider && (isNaN(tempVal) || tempVal < 0 || tempVal > 2)) {
+        showToast('Temperature must be between 0 and 2.', 'error', 'Validation');
+        return;
+    }
+    const maxTokVal = maxTokInput ? parseInt(maxTokInput.value, 10) : NaN;
+    if (maxTokInput && maxTokInput.value && (isNaN(maxTokVal) || maxTokVal < 1 || maxTokVal > 32768)) {
+        showToast('Max tokens must be between 1 and 32768.', 'error', 'Validation');
+        return;
+    }
+    const timeoutVal = timeoutInput ? parseFloat(timeoutInput.value) : NaN;
+    if (timeoutInput && timeoutInput.value && (isNaN(timeoutVal) || timeoutVal < 1 || timeoutVal > 300)) {
+        showToast('Timeout must be between 1 and 300 seconds.', 'error', 'Validation');
+        return;
+    }
+    const endpointVal = endpointInput?.value?.trim() || '';
+    if (endpointVal && !/^https?:\/\/.+/.test(endpointVal)) {
+        showToast('Endpoint must start with http:// or https://', 'error', 'Validation');
+        return;
+    }
 
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`, {

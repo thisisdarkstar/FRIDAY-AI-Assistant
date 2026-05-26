@@ -867,3 +867,72 @@ def test_windows_volume_keeps_legacy_activate_path(monkeypatch):
     assert volume.scalar == 1.0
     assert endpoint.queried_interface is endpoint_interface
     assert speaker.activate_args == ("fake-endpoint-volume-iid", 23, None)
+
+
+def test_gemini_nano_js_availability_check_handles_all_api_shapes() -> None:
+    nano_js = Path("frontend/static/js/gemini-nano.js").read_text(encoding="utf-8")
+
+    # Must support both the stable (window.LanguageModel) and legacy (window.ai) APIs
+    assert "window.LanguageModel" in nano_js
+    assert "window.ai && window.ai.languageModel" in nano_js
+    assert "window.ai.canCreateTextSession" in nano_js
+
+    # Availability check must cover all three status strings
+    assert "'readily'" in nano_js
+    assert "'available'" in nano_js
+    assert "'downloadable'" in nano_js or "'downloading'" in nano_js
+
+    # Session creation must handle both stable and legacy paths
+    assert "lm.create(opts)" in nano_js
+    assert "window.ai.createTextSession()" in nano_js
+
+
+def test_gemini_nano_js_streaming_handles_cumulative_chunks() -> None:
+    nano_js = Path("frontend/static/js/gemini-nano.js").read_text(encoding="utf-8")
+
+    # Must detect and strip cumulative prefix from streaming chunks
+    assert "chunk.startsWith(currentText)" in nano_js
+    assert "chunk.substring(currentText.length)" in nano_js
+    assert "fullText +=" in nano_js
+
+    # Non-streaming fallback must exist
+    assert "session.prompt(promptText)" in nano_js
+    assert "session.promptStreaming" in nano_js
+
+
+def test_gemini_nano_js_resets_session_on_error() -> None:
+    nano_js = Path("frontend/static/js/gemini-nano.js").read_text(encoding="utf-8")
+
+    # Session must be reset on error so the next call creates a fresh one
+    assert "_geminiSession = null;" in nano_js
+    assert "_geminiSessionSystemText = null;" in nano_js
+    assert "onError(" in nano_js
+
+
+def test_settings_js_wraps_gemini_check_in_try_catch() -> None:
+    settings_js = Path("frontend/static/js/settings.js").read_text(encoding="utf-8")
+
+    # refreshGeminiNanoStatus must have try/catch around the async availability call
+    assert "try {" in settings_js
+    assert "await checkGeminiNanoAvailability()" in settings_js
+    assert "} catch (err) {" in settings_js
+
+
+def test_settings_js_loadmodels_has_abort_controller_timeout() -> None:
+    settings_js = Path("frontend/static/js/settings.js").read_text(encoding="utf-8")
+
+    # loadModels must use AbortController so a slow LM Studio doesn't hang forever
+    assert "AbortController" in settings_js
+    assert "controller.abort()" in settings_js
+    assert "signal: controller.signal" in settings_js
+    assert "clearTimeout(timeoutId)" in settings_js
+
+
+def test_settings_js_validates_inputs_before_post() -> None:
+    settings_js = Path("frontend/static/js/settings.js").read_text(encoding="utf-8")
+
+    # saveSettings must validate numeric ranges before POSTing
+    assert "isNaN(tempVal)" in settings_js
+    assert "isNaN(maxTokVal)" in settings_js
+    assert "isNaN(timeoutVal)" in settings_js
+    assert "http:// or https://" in settings_js
