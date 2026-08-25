@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { OrbVisualizer, AssistantState } from './components/OrbVisualizer';
 import { ChatDrawer, ChatMessage } from './components/ChatDrawer';
 import { QuickActions } from './components/QuickActions';
-import { Sparkles, MessageSquare, Activity, Volume2, Mic, MicOff } from 'lucide-react';
+import { Sparkles, MessageSquare, Activity, Volume2, Mic, MicOff, Cpu } from 'lucide-react';
 
 const API_BASE = 'http://127.0.0.1:9999';
 const WS_URL = 'ws://127.0.0.1:9999/ws';
@@ -14,11 +14,15 @@ export const App: React.FC = () => {
   const [isWsConnected, setIsWsConnected] = useState(false);
   const [isVoiceActive, setIsVoiceActive] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [currentModel, setCurrentModel] = useState('qwen2.5:1.5b');
   
   const wsRef = useRef<WebSocket | null>(null);
   const recognitionRef = useRef<any>(null);
+  const isSpeakingRef = useRef<boolean>(false);
+  const lastSpokenTextRef = useRef<string>('');
+  const ttsCooldownTimerRef = useRef<any>(null);
 
-  // Initialize Speech Recognition
+  // Initialize Speech Recognition with Acoustic Echo Gating
   useEffect(() => {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -35,6 +39,12 @@ export const App: React.FC = () => {
       };
 
       recognizer.onresult = (event: any) => {
+        // Acoustic Echo Gate: If assistant is currently speaking or in cooldown, discard captured audio!
+        if (isSpeakingRef.current) {
+          console.log('[STT Gate] Discarding speaker audio feedback while assistant is speaking.');
+          return;
+        }
+
         let interim = '';
         let final = '';
 
@@ -113,7 +123,21 @@ export const App: React.FC = () => {
             const data = JSON.parse(event.data);
             const now = new Date().toLocaleTimeString();
 
-            if (data.event === 'tool_call') {
+            if (data.event === 'tts_start') {
+              isSpeakingRef.current = true;
+              clearTimeout(ttsCooldownTimerRef.current);
+              setState('speaking');
+            } else if (data.event === 'tts_end') {
+              // Add a 1.2s acoustic cooldown before unmuting STT to catch room reverb
+              ttsCooldownTimerRef.current = setTimeout(() => {
+                isSpeakingRef.current = false;
+                setState(isVoiceActive ? 'listening' : 'idle');
+              }, 1200);
+            } else if (data.event === 'model_switched') {
+              if (data.data?.model) {
+                setCurrentModel(data.data.model);
+              }
+            } else if (data.event === 'tool_call') {
               setState('thinking');
               setMessages((prev) => [
                 ...prev,
@@ -138,6 +162,9 @@ export const App: React.FC = () => {
               ]);
             } else if (data.event === 'response') {
               setState('speaking');
+              isSpeakingRef.current = true;
+              lastSpokenTextRef.current = (data.data.text || '').toLowerCase().trim();
+
               setMessages((prev) => [
                 ...prev,
                 {
@@ -147,7 +174,12 @@ export const App: React.FC = () => {
                   timestamp: now,
                 },
               ]);
-              setTimeout(() => setState(isVoiceActive ? 'listening' : 'idle'), 4000);
+
+              clearTimeout(ttsCooldownTimerRef.current);
+              ttsCooldownTimerRef.current = setTimeout(() => {
+                isSpeakingRef.current = false;
+                setState(isVoiceActive ? 'listening' : 'idle');
+              }, 3500);
             } else if (data.event === 'wake_detected') {
               setState('listening');
             }
@@ -170,11 +202,22 @@ export const App: React.FC = () => {
 
     return () => {
       clearTimeout(reconnectTimeout);
+      clearTimeout(ttsCooldownTimerRef.current);
       wsRef.current?.close();
     };
   }, [isVoiceActive]);
 
   const handleVoiceCommand = async (text: string) => {
+    // If the captured text is just an echo of the assistant's own previous response, drop it!
+    const cleanLower = text.toLowerCase().trim();
+    if (lastSpokenTextRef.current && (
+      lastSpokenTextRef.current.includes(cleanLower) ||
+      cleanLower.includes(lastSpokenTextRef.current)
+    )) {
+      console.log('[STT Echo Filter] Dropping detected assistant echo:', text);
+      return;
+    }
+
     let cleanText = text;
     // Strip wake word prefix if spoken
     if (cleanText.toLowerCase().startsWith('friday')) {
@@ -204,6 +247,7 @@ export const App: React.FC = () => {
     ]);
 
     setState('thinking');
+    isSpeakingRef.current = true; // Gate mic while processing command
 
     try {
       const endpoint = isVoice ? `${API_BASE}/api/voice/process` : `${API_BASE}/api/command`;
@@ -217,6 +261,7 @@ export const App: React.FC = () => {
 
       if (responseText) {
         setState('speaking');
+        lastSpokenTextRef.current = responseText.toLowerCase().trim();
         setMessages((prev) => [
           ...prev,
           {
@@ -227,13 +272,36 @@ export const App: React.FC = () => {
           },
         ]);
 
-        setTimeout(() => setState(isVoiceActive ? 'listening' : 'idle'), 3500);
+        clearTimeout(ttsCooldownTimerRef.current);
+        ttsCooldownTimerRef.current = setTimeout(() => {
+          isSpeakingRef.current = false;
+          setState(isVoiceActive ? 'listening' : 'idle');
+        }, 3500);
       } else {
+        isSpeakingRef.current = false;
         setState(isVoiceActive ? 'listening' : 'idle');
       }
     } catch (err) {
+      isSpeakingRef.current = false;
       setState(isVoiceActive ? 'listening' : 'idle');
       console.error('Command dispatch error:', err);
+    }
+  };
+
+  const handleModelChange = async (model: string, provider: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/models/switch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, provider }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setCurrentModel(model);
+        console.log(`[Model] Switched to ${model} (${provider})`);
+      }
+    } catch (err) {
+      console.error('Model switch error:', err);
     }
   };
 
@@ -275,6 +343,12 @@ export const App: React.FC = () => {
           {isVoiceActive ? <Mic className="w-3 h-3 text-rose-400" /> : <MicOff className="w-3 h-3" />}
           <span>{isVoiceActive ? 'MIC ACTIVE ("Friday")' : 'MIC MUTED'}</span>
         </button>
+
+        {/* Active Model Pill */}
+        <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-panel border border-slate-800 text-[11px] font-mono text-cyan-300 shadow-lg">
+          <Cpu className="w-3 h-3 text-cyan-400" />
+          <span>{currentModel}</span>
+        </div>
       </div>
 
       {/* Main Holographic HUD */}
@@ -311,6 +385,8 @@ export const App: React.FC = () => {
         onSendMessage={(txt) => handleSendMessage(txt, false)}
         isListening={isVoiceActive}
         onToggleMic={toggleMicrophone}
+        currentModel={currentModel}
+        onModelChange={handleModelChange}
       />
     </div>
   );

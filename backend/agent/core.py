@@ -60,6 +60,46 @@ class FridayAgentCore:
 
         self.tool_bridge = default_registry
 
+    def configure_model(
+        self,
+        provider: str,
+        model_name: str,
+        api_key: Optional[str] = None,
+        api_base: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Dynamically switch active LLM provider and model."""
+        self.provider = provider.lower().strip()
+        self.model_name = model_name.strip()
+
+        if self.provider == "groq":
+            groq_key = api_key or os.getenv("GROQ_API_KEY", "")
+            if not groq_key or groq_key == "your_groq_api_key_here":
+                raise ValueError("GROQ_API_KEY is required to switch to Groq provider.")
+            from groq import AsyncGroq
+            self.client = AsyncGroq(api_key=groq_key)
+            logger.info(f"Switched provider to Groq (Model: {self.model_name})")
+        else:
+            self.api_base = api_base or (
+                "http://localhost:11434/v1" if self.provider == "ollama" else "https://api.openai.com/v1"
+            )
+            self.api_key = api_key or ("ollama" if self.provider == "ollama" else os.getenv("OPENAI_API_KEY", "dummy"))
+            self.client = AsyncOpenAI(
+                base_url=self.api_base,
+                api_key=self.api_key,
+                timeout=15.0
+            )
+            logger.info(f"Switched provider to {self.provider} (Base: {self.api_base}, Model: {self.model_name})")
+
+        return self.get_model_info()
+
+    def get_model_info(self) -> Dict[str, Any]:
+        """Return information about currently active model and available providers."""
+        return {
+            "provider": self.provider,
+            "model": self.model_name,
+            "api_base": getattr(self, "api_base", "Groq Cloud API"),
+        }
+
     def _build_system_prompt(self) -> str:
         """Construct system prompt with injected user profile and preferences."""
         profile = memory_store.get_all_preferences()

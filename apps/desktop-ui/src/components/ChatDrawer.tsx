@@ -16,6 +16,8 @@ interface ChatDrawerProps {
   onSendMessage: (text: string) => void;
   isListening: boolean;
   onToggleMic: () => void;
+  currentModel?: string;
+  onModelChange?: (model: string, provider: string) => void;
 }
 
 export const ChatDrawer: React.FC<ChatDrawerProps> = ({
@@ -24,10 +26,24 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   messages,
   onSendMessage,
   isListening,
-  onToggleMic
+  onToggleMic,
+  currentModel = 'qwen2.5:1.5b',
+  onModelChange
 }) => {
   const [input, setInput] = useState('');
+  const [availableModels, setAvailableModels] = useState<any[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    fetch('http://127.0.0.1:9999/api/models')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.available_models) {
+          setAvailableModels(data.available_models);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -45,17 +61,46 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({
   return (
     <div className="fixed inset-y-4 right-4 w-96 glass-panel rounded-2xl flex flex-col z-50 border border-cyan-500/30 overflow-hidden shadow-2xl animate-in slide-in-from-right duration-300">
       {/* Header */}
-      <div className="flex items-center justify-between p-4 border-b border-slate-800/80 bg-slate-900/60">
-        <div className="flex items-center space-x-2">
-          <Terminal className="w-4 h-4 text-cyan-400" />
-          <span className="text-sm font-semibold tracking-wide text-slate-200">FRIDAY Workspace</span>
+      <div className="flex flex-col border-b border-slate-800/80 bg-slate-900/60 p-3 gap-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center space-x-2">
+            <Terminal className="w-4 h-4 text-cyan-400" />
+            <span className="text-sm font-semibold tracking-wide text-slate-200">FRIDAY Workspace</span>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-        <button
-          onClick={onClose}
-          className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
+
+        {/* Model Selector Pill */}
+        <div className="flex items-center gap-2 text-[11px] font-mono bg-slate-950/80 px-2.5 py-1.5 rounded-lg border border-slate-800">
+          <span className="text-slate-400">Model:</span>
+          <select
+            value={currentModel}
+            onChange={(e) => {
+              const selected = availableModels.find((m) => m.name === e.target.value);
+              if (selected && onModelChange) {
+                onModelChange(selected.name, selected.provider);
+              }
+            }}
+            className="bg-transparent text-cyan-300 font-semibold focus:outline-none flex-1 truncate cursor-pointer"
+          >
+            {availableModels.length > 0 ? (
+              availableModels.map((m) => (
+                <option key={m.name} value={m.name} className="bg-slate-900 text-slate-200">
+                  {m.name} ({m.provider})
+                </option>
+              ))
+            ) : (
+              <option value={currentModel} className="bg-slate-900 text-slate-200">
+                {currentModel}
+              </option>
+            )}
+          </select>
+        </div>
       </div>
 
       {/* Messages / Telemetry Stream */}

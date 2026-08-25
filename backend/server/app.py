@@ -194,7 +194,12 @@ async def process_voice_input(req: Request):
     # Speak response via TTS asynchronously
     if body.get("speak", True):
         try:
+            await ws_manager.broadcast("tts_start", {"text": response_text})
             voice_engine.speak(response_text)
+            # Estimate speech duration and broadcast tts_end
+            words_count = len(response_text.split())
+            est_duration = max(1.5, words_count * 0.35)
+            asyncio.create_task(_broadcast_tts_end(est_duration))
         except Exception as e:
             logger.error(f"Voice speech error: {e}")
 
@@ -207,6 +212,81 @@ async def process_voice_input(req: Request):
         "status": "completed",
         "tools_called": result.get("tools_called", [])
     }
+
+
+async def _broadcast_tts_end(delay: float):
+    await asyncio.sleep(delay)
+    await ws_manager.broadcast("tts_end", {})
+
+
+# --- Model Management Endpoints ---
+
+@app.get("/api/models")
+async def get_available_models():
+    """Get active model and list of discovered/supported models."""
+    from backend.agent.core import friday_agent
+    import httpx
+    
+    current_info = friday_agent.get_model_info()
+    available = [
+        {"provider": "ollama", "name": "qwen2.5:1.5b", "description": "Ultra-fast local model (default)"},
+        {"provider": "ollama", "name": "qwen2.5:7b", "description": "High capability local model"},
+        {"provider": "ollama", "name": "llama3.2:3b", "description": "Lightweight meta model"},
+        {"provider": "ollama", "name": "hermes3:8b", "description": "Hermes 3 agentic function caller"},
+        {"provider": "groq", "name": "llama-3.3-70b-versatile", "description": "Groq Cloud ultra-fast 70B (<200ms)"},
+        {"provider": "groq", "name": "openai/gpt-oss-120b", "description": "Groq OSS 120B reasoning model"},
+        {"provider": "groq", "name": "deepseek-r1-distill-llama-70b", "description": "Groq DeepSeek R1 reasoning"},
+    ]
+
+    # Dynamically check local Ollama models
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get("http://localhost:11434/api/tags")
+            if resp.status_code == 200:
+                tags_data = resp.json()
+                for m in tags_data.get("models", []):
+                    m_name = m.get("name")
+                    if m_name and not any(x["name"] == m_name for x in available):
+                        available.insert(0, {"provider": "ollama", "name": m_name, "description": "Installed Local Ollama Model"})
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "current": current_info,
+        "available_models": available
+    }
+
+
+@app.post("/api/models/switch")
+async def switch_model(req: Request):
+    """Dynamically switch active LLM provider and model."""
+    body = {}
+    try:
+        body = await req.json()
+    except Exception:
+        pass
+
+    provider = body.get("provider", "ollama")
+    model_name = body.get("model") or body.get("model_name")
+    api_key = body.get("api_key")
+    api_base = body.get("api_base")
+
+    if not model_name:
+        return {"success": False, "error": "model name is required"}
+
+    from backend.agent.core import friday_agent
+    try:
+        info = friday_agent.configure_model(
+            provider=provider,
+            model_name=model_name,
+            api_key=api_key,
+            api_base=api_base
+        )
+        await ws_manager.broadcast("model_switched", info)
+        return {"success": True, "message": f"Successfully switched to {model_name}", "model_info": info}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 @app.post("/api/voice/normalize")
