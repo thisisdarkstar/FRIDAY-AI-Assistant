@@ -336,8 +336,10 @@ async def receive_client_log(req: Request):
 @app.get("/api/settings")
 async def get_settings():
     return {
-        "llm_endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),
-        "llm_model": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
+        "llm_endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1"),
+        "llm_model": os.getenv("LLM_MODEL", "qwen2.5:1.5b"),
+        "groq_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+        "has_groq_key": bool(os.getenv("GROQ_API_KEY") and os.getenv("GROQ_API_KEY") != "your_groq_api_key_here"),
         "tts_voice": "aria",
         "has_api_key": False
     }
@@ -348,3 +350,67 @@ async def save_settings(req: Request):
     data = await req.json()
     logger.info(f"Updated settings: {data}")
     return {"success": True, "message": "Settings saved"}
+
+
+@app.get("/api/history")
+async def get_command_history(limit: int = 50):
+    """Return persistent command dialogue history from SQLite."""
+    history = memory_store.get_recent_history(limit=limit)
+    return {"success": True, "history": history}
+
+
+@app.get("/api/artifacts")
+async def get_artifacts():
+    """Return generated artifacts and session items."""
+    return {"success": True, "artifacts": []}
+
+
+@app.get("/api/models")
+async def get_available_models(url: Optional[str] = None):
+    """List or proxy available models from Ollama, Groq, or local inference."""
+    base_url = (url or os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")).rstrip("/")
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            resp = await client.get(f"{base_url}/models")
+            if resp.status_code == 200:
+                return resp.json()
+    except Exception as e:
+        logger.debug(f"Models proxy fallback: {e}")
+
+    return {
+        "data": [
+            {"id": "qwen2.5:1.5b", "name": "Qwen 2.5 1.5B (Ollama)"},
+            {"id": "qwen2.5:7b", "name": "Qwen 2.5 7B (Ollama)"},
+            {"id": "openai/gpt-oss-120b", "name": "GPT-OSS 120B (Groq)"},
+            {"id": "llama-3.3-70b-versatile", "name": "Llama 3.3 70B (Groq)"},
+            {"id": "qwen-2.5-coder-32b", "name": "Qwen 2.5 Coder 32B (Groq)"},
+        ]
+    }
+
+
+@app.get("/api/briefing")
+async def get_startup_briefing():
+    """Startup greeting and system status message."""
+    user_name = memory_store.get_preference("user_name", "Boss")
+    return {"success": True, "text": f"Welcome, {user_name}. All systems online and ready."}
+
+
+@app.get("/api/session/state")
+async def get_session_state():
+    """Return voice, interaction, and pending modal state."""
+    from backend.voice.engine import voice_engine
+    return {
+        "success": True,
+        "voice": {"listening": True, "transcription": "", "response": ""},
+        "voice_state": "speaking" if voice_engine.is_speaking else "idle",
+        "pending": None,
+        "requires_reply": False,
+        "choices": [],
+        "assistant_state": {}
+    }
+
+
+@app.post("/api/session/clear-pending")
+async def clear_pending_session():
+    return {"success": True, "cleared": True}
