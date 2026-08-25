@@ -276,3 +276,25 @@ def test_hermes_tool_call_parsing():
     assert len(extracted) == 1
     assert extracted[0]["name"] == "get_weather"
     assert extracted[0]["arguments"] == {"location": "London"}
+
+
+def test_hermes_autonomous_skill_creation(tmp_path):
+    """Test Hermes Agent autonomous skill generation and dynamic tool registration."""
+    from backend.agent.hermes_agent import HermesAgentEngine
+    from backend.tools.mcp_bridge import mcp_bridge
+    import asyncio
+    
+    engine = HermesAgentEngine(skills_path=tmp_path)
+    skill_code = """
+def calculate_cube(n: int) -> dict:
+    \"\"\"Calculate the cube of an integer.\"\"\"
+    return {"number": n, "cube": n ** 3}
+"""
+    res = asyncio.run(engine.create_new_skill("calculate_cube", skill_code, "Calculates cube of number"))
+    assert res["success"] is True
+    
+    # Verify skill is immediately registered in MCP bridge
+    assert "calculate_cube" in mcp_bridge.tools
+    tool_exec = asyncio.run(mcp_bridge.call_tool("calculate_cube", {"n": 3}))
+    assert tool_exec["success"] is True
+    assert tool_exec["result"]["cube"] == 27

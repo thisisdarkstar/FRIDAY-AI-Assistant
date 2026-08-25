@@ -530,3 +530,35 @@ async def handle_auto_debug(req: Request):
         target_file=target_file,
         max_attempts=max_attempts
     )
+
+
+@app.post("/api/hermes/create-skill")
+async def handle_hermes_create_skill(req: Request):
+    """Autonomously create, persist, and activate a new Hermes skill."""
+    from backend.agent.hermes_agent import hermes_agent
+    body = await req.json()
+    skill_name = body.get("skill_name", "")
+    code = body.get("python_code", "")
+    desc = body.get("description", "")
+    if not skill_name or not code:
+        return {"success": False, "error": "Both 'skill_name' and 'python_code' are required"}
+    return await hermes_agent.create_new_skill(skill_name, code, desc)
+
+
+@app.get("/api/hermes/skills")
+async def get_hermes_skills():
+    """List all dynamically learned skills."""
+    from backend.agent.hermes_agent import hermes_agent
+    return hermes_agent.list_learned_skills()
+
+
+@app.post("/api/hermes/goal")
+async def handle_hermes_goal(req: Request):
+    """Run Hermes multi-step autonomous goal planning and execution."""
+    from backend.agent.hermes_agent import hermes_agent
+    body = await req.json()
+    goal = body.get("goal", "")
+    max_steps = body.get("max_steps", 5)
+    if not goal:
+        return {"success": False, "error": "'goal' parameter is required"}
+    return await hermes_agent.execute_autonomous_goal(goal=goal, max_steps=max_steps)
