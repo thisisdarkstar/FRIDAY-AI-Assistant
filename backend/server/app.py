@@ -139,23 +139,49 @@ async def get_system_status():
 @app.post("/api/command")
 async def execute_command(req: CommandRequest):
     logger.info(f"Executing API command: {req.command}")
-    # Forward to agent & memory store
-    memory_store.log_interaction(role="user", content=req.command)
+    from backend.agent.core import friday_agent
     
-    # Broadcast event to any connected UI
+    memory_store.log_interaction(role="user", content=req.command)
     await ws_manager.broadcast("command_received", {"command": req.command})
     
-    response_text = f"Received and processed: {req.command}"
+    # Run agent loop
+    result = await friday_agent.run_step(req.command)
+    response_text = result.get("response", "Action completed.")
+    
     memory_store.log_interaction(role="assistant", content=response_text)
+    await ws_manager.broadcast("response", {"text": response_text, "status": "completed"})
 
     return {
-        "success": True,
+        "success": result.get("success", True),
         "query": req.command,
         "response": response_text,
         "text": response_text,
         "speech": response_text,
-        "status": "completed"
+        "status": "completed",
+        "tools_called": result.get("tools_called", [])
     }
+
+
+@app.post("/api/volume")
+async def handle_volume(req: VolumeRequest):
+    if req.level is not None:
+        res = await mcp_bridge.call_tool("set_volume", {"level": req.level})
+    elif req.action == "up":
+        res = await mcp_bridge.call_tool("change_volume", {"delta": 10})
+    elif req.action == "down":
+        res = await mcp_bridge.call_tool("change_volume", {"delta": -10})
+    else:
+        res = {"success": False, "error": "Invalid volume action"}
+    return res
+
+
+@app.post("/api/brightness")
+async def handle_brightness(req: BrightnessRequest):
+    if req.level is not None:
+        res = await mcp_bridge.call_tool("set_brightness", {"level": req.level})
+    else:
+        res = {"success": False, "error": "Invalid brightness level"}
+    return res
 
 
 @app.get("/api/memory/profile")

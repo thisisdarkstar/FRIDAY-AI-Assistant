@@ -91,8 +91,21 @@ def test_mcp_bridge_manual_registration_and_execution():
     assert result["result"] == 35
 
 
-def test_fastapi_server_endpoints():
-    """Test FastAPI health and command endpoints."""
+def test_fastapi_server_endpoints(monkeypatch):
+    """Test FastAPI health, system status, and command endpoints."""
+    from backend.agent.core import friday_agent
+    import asyncio
+    
+    # Mock the LLM run_step so test does not depend on a live external server
+    async def mock_run_step(query, history=None):
+        return {
+            "success": True,
+            "response": "The current time is 11:15 AM",
+            "tools_called": []
+        }
+        
+    monkeypatch.setattr(friday_agent, "run_step", mock_run_step)
+    
     client = TestClient(app)
     
     # Health check
@@ -110,3 +123,42 @@ def test_fastapi_server_endpoints():
     res = client.post("/api/command", json={"command": "what is the time"})
     assert res.status_code == 200
     assert res.json()["success"] is True
+    assert "11:15 AM" in res.json()["response"]
+
+
+def test_desktop_and_gui_tools():
+    """Test desktop and GUI modular tools."""
+    from backend.tools.desktop import set_volume, change_volume
+    from backend.tools.gui import get_clipboard, set_clipboard
+    
+    # Test clipboard helpers
+    set_res = set_clipboard("FRIDAY AI Renewed")
+    assert set_res["success"] is True
+    get_res = get_clipboard()
+    assert get_res["success"] is True
+    assert get_res["content"] == "FRIDAY AI Renewed"
+
+
+def test_scheduler_and_reminders():
+    """Test APScheduler timer creation and listing."""
+    from backend.tools.scheduler import assistant_scheduler
+    
+    timer_res = assistant_scheduler.set_timer("Drink water", seconds=120)
+    assert timer_res["success"] is True
+    assert "job_id" in timer_res
+    
+    jobs = assistant_scheduler.list_reminders()
+    assert any(j["id"] == timer_res["job_id"] for j in jobs)
+    
+    cancel_res = assistant_scheduler.cancel_reminder(timer_res["job_id"])
+    assert cancel_res["success"] is True
+
+
+def test_search_and_weather_tools():
+    """Test weather lookup via Open-Meteo."""
+    from backend.tools.search import get_weather
+    
+    weather = get_weather(location="London")
+    assert weather["success"] is True
+    assert "temperature_celsius" in weather
+    assert "London" in weather["location"]
