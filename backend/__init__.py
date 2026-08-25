@@ -1,7 +1,5 @@
-"""
-FRIDAY AI - Backend Package
-Open-Source Modern Multi-Agent Desktop Assistant.
-"""
+import warnings
+warnings.filterwarnings("ignore")
 
 from backend.agent.core import FridayAgentCore, friday_agent
 from backend.memory.store import MemoryStore, memory_store

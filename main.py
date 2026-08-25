@@ -7,6 +7,9 @@ Supports:
   -u : Desktop GUI Mode
 """
 
+import warnings
+warnings.filterwarnings("ignore")
+
 import argparse
 import asyncio
 import logging
