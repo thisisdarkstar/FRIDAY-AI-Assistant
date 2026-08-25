@@ -217,7 +217,8 @@
                             </div>
                             <div class="activity-tabs" role="tablist" aria-label="Activity views">
                                 <button class="activity-tab active" type="button" data-activity-tab="history" role="tab" aria-selected="true">History</button>
-                                <button class="activity-tab" type="button" data-activity-tab="artifacts" role="tab" aria-selected="false">Artifacts</button>
+                                <button class="activity-tab" type="button" data-activity-tab="coding" role="tab" aria-selected="false">💻 Coding</button>
+                                <button class="activity-tab" type="button" data-activity-tab="vision" role="tab" aria-selected="false">👁️ Vision</button>
                                 <button class="activity-tab" type="button" data-activity-tab="screenshots" role="tab" aria-selected="false">Screenshots</button>
                                 <button class="activity-tab" type="button" data-activity-tab="reminders" role="tab" aria-selected="false">Reminders <span class="tab-badge" id="remindersBadge" hidden></span></button>
                                 <button class="activity-tab" type="button" data-activity-tab="diagnostics" role="tab" aria-selected="false">Diagnostics</button>
@@ -238,17 +239,41 @@
                             </div>
                         </section>
 
-                        <section class="artifacts-section activity-view" data-activity-panel="artifacts" hidden>
+                        <!-- ── Coding Workbench ──────────────────────────── -->
+                        <section class="coding-section activity-view" data-activity-panel="coding" hidden>
                             <div class="section-header">
-                                <h3>Recent Artifacts</h3>
-                                <div class="section-actions">
-                                    <button class="icon-btn" id="refreshArtifacts" title="Refresh artifacts" aria-label="Refresh artifacts">
-                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6"></path><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"></path></svg>
-                                    </button>
+                                <h3>💻 Coding & Refactoring Workbench</h3>
+                            </div>
+                            <div class="coding-workbench-content" style="padding: 12px; display: flex; flex-direction: column; gap: 12px;">
+                                <div style="display: flex; gap: 8px;">
+                                    <input type="text" id="codingTargetFile" class="setting-input" placeholder="Target file path (e.g. main.py, tests/test_app.py)" style="flex: 1;">
+                                </div>
+                                <div>
+                                    <textarea id="codingInstruction" class="setting-input" rows="3" placeholder="What would you like the AI to implement or refactor in this file?" style="width: 100%; resize: vertical;"></textarea>
+                                </div>
+                                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                    <button class="save-btn" id="btnRefactorFile" style="flex: 1; min-width: 180px;">⚡ Refactor File</button>
+                                    <button class="save-btn" id="btnAutoDebug" style="flex: 1; min-width: 180px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); color: #f59e0b;">🧪 Run Tests & Auto-Fix</button>
+                                </div>
+                                <div class="terminal-output" style="margin-top: 8px;">
+                                    <div style="font-size: 0.8rem; color: #8a99ad; margin-bottom: 4px;">Console Output & Execution Status:</div>
+                                    <pre id="codingConsoleOutput" style="background: rgba(10, 14, 20, 0.9); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; padding: 12px; font-family: monospace; font-size: 0.85rem; max-height: 220px; overflow-y: auto; color: #39c5bb; white-space: pre-wrap;">Ready. Enter a target file and instructions to begin refactoring or automated test debugging.</pre>
                                 </div>
                             </div>
-                            <div class="artifacts-list" id="artifactsList">
-                                <p class="empty-artifacts">No artifacts yet</p>
+                        </section>
+
+                        <!-- ── Screen Vision ─────────────────────────────── -->
+                        <section class="vision-section activity-view" data-activity-panel="vision" hidden>
+                            <div class="section-header">
+                                <h3>👁️ Multimodal Screen Vision</h3>
+                            </div>
+                            <div class="vision-workbench-content" style="padding: 12px; display: flex; flex-direction: column; gap: 12px;">
+                                <div>
+                                    <input type="text" id="visionPromptInput" class="setting-input" value="Describe what is on my screen and identify any errors or active windows" placeholder="Vision prompt..." style="width: 100%;">
+                                </div>
+                                <button class="save-btn" id="btnAnalyzeScreen" style="background: rgba(57, 197, 187, 0.15); border: 1px solid rgba(57, 197, 187, 0.4); color: #39c5bb;">👁️ Capture & Analyze Current Screen</button>
+                                <div id="visionStatusText" style="font-size: 0.85rem; color: #8a99ad; display: none;">Capturing and analyzing screen...</div>
+                                <div id="visionOutputContainer" style="background: rgba(10, 14, 20, 0.7); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; padding: 14px; font-size: 0.9rem; line-height: 1.5; color: #e2e8f0; max-height: 250px; overflow-y: auto; display: none;"></div>
                             </div>
                         </section>
 
@@ -456,6 +481,7 @@
     <script defer src="{{ url_for('static', filename='js/screenshots.js') }}?v=20260510-dialog"></script>
     <script defer src="{{ url_for('static', filename='js/reminders.js') }}?v=20260510-dialog"></script>
     <script defer src="{{ url_for('static', filename='js/telemetry.js') }}?v=1.0"></script>
+    <script defer src="{{ url_for('static', filename='js/coding-workbench.js') }}?v=1.0"></script>
     <script defer src="{{ url_for('static', filename='js/bootstrap.js') }}?v=20260505-bootstrap-split"></script>
 </body>
 </html>
