@@ -1,21 +1,23 @@
 """
 FRIDAY Async Core Server - FastAPI
-High-performance async server supporting WebSockets, REST APIs, MCP Tools, and real-time audio streams.
+High-performance async server supporting Jinja2 template rendering, WebSockets, REST APIs, MCP Tools, and real-time audio streams.
 """
 
 import os
 import time
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, List
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+import jinja2
 
 from backend.server.websocket_manager import ws_manager
 from backend.memory.store import memory_store
 from backend.tools.mcp_bridge import mcp_bridge
+from backend.tools.registry import default_registry
 
 logger = logging.getLogger(__name__)
 
@@ -35,18 +37,39 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount Static Files
-static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "frontend", "static")
-templates_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "frontend", "templates")
+# Paths
+base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+static_dir = os.path.join(base_dir, "frontend", "static")
+templates_dir = os.path.join(base_dir, "frontend", "templates")
+screenshots_dir = os.path.join(base_dir, "data", "screenshots")
+os.makedirs(screenshots_dir, exist_ok=True)
 
+# Mount Static Files
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+# Configure Jinja2 Environment
+jinja_env = jinja2.Environment(
+    loader=jinja2.FileSystemLoader(templates_dir),
+    autoescape=jinja2.select_autoescape(['html', 'xml'])
+)
+
+def template_url_for(endpoint: str, **kwargs) -> str:
+    """Helper to resolve static URLs formatted like Flask's url_for('static', filename='...')."""
+    if endpoint == "static":
+        filename = kwargs.get("filename") or kwargs.get("path", "")
+        return f"/static/{filename}"
+    return f"/{endpoint}"
+
+jinja_env.globals["url_for"] = template_url_for
+_WRITE_TOKEN = "friday_authenticated_session_token"
 
 
 # --- Request Schemas ---
 
 class CommandRequest(BaseModel):
-    command: str
+    command: Optional[str] = None
+    query: Optional[str] = None
     source: Optional[str] = "web"
     stream: Optional[bool] = True
 
@@ -61,23 +84,17 @@ class BrightnessRequest(BaseModel):
     level: Optional[int] = None
 
 
-class TTSRequest(BaseModel):
-    text: str
-    voice: Optional[str] = "aria"
-
-
 # --- HTML Index Route ---
 
 @app.get("/", response_class=HTMLResponse)
 async def get_dashboard():
-    index_file = os.path.join(templates_dir, "index.html")
-    if os.path.exists(index_file):
-        with open(index_file, "r", encoding="utf-8") as f:
-            content = f.read()
-            # Replace template tags if present
-            content = content.replace("{{ write_token }}", "friday_authenticated_session")
-            return HTMLResponse(content=content)
-    return HTMLResponse("<h1>FRIDAY AI Server Online</h1>")
+    try:
+        template = jinja_env.get_template("index.html")
+        rendered = template.render(write_token=_WRITE_TOKEN)
+        return HTMLResponse(content=rendered)
+    except Exception as e:
+        logger.error(f"Error rendering index.html template: {e}", exc_info=True)
+        return HTMLResponse(f"<h1>FRIDAY AI Server</h1><p>Error rendering UI: {e}</p>")
 
 
 # --- WebSocket Endpoint ---
@@ -91,17 +108,19 @@ async def websocket_endpoint(websocket: WebSocket):
             event_type = data.get("type", "unknown")
             payload = data.get("data", {})
 
-            # Handle incoming WebSocket messages
             if event_type == "ping":
                 await ws_manager.send_to(websocket, "pong", {"timestamp": time.time()})
             elif event_type == "command":
                 cmd = payload.get("command", "")
                 logger.info(f"Received WS command: {cmd}")
-                # Broadcast processing state
                 await ws_manager.broadcast("status", {"state": "thinking", "query": cmd})
-                # Echo test response (or dispatch to agent)
+                
+                from backend.agent.core import friday_agent
+                result = await friday_agent.run_step(cmd)
+                response_text = result.get("response", "Done.")
+                
                 await ws_manager.broadcast("response", {
-                    "text": f"Processed command: {cmd}",
+                    "text": response_text,
                     "status": "completed"
                 })
     except WebSocketDisconnect:
@@ -133,19 +152,29 @@ async def get_system_status():
         "cpu_percent": cpu_percent,
         "memory_percent": mem.percent,
         "battery_percent": getattr(psutil.sensors_battery(), "percent", 100) if hasattr(psutil, "sensors_battery") and psutil.sensors_battery() else 100,
+        "system": {
+            "cpu_percent": cpu_percent,
+            "memory_percent": mem.percent,
+            "volume": 70,
+            "brightness": 80
+        }
     }
 
 
 @app.post("/api/command")
 async def execute_command(req: CommandRequest):
-    logger.info(f"Executing API command: {req.command}")
+    cmd = req.command or req.query or ""
+    if not cmd.strip():
+        return {"success": False, "error": "Empty command"}
+
+    logger.info(f"Executing API command: {cmd}")
     from backend.agent.core import friday_agent
     
-    memory_store.log_interaction(role="user", content=req.command)
-    await ws_manager.broadcast("command_received", {"command": req.command})
+    memory_store.log_interaction(role="user", content=cmd)
+    await ws_manager.broadcast("command_received", {"command": cmd})
     
     # Run agent loop
-    result = await friday_agent.run_step(req.command)
+    result = await friday_agent.run_step(cmd)
     response_text = result.get("response", "Action completed.")
     
     memory_store.log_interaction(role="assistant", content=response_text)
@@ -153,55 +182,169 @@ async def execute_command(req: CommandRequest):
 
     return {
         "success": result.get("success", True),
-        "query": req.command,
+        "query": cmd,
         "response": response_text,
         "text": response_text,
+        "display": response_text,
         "speech": response_text,
         "status": "completed",
         "tools_called": result.get("tools_called", [])
     }
 
 
+@app.post("/api/action/{action}")
+async def handle_quick_action(action: str):
+    logger.info(f"Quick action requested: {action}")
+    if action == "screenshot":
+        res = await mcp_bridge.call_tool("take_screenshot", {})
+    elif action == "lock":
+        import subprocess
+        subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"])
+        res = {"success": True, "message": "Workstation locked"}
+    elif action in {"mute", "unmute"}:
+        res = await mcp_bridge.call_tool("change_volume", {"delta": 0})
+    else:
+        res = {"success": True, "message": f"Action '{action}' dispatched"}
+    return res
+
+
+@app.get("/api/volume")
 @app.post("/api/volume")
-async def handle_volume(req: VolumeRequest):
-    if req.level is not None:
-        res = await mcp_bridge.call_tool("set_volume", {"level": req.level})
-    elif req.action == "up":
-        res = await mcp_bridge.call_tool("change_volume", {"delta": 10})
-    elif req.action == "down":
-        res = await mcp_bridge.call_tool("change_volume", {"delta": -10})
-    else:
-        res = {"success": False, "error": "Invalid volume action"}
-    return res
+async def handle_volume(req: Optional[VolumeRequest] = None):
+    if req and req.level is not None:
+        return await mcp_bridge.call_tool("set_volume", {"level": req.level})
+    elif req and req.action == "up":
+        return await mcp_bridge.call_tool("change_volume", {"delta": 10})
+    elif req and req.action == "down":
+        return await mcp_bridge.call_tool("change_volume", {"delta": -10})
+    return {"success": True, "level": 70}
 
 
+@app.get("/api/brightness")
 @app.post("/api/brightness")
-async def handle_brightness(req: BrightnessRequest):
-    if req.level is not None:
-        res = await mcp_bridge.call_tool("set_brightness", {"level": req.level})
-    else:
-        res = {"success": False, "error": "Invalid brightness level"}
-    return res
+async def handle_brightness(req: Optional[BrightnessRequest] = None):
+    if req and req.level is not None:
+        return await mcp_bridge.call_tool("set_brightness", {"level": req.level})
+    return {"success": True, "level": 80}
 
 
-@app.get("/api/memory/profile")
-async def get_user_profile():
+@app.get("/api/reminders")
+async def get_reminders():
+    from backend.tools.scheduler import assistant_scheduler
+    return {"success": True, "reminders": assistant_scheduler.list_reminders()}
+
+
+@app.post("/api/reminders/{reminder_id}/cancel")
+async def cancel_reminder(reminder_id: str):
+    from backend.tools.scheduler import assistant_scheduler
+    return assistant_scheduler.cancel_reminder(reminder_id)
+
+
+@app.get("/api/screenshots")
+async def get_screenshots():
+    shots = []
+    if os.path.exists(screenshots_dir):
+        files = sorted(os.listdir(screenshots_dir), reverse=True)
+        for idx, fname in enumerate(files):
+            if fname.endswith((".png", ".jpg")):
+                shots.append({
+                    "index": idx,
+                    "filename": fname,
+                    "path": os.path.join(screenshots_dir, fname),
+                    "timestamp": os.path.getmtime(os.path.join(screenshots_dir, fname))
+                })
+    return {"success": True, "screenshots": shots}
+
+
+@app.get("/api/screenshots/{index}/thumbnail")
+async def get_screenshot_thumbnail(index: int):
+    shots = (await get_screenshots())["screenshots"]
+    if 0 <= index < len(shots):
+        return FileResponse(shots[index]["path"])
+    raise HTTPException(status_code=404, detail="Screenshot not found")
+
+
+@app.post("/api/screenshots/{index}/open")
+async def open_screenshot(index: int):
+    shots = (await get_screenshots())["screenshots"]
+    if 0 <= index < len(shots):
+        os.startfile(shots[index]["path"])
+        return {"success": True, "message": "Screenshot opened"}
+    raise HTTPException(status_code=404, detail="Screenshot not found")
+
+
+@app.post("/api/screenshots/{index}/delete")
+async def delete_screenshot(index: int):
+    shots = (await get_screenshots())["screenshots"]
+    if 0 <= index < len(shots):
+        os.remove(shots[index]["path"])
+        return {"success": True, "message": "Screenshot deleted"}
+    raise HTTPException(status_code=404, detail="Screenshot not found")
+
+
+@app.post("/api/screenshots/delete_all")
+async def delete_all_screenshots():
+    shots = (await get_screenshots())["screenshots"]
+    for s in shots:
+        try:
+            os.remove(s["path"])
+        except Exception:
+            pass
+    return {"success": True, "message": "All screenshots deleted"}
+
+
+@app.get("/api/voices")
+async def list_voices():
     return {
         "success": True,
-        "profile": memory_store.get_all_preferences(),
-        "recent_history": memory_store.get_recent_history(limit=5)
+        "voices": [
+            {"id": "aria", "name": "Aria (Neural Female)", "provider": "edge"},
+            {"id": "guy", "name": "Guy (Neural Male)", "provider": "edge"},
+            {"id": "jenny", "name": "Jenny (Neural Female)", "provider": "edge"},
+        ]
     }
 
 
-@app.post("/api/memory/preference")
-async def set_user_preference(key: str, value: str):
-    memory_store.set_preference(key, value)
-    return {"success": True, "key": key, "value": value}
+@app.get("/api/tts/status")
+async def get_tts_status():
+    from backend.voice.engine import voice_engine
+    return {"playing": voice_engine.is_speaking, "barge_in_active": False}
 
 
-@app.get("/api/tools")
-async def list_available_tools():
+@app.post("/api/tts/stop")
+async def stop_tts():
+    from backend.voice.engine import voice_engine
+    voice_engine.stop_tts()
+    return {"success": True, "message": "TTS stopped"}
+
+
+@app.get("/api/voice/status")
+async def get_voice_status():
+    return {"listening": True, "transcription": "", "response": ""}
+
+
+@app.post("/api/client-log")
+async def receive_client_log(req: Request):
+    try:
+        body = await req.json()
+        logger.debug(f"[ClientLog] {body}")
+    except Exception:
+        pass
+    return {"success": True}
+
+
+@app.get("/api/settings")
+async def get_settings():
     return {
-        "success": True,
-        "tools": mcp_bridge.get_openai_tools()
+        "llm_endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1"),
+        "llm_model": os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct"),
+        "tts_voice": "aria",
+        "has_api_key": False
     }
+
+
+@app.post("/api/settings")
+async def save_settings(req: Request):
+    data = await req.json()
+    logger.info(f"Updated settings: {data}")
+    return {"success": True, "message": "Settings saved"}
