@@ -298,3 +298,13 @@ def calculate_cube(n: int) -> dict:
     tool_exec = asyncio.run(mcp_bridge.call_tool("calculate_cube", {"n": 3}))
     assert tool_exec["success"] is True
     assert tool_exec["result"]["cube"] == 27
+
+
+def test_crawler_tools():
+    """Test Crawl4AI / fallback scraping tool registration and schema."""
+    from backend.tools.crawler import crawl_webpage
+    from backend.tools.mcp_bridge import mcp_bridge
+    
+    assert "crawl_webpage" in mcp_bridge.tools
+    tool_def = mcp_bridge.tools["crawl_webpage"]
+    assert "url" in tool_def.input_schema["properties"]

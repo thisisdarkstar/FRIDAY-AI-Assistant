@@ -27,8 +27,6 @@ screen-brightness-control>=0.10.0
 pygetwindow>=0.0.9
 yt-dlp
 pyperclip
-flask>=3.0.0
-flask-cors>=4.0.0
 fastapi>=0.115.0
 uvicorn>=0.30.0
 websockets>=13.0
@@ -36,5 +34,6 @@ apscheduler>=3.10.0
 silero-vad>=5.1.0
 mcp>=1.0.0
 groq>=0.11.0
+crawl4ai>=0.4.0
 win10toast>=0.9
 cachetools>=5.3.0,<6.0.0
