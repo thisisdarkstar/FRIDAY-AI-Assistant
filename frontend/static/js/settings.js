@@ -1,345 +1,258 @@
 /**
- * FRIDAY settings, model catalog, and voice catalog controls.
- * Loaded after app.js so it can reuse CONFIG, apiJsonHeaders, and speakText.
+ * FRIDAY Settings, Model Catalog, Groq Cloud, and Voice Configuration.
  */
 
-// ── Gemini Nano availability ──────────────────────────────────────────────────
+// ── Provider selection toggle ──────────────────────────────────────────────────
 
-async function refreshGeminiNanoStatus() {
-    const badge = document.getElementById('geminiNanoBadge');
-    const statusEl = document.getElementById('geminiNanoStatus');
+function initProviderToggle() {
+    const providerSelect = document.getElementById('providerSelect');
+    const groqSection = document.getElementById('groqSection');
+    const localSection = document.getElementById('localLlmSection');
 
-    if (!badge) return;
+    if (!providerSelect) return;
 
-    badge.hidden = false;
-    badge.textContent = 'Checking…';
-    badge.className = 'client-llm-badge';
-
-    if (typeof checkGeminiNanoAvailability !== 'function') {
-        badge.textContent = 'N/A';
-        badge.className = 'client-llm-badge unavailable';
-        return;
+    function updateVisibility() {
+        const val = providerSelect.value;
+        if (val === 'groq') {
+            if (groqSection) groqSection.style.display = 'block';
+            if (localSection) localSection.style.display = 'none';
+        } else {
+            if (groqSection) groqSection.style.display = 'none';
+            if (localSection) localSection.style.display = 'block';
+        }
     }
 
-    try {
-        const result = await checkGeminiNanoAvailability();
-        if (result.available) {
-            badge.textContent = 'Ready';
-            badge.className = 'client-llm-badge available';
-            if (statusEl) statusEl.hidden = true;
-        } else {
-            badge.textContent = 'Unavailable';
-            badge.className = 'client-llm-badge unavailable';
-            if (statusEl) {
-                statusEl.hidden = false;
-                statusEl.textContent = result.reason || 'Gemini Nano is not available in this browser.';
-            }
+    providerSelect.addEventListener('change', updateVisibility);
+    updateVisibility();
+}
+
+// ── Update Header Provider Badge ──────────────────────────────────────────────
+
+function updateHeaderProviderBadge(provider, model) {
+    const providerText = document.getElementById('providerText');
+    const providerIcon = document.getElementById('providerIcon');
+    const providerSummary = document.getElementById('providerSummary');
+
+    if (!providerText || !providerIcon) return;
+
+    if (provider === 'groq') {
+        providerIcon.textContent = '⚡';
+        providerText.textContent = `Groq (${model || 'gpt-oss-120b'})`;
+        if (providerSummary) {
+            providerSummary.style.background = 'rgba(245, 158, 11, 0.15)';
+            providerSummary.style.color = '#f59e0b';
+            providerSummary.style.borderColor = 'rgba(245, 158, 11, 0.3)';
         }
-    } catch (err) {
-        badge.textContent = 'Error';
-        badge.className = 'client-llm-badge unavailable';
-        if (statusEl) {
-            statusEl.hidden = false;
-            statusEl.textContent = err.message || 'Could not check Gemini Nano availability.';
+    } else {
+        providerIcon.textContent = '🦙';
+        providerText.textContent = `Ollama (${model || 'qwen2.5'})`;
+        if (providerSummary) {
+            providerSummary.style.background = 'rgba(57, 197, 187, 0.15)';
+            providerSummary.style.color = '#39c5bb';
+            providerSummary.style.borderColor = 'rgba(57, 197, 187, 0.3)';
         }
     }
 }
 
-// ── Load settings ─────────────────────────────────────────────────────────────
+// ── Load Settings ─────────────────────────────────────────────────────────────
 
 async function loadSettings() {
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`);
         const data = await res.json();
 
-        // Optional client-side chat fallback
-        const clientLlmEnabled = document.getElementById('clientLlmEnabled');
-        if (clientLlmEnabled) clientLlmEnabled.checked = !!data.client_llm_enabled;
-
-        // LM Studio connection
+        const providerSelect = document.getElementById('providerSelect');
+        const groqApiKey = document.getElementById('groqApiKey');
+        const groqModelSelect = document.getElementById('groqModelSelect');
+        const groqKeyStatus = document.getElementById('groqKeyStatus');
         const endpointInput = document.getElementById('apiEndpoint');
-        const apiKeyInput   = document.getElementById('apiKey');
-        if (endpointInput && data.api_endpoint) endpointInput.value = data.api_endpoint;
+        const modelSelect = document.getElementById('modelSelect');
 
-        // Models (populated after loadModels)
-        const modelSelect        = document.getElementById('modelSelect');
-        const codingModelSelect  = document.getElementById('codingModelSelect');
-        const visionModelSelect  = document.getElementById('visionModelSelect');
-        const currentModelDiv    = document.getElementById('currentModel');
-        const currentCodingDiv   = document.getElementById('currentCodingModel');
-        const currentVisionDiv   = document.getElementById('currentVisionModel');
-
-        if (currentModelDiv && data.model_name)
-            currentModelDiv.textContent = `Current: ${data.model_name}`;
-        if (currentCodingDiv && data.coding_model)
-            currentCodingDiv.textContent = `Current: ${data.coding_model}`;
-        if (currentVisionDiv && data.vision_model)
-            currentVisionDiv.textContent = `Current: ${data.vision_model}`;
-
-        await loadModels();
-
-        if (modelSelect && data.model_name)        modelSelect.value = data.model_name;
-        if (codingModelSelect && data.coding_model) codingModelSelect.value = data.coding_model;
-        if (visionModelSelect && data.vision_model) visionModelSelect.value = data.vision_model;
-
-        // Generation
-        const tempSlider = document.getElementById('temperatureSlider');
-        const tempValue  = document.getElementById('temperatureValue');
-        if (tempSlider && data.temperature != null) {
-            tempSlider.value = data.temperature;
-            if (tempValue) tempValue.textContent = parseFloat(data.temperature).toFixed(2);
+        if (providerSelect && data.active_provider) {
+            providerSelect.value = data.active_provider;
         }
-        const maxTokInput = document.getElementById('maxTokensInput');
-        if (maxTokInput && data.max_tokens != null) maxTokInput.value = data.max_tokens;
-        const timeoutInput = document.getElementById('timeoutInput');
-        if (timeoutInput && data.timeout != null) timeoutInput.value = data.timeout;
 
-        // Language
-        const languageSelect = document.getElementById('languageSelect');
-        if (languageSelect && data.language) languageSelect.value = data.language;
+        if (groqModelSelect && data.groq_model) {
+            groqModelSelect.value = data.groq_model;
+        }
 
-        // Run Gemini Nano check silently in background
-        refreshGeminiNanoStatus();
+        if (groqKeyStatus) {
+            if (data.has_groq_key) {
+                groqKeyStatus.textContent = `Key configured: ${data.groq_api_key_preview || 'Active'}`;
+                groqKeyStatus.style.color = '#39c5bb';
+            } else {
+                groqKeyStatus.textContent = 'No Groq API key set. Paste key above to activate.';
+                groqKeyStatus.style.color = '#8a99ad';
+            }
+        }
 
-        console.log('[Settings] loaded:', data);
+        if (endpointInput && data.llm_endpoint) {
+            endpointInput.value = data.llm_endpoint;
+        }
+
+        if (modelSelect && data.llm_model) {
+            modelSelect.value = data.llm_model;
+        }
+
+        updateHeaderProviderBadge(data.active_provider, data.active_model);
+        initProviderToggle();
+
+        console.log('[Settings] Loaded:', data);
     } catch (e) {
-        console.error('[Settings] load error:', e);
+        console.error('[Settings] Load error:', e);
     }
 }
 
-// ── Load models from endpoint ─────────────────────────────────────────────────
-
-async function loadModels() {
-    const endpointInput     = document.getElementById('apiEndpoint');
-    const apiKeyInput       = document.getElementById('apiKey');
-    const modelSelect       = document.getElementById('modelSelect');
-    const codingModelSelect = document.getElementById('codingModelSelect');
-    const visionModelSelect = document.getElementById('visionModelSelect');
-
-    if (!endpointInput || !modelSelect || !codingModelSelect || !visionModelSelect) return;
-
-    const loadingOption = '<option value="">Fetching models...</option>';
-    modelSelect.innerHTML = loadingOption;
-    codingModelSelect.innerHTML = loadingOption;
-    visionModelSelect.innerHTML = loadingOption;
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
-
-    try {
-        const baseUrl = endpointInput.value.replace(/\/$/, '');
-        const headers = {};
-        if (apiKeyInput?.value) headers['X-LLM-API-Key'] = apiKeyInput.value;
-
-        const modelsRes  = await fetch(`${CONFIG.apiBase}/models?url=${encodeURIComponent(baseUrl)}`, {
-            headers,
-            signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        const modelsData = await modelsRes.json();
-        const models     = (modelsData.data && modelsData.data.length > 0) ? modelsData.data : [];
-
-        if (models.length === 0) {
-            modelSelect.innerHTML       = '<option value="">No models found</option>';
-            codingModelSelect.innerHTML = '<option value="">No models found</option>';
-            visionModelSelect.innerHTML = '<option value="">No models found</option>';
-            return;
-        }
-
-        modelSelect.innerHTML = '';
-        codingModelSelect.innerHTML = '';
-        visionModelSelect.innerHTML = '';
-        models.forEach((m) => {
-            const makeOpt = () => {
-                const opt = document.createElement('option');
-                opt.value = m.id;
-                opt.textContent = m.id;
-                return opt;
-            };
-            modelSelect.appendChild(makeOpt());
-            codingModelSelect.appendChild(makeOpt());
-            visionModelSelect.appendChild(makeOpt());
-        });
-    } catch (e) {
-        clearTimeout(timeoutId);
-        const isTimeout = e.name === 'AbortError';
-        console.log('[Settings] Could not fetch models:', e);
-        const errMsg = isTimeout ? 'Endpoint timed out — check URL and click refresh' : 'Enter URL and click refresh';
-        const errOpt = `<option value="">${errMsg}</option>`;
-        modelSelect.innerHTML       = errOpt;
-        codingModelSelect.innerHTML = errOpt;
-        visionModelSelect.innerHTML = errOpt;
-    }
-}
-
-// ── Save settings ─────────────────────────────────────────────────────────────
+// ── Save Settings ─────────────────────────────────────────────────────────────
 
 async function saveSettings() {
-    const clientLlmEnabled = document.getElementById('clientLlmEnabled')?.checked || false;
+    const providerSelect = document.getElementById('providerSelect');
+    const groqApiKey = document.getElementById('groqApiKey');
+    const groqModelSelect = document.getElementById('groqModelSelect');
+    const endpointInput = document.getElementById('apiEndpoint');
+    const modelSelect = document.getElementById('modelSelect');
+    const tempSlider = document.getElementById('temperatureSlider');
+    const maxTokInput = document.getElementById('maxTokensInput');
+    const languageSelect = document.getElementById('languageSelect');
 
-    // Block enabling Gemini Nano if it is unavailable. LM Studio remains active.
-    if (clientLlmEnabled && typeof checkGeminiNanoAvailability === 'function') {
-        const check = await checkGeminiNanoAvailability();
-        if (!check.available) {
-            showToast(
-                check.reason || 'Gemini Nano is not available in this browser.',
-                'error',
-                'Unavailable',
-            );
-            return;
-        }
-    }
+    const provider = providerSelect?.value || 'ollama';
 
-    const endpointInput     = document.getElementById('apiEndpoint');
-    const apiKeyInput       = document.getElementById('apiKey');
-    const modelSelect        = document.getElementById('modelSelect');
-    const codingModelSelect  = document.getElementById('codingModelSelect');
-    const visionModelSelect  = document.getElementById('visionModelSelect');
-    const currentModelDiv    = document.getElementById('currentModel');
-    const currentCodingDiv   = document.getElementById('currentCodingModel');
-    const currentVisionDiv   = document.getElementById('currentVisionModel');
-    const tempSlider        = document.getElementById('temperatureSlider');
-    const maxTokInput       = document.getElementById('maxTokensInput');
-    const timeoutInput      = document.getElementById('timeoutInput');
-
-    // Client-side validation
-    const tempVal = tempSlider ? parseFloat(tempSlider.value) : NaN;
-    if (tempSlider && (isNaN(tempVal) || tempVal < 0 || tempVal > 2)) {
-        showToast('Temperature must be between 0 and 2.', 'error', 'Validation');
-        return;
-    }
-    const maxTokVal = maxTokInput ? parseInt(maxTokInput.value, 10) : NaN;
-    if (maxTokInput && maxTokInput.value && (isNaN(maxTokVal) || maxTokVal < 1 || maxTokVal > 32768)) {
-        showToast('Max tokens must be between 1 and 32768.', 'error', 'Validation');
-        return;
-    }
-    const timeoutVal = timeoutInput ? parseFloat(timeoutInput.value) : NaN;
-    if (timeoutInput && timeoutInput.value && (isNaN(timeoutVal) || timeoutVal < 1 || timeoutVal > 300)) {
-        showToast('Timeout must be between 1 and 300 seconds.', 'error', 'Validation');
-        return;
-    }
-    const endpointVal = endpointInput?.value?.trim() || '';
-    if (endpointVal && !/^https?:\/\/.+/.test(endpointVal)) {
-        showToast('Endpoint must start with http:// or https://', 'error', 'Validation');
-        return;
-    }
+    const payload = {
+        llm_provider: provider,
+        groq_api_key: groqApiKey?.value?.trim() || '',
+        groq_model: groqModelSelect?.value || 'openai/gpt-oss-120b',
+        llm_endpoint: endpointInput?.value?.trim() || 'http://localhost:11434/v1',
+        llm_model: modelSelect?.value || 'qwen2.5:1.5b',
+        temperature: tempSlider ? parseFloat(tempSlider.value) : 0.7,
+        max_tokens: maxTokInput ? parseInt(maxTokInput.value, 10) : 2048,
+        language: languageSelect?.value || 'en',
+    };
 
     try {
         const res = await fetch(`${CONFIG.apiBase}/settings`, {
             method: 'POST',
             headers: apiJsonHeaders(),
-            body: JSON.stringify({
-                client_llm_enabled: clientLlmEnabled,
-                client_llm_provider: 'chrome-gemini-nano',
-                api_endpoint:  endpointInput?.value  || '',
-                api_key:       apiKeyInput?.value    || '',
-                clear_api_key: document.getElementById('clearApiKey')?.checked || false,
-                model_name:    modelSelect?.value    || '',
-                coding_model:  codingModelSelect?.value || '',
-                vision_model:  visionModelSelect?.value || '',
-                temperature:   tempSlider  ? parseFloat(tempSlider.value)  : undefined,
-                max_tokens:    maxTokInput ? parseInt(maxTokInput.value, 10) : undefined,
-                timeout:       timeoutInput ? parseFloat(timeoutInput.value) : undefined,
-                language:      document.getElementById('languageSelect')?.value || 'en',
-            }),
+            body: JSON.stringify(payload),
         });
 
         const data = await res.json();
         if (data.success) {
-            if (currentModelDiv && modelSelect?.value)
-                currentModelDiv.textContent = `Current: ${modelSelect.value}`;
-            if (currentCodingDiv && codingModelSelect?.value)
-                currentCodingDiv.textContent = `Current: ${codingModelSelect.value}`;
-            if (currentVisionDiv && visionModelSelect?.value)
-                currentVisionDiv.textContent = `Current: ${visionModelSelect.value}`;
-
-            const msg = data.runtime_reloaded
-                ? 'Settings saved and applied to runtime.'
-                : 'Settings saved successfully.';
-            showToast(msg, 'success', 'Saved');
+            showToast(data.message || 'Settings saved successfully!', 'success', 'Saved');
+            updateHeaderProviderBadge(data.active_provider, data.active_model);
+            if (groqApiKey && groqApiKey.value) {
+                groqApiKey.value = ''; // clear input after saving
+            }
+            await loadSettings();
         } else {
-            showToast(data.error || 'Save failed.', 'error', 'Error');
+            showToast(data.error || 'Failed to save settings.', 'error', 'Error');
         }
     } catch (e) {
-        console.error('[Settings] save error:', e);
+        console.error('[Settings] Save error:', e);
         showToast('Could not save settings.', 'error', 'Error');
     }
 }
 
-// ── Temperature slider live update ───────────────────────────────────────────
+// ── Test LLM Connection ───────────────────────────────────────────────────────
+
+async function initTestLlmConnection() {
+    const btn = document.getElementById('testLlmBtn');
+    const resultDiv = document.getElementById('llmTestResult');
+
+    if (!btn || !resultDiv) return;
+
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = '⏳ Testing connection...';
+        resultDiv.style.display = 'block';
+        resultDiv.style.background = 'rgba(255, 255, 255, 0.05)';
+        resultDiv.style.color = '#8a99ad';
+        resultDiv.textContent = 'Sending test request to model...';
+
+        try {
+            const res = await fetch(`${CONFIG.apiBase}/test-llm`, { method: 'POST' });
+            const data = await res.json();
+
+            if (data.success) {
+                resultDiv.style.background = 'rgba(57, 197, 187, 0.15)';
+                resultDiv.style.color = '#39c5bb';
+                resultDiv.innerHTML = `<strong>✅ Success!</strong> ${data.provider.toUpperCase()} (${data.model}) responded in <strong>${data.latency_ms}ms</strong>.<br/><em>"${data.response}"</em>`;
+            } else {
+                resultDiv.style.background = 'rgba(239, 68, 68, 0.15)';
+                resultDiv.style.color = '#ef4444';
+                resultDiv.innerHTML = `<strong>❌ Connection Failed:</strong> ${data.error || 'Could not connect.'}<br/><small>Make sure ${data.provider.toUpperCase()} is running or your API key is valid.</small>`;
+            }
+        } catch (e) {
+            resultDiv.style.background = 'rgba(239, 68, 68, 0.15)';
+            resultDiv.style.color = '#ef4444';
+            resultDiv.textContent = `❌ Error: ${e.message}`;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '⚡ Test Model Connection';
+        }
+    });
+}
+
+// ── Initialize Temperature Slider ─────────────────────────────────────────────
 
 function initTemperatureSlider() {
     const slider = document.getElementById('temperatureSlider');
-    const label  = document.getElementById('temperatureValue');
+    const label = document.getElementById('temperatureValue');
     if (!slider || !label) return;
     slider.addEventListener('input', () => {
         label.textContent = parseFloat(slider.value).toFixed(2);
     });
 }
 
-// ── Voice catalog ────────────────────────────────────────────────────────────
+// ── Voice Catalog ─────────────────────────────────────────────────────────────
 
 async function loadVoiceCatalog() {
     const voiceSelect = document.getElementById('voiceSelect');
     if (!voiceSelect) return;
 
     try {
-        const res  = await fetch(`${CONFIG.apiBase}/voices`);
+        const res = await fetch(`${CONFIG.apiBase}/voices`);
         const data = await res.json();
-        if (!data.success || !Array.isArray(data.voices)) {
-            throw new Error(data.error || 'No voices available');
-        }
-        applyVoicePhrasePolicy(data.voice_phrase_policy);
-
-        voiceSelect.innerHTML = '';
-        data.voices.forEach((voice, index) => {
-            const option     = document.createElement('option');
-            option.value     = voice.voice_id;
-            option.textContent = voice.label;
-            if (index === 0) option.selected = true;
-            voiceSelect.appendChild(option);
-        });
-
-        voiceSelect.addEventListener('change', () => {
-            localStorage.setItem('friday_voice', voiceSelect.value);
-        });
-
-        const testVoiceBtn = document.getElementById('testVoiceBtn');
-        if (testVoiceBtn) {
-            testVoiceBtn.addEventListener('click', () => {
-                speakText('Hello, this is a test of the selected voice.');
+        if (data.success && Array.isArray(data.voices)) {
+            voiceSelect.innerHTML = '';
+            data.voices.forEach((v) => {
+                const opt = document.createElement('option');
+                opt.value = v.id;
+                opt.textContent = v.name;
+                voiceSelect.appendChild(opt);
             });
         }
-
-        const savedVoice = localStorage.getItem('friday_voice');
-        if (savedVoice && data.voices.some((v) => v.voice_id === savedVoice)) {
-            voiceSelect.value = savedVoice;
-        }
-    } catch (error) {
-        console.error('[Settings] Voice catalog error:', error);
-        voiceSelect.innerHTML = '<option value="friday">FRIDAY Local</option>';
+    } catch (e) {
+        console.error('[VoiceCatalog] Load error:', e);
     }
 }
 
-function applyVoicePhrasePolicy(policy = null) {
-    if (!policy || typeof policy !== 'object') return;
-    if (Array.isArray(policy.tts_interrupt_phrases))
-        voicePhrasePolicy.ttsInterruptPhrases = new Set(policy.tts_interrupt_phrases);
-    if (Array.isArray(policy.interrupt_stop_objects))
-        voicePhrasePolicy.interruptStopObjects = new Set(policy.interrupt_stop_objects);
-    if (Array.isArray(policy.interrupt_action_prefixes))
-        voicePhrasePolicy.interruptActionPrefixes = policy.interrupt_action_prefixes.slice();
-    if (Array.isArray(policy.probable_interrupt_stems))
-        voicePhrasePolicy.probableInterruptStems = policy.probable_interrupt_stems.slice();
-}
-
-function getSelectedVoiceId() {
-    const voiceSelect = document.getElementById('voiceSelect');
-    return voiceSelect?.value || localStorage.getItem('friday_voice') || 'friday';
-}
-
-// ── Init (called by bootstrap.js DOMContentLoaded) ───────────────────────────
+// ── Bootstrap Settings ────────────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
+    loadSettings();
+    loadVoiceCatalog();
     initTemperatureSlider();
-}, { once: true });
+    initTestLlmConnection();
+
+    const saveBtn = document.getElementById('saveLlmSettings');
+    if (saveBtn) {
+        saveBtn.addEventListener('click', saveSettings);
+    }
+
+    const settingsBtn = document.getElementById('settingsBtn');
+    const settingsModal = document.getElementById('settingsModal');
+    const closeSettings = document.getElementById('closeSettings');
+
+    if (settingsBtn && settingsModal) {
+        settingsBtn.addEventListener('click', () => {
+            loadSettings();
+            settingsModal.classList.add('active');
+        });
+    }
+
+    if (closeSettings && settingsModal) {
+        closeSettings.addEventListener('click', () => {
+            settingsModal.classList.remove('active');
+        });
+    }
+});

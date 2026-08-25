@@ -32,6 +32,10 @@
                     <span class="status-dot" id="agentStatusDot" aria-hidden="true"></span>
                     <span class="status-text" id="agentStatusText">Idle</span>
                 </div>
+                <div class="provider-pill" id="providerSummary" style="background: rgba(57,197,187,0.15); color: #39c5bb; border: 1px solid rgba(57,197,187,0.3); border-radius: 9999px; padding: 4px 12px; font-size: 0.8rem; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+                    <span id="providerIcon">🦙</span>
+                    <span id="providerText">Ollama</span>
+                </div>
                 <div class="health-pill" id="healthSummary">Checking...</div>
                 <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Open settings">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -186,11 +190,19 @@
                                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 1 0 9.8 9.8Z"></path></svg>
                                 <span class="action-label">Bright -</span>
                             </button>
-                            <button class="action-btn" data-action="sleep" title="Sleep">
-                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h7l-7 7h7M14 4h6l-6 6h6"></path></svg>
-                                <span class="action-label">Sleep</span>
+                            <button class="action-btn" data-action="test_weather" title="Live Weather (Open-Meteo)">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
+                                <span class="action-label">Weather</span>
                             </button>
-                            <button class="action-btn" data-action="copy" title="Clipboard">
+                            <button class="action-btn" data-action="test_search" title="Web Search (DuckDuckGo)">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                                <span class="action-label">Search</span>
+                            </button>
+                            <button class="action-btn" data-action="test_timer" title="Quick 1-Min Timer (APScheduler)">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                                <span class="action-label">Timer</span>
+                            </button>
+                            <button class="action-btn" data-action="test_clipboard" title="Read Clipboard">
                                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></svg>
                                 <span class="action-label">Clipboard</span>
                             </button>
@@ -320,56 +332,70 @@
                 <button class="close-modal" id="closeSettings" aria-label="Close settings">&times;</button>
             </div>
             <div class="modal-body">
-                <!-- ── Optional browser local chat ────────────────────── -->
+                <!-- ── AI Provider Selection ────────────────────────── -->
                 <section class="settings-group">
-                    <h3>Optional Local Chat</h3>
+                    <h3>AI Inference Provider</h3>
                     <div class="setting-item">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="clientLlmEnabled">
-                            <span>Use Chrome Gemini Nano for casual chat when available</span>
-                            <span class="client-llm-badge" id="geminiNanoBadge" hidden>Checking…</span>
-                        </label>
-                        <p class="gemini-nano-status" id="geminiNanoStatus" hidden></p>
+                        <label for="providerSelect">Active Provider</label>
+                        <select id="providerSelect" class="setting-select">
+                            <option value="ollama">🦙 Ollama (Local Engine - http://localhost:11434/v1)</option>
+                            <option value="groq">⚡ Groq Cloud API (Ultra-Fast Inference)</option>
+                            <option value="openai">🖥️ Custom / LM Studio / OpenAI Endpoint</option>
+                        </select>
                     </div>
                 </section>
 
-                <!-- ── LM Studio connection ────────────────────────────── -->
-                <section class="settings-group" id="lmStudioSection">
-                    <h3>LM Studio</h3>
+                <!-- ── Groq Cloud Configuration ────────────────────────── -->
+                <section class="settings-group" id="groqSection">
+                    <h3>⚡ Groq Cloud Settings</h3>
+                    <div class="setting-item">
+                        <label for="groqApiKey">Groq API Key</label>
+                        <input type="password" id="groqApiKey" class="setting-input" placeholder="gsk_... (paste your Groq key here)">
+                        <div class="current-model" id="groqKeyStatus" style="font-size: 0.8rem; color: #8a99ad; margin-top: 4px;"></div>
+                    </div>
+                    <div class="setting-item">
+                        <label for="groqModelSelect">Groq Model</label>
+                        <select id="groqModelSelect" class="setting-select">
+                            <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Recommended)</option>
+                            <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
+                            <option value="qwen-2.5-coder-32b">qwen-2.5-coder-32b (Coding)</option>
+                            <option value="deepseek-r1-distill-llama-70b">deepseek-r1-distill-llama-70b (Reasoning)</option>
+                        </select>
+                    </div>
+                </section>
+
+                <!-- ── Ollama & Local Endpoint Connection ─────────────── -->
+                <section class="settings-group" id="localLlmSection">
+                    <h3>🦙 Local / Ollama Endpoint</h3>
                     <div class="setting-item">
                         <label for="apiEndpoint">Base URL</label>
                         <div class="input-with-btn">
-                            <input type="text" id="apiEndpoint" class="setting-input" placeholder="http://localhost:1234/v1">
+                            <input type="text" id="apiEndpoint" class="setting-input" placeholder="http://localhost:11434/v1">
                             <button class="icon-btn" id="refreshModels" title="Fetch models from URL" aria-label="Fetch models from URL">
                                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6"></path><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15"></path></svg>
                             </button>
                         </div>
                     </div>
                     <div class="setting-item">
-                        <label for="apiKey">API Key</label>
-                        <input type="password" id="apiKey" class="setting-input" placeholder="sk-... (leave blank for local)">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="clearApiKey">
-                            <span>Clear saved API key</span>
-                        </label>
-                    </div>
-                    <div class="setting-item">
-                        <label for="modelSelect">Brain Model</label>
+                        <label for="modelSelect">Ollama Model</label>
                         <select id="modelSelect" class="setting-select">
-                            <option value="">Enter URL and click refresh...</option>
+                            <option value="qwen2.5:1.5b">qwen2.5:1.5b</option>
+                            <option value="qwen2.5:7b">qwen2.5:7b</option>
+                            <option value="qwen2.5-coder:7b">qwen2.5-coder:7b</option>
+                            <option value="hermes3">hermes3</option>
                         </select>
                         <div class="current-model" id="currentModel"></div>
                     </div>
-                    <div class="setting-item">
-                        <label for="codingModelSelect">Coding Model</label>
-                        <select id="codingModelSelect" class="setting-select">
-                            <option value="">Enter URL and click refresh...</option>
-                        </select>
-                        <div class="current-model" id="currentCodingModel"></div>
-                    </div>
                 </section>
 
-                <!-- ── Generation ──────────────────────────────────────── -->
+                <section class="settings-group">
+                    <button type="button" class="save-btn" id="testLlmBtn" style="background: rgba(57,197,187,0.15); border: 1px solid rgba(57,197,187,0.4); color: #39c5bb; margin-bottom: 8px;">
+                        <span>⚡ Test Model Connection</span>
+                    </button>
+                    <div id="llmTestResult" style="display: none; padding: 8px 12px; border-radius: 8px; font-size: 0.85rem;"></div>
+                </section>
+
+                <!-- ── STT & Voice Language ────────────────────────────── -->
                 <section class="settings-group">
                     <h3>Language</h3>
                     <div class="setting-item">
@@ -380,9 +406,6 @@
                             <option value="es">Spanish</option>
                             <option value="fr">French</option>
                             <option value="de">German</option>
-                            <option value="zh">Chinese</option>
-                            <option value="ja">Japanese</option>
-                            <option value="ko">Korean</option>
                         </select>
                     </div>
                 </section>
@@ -398,46 +421,18 @@
                     </div>
                     <div class="setting-item">
                         <label for="maxTokensInput">Max Tokens</label>
-                        <input type="number" id="maxTokensInput" value="1500" min="100" max="8192" step="100" class="setting-input">
-                    </div>
-                    <div class="setting-item">
-                        <label for="timeoutInput">Timeout (seconds)</label>
-                        <input type="number" id="timeoutInput" value="30" min="5" max="300" class="setting-input">
-                    </div>
-                </section>
-
-                <!-- ── Vision ──────────────────────────────────────────── -->
-                <section class="settings-group">
-                    <h3>Vision</h3>
-                    <div class="setting-item">
-                        <label for="visionModelSelect">Vision Model</label>
-                        <select id="visionModelSelect" class="setting-select">
-                            <option value="">Enter URL and click refresh...</option>
-                        </select>
-                        <div class="current-model" id="currentVisionModel"></div>
+                        <input type="number" id="maxTokensInput" value="2048" min="100" max="8192" step="100" class="setting-input">
                     </div>
                 </section>
 
                 <section class="settings-group">
-                    <h3>Voice</h3>
+                    <h3>Voice Wave</h3>
                     <div class="setting-item">
                         <label for="voiceSensitivity">Voice Wave Sensitivity</label>
                         <div class="range-with-value">
                             <input type="range" id="voiceSensitivity" min="1" max="10" value="5" class="setting-range">
                             <span class="range-value" id="sensitivityValue">5</span>
                         </div>
-                    </div>
-                </section>
-
-                <section class="settings-group">
-                    <h3>Runtime</h3>
-                    <div class="setting-item">
-                        <label for="dashboardPort">Dashboard Port</label>
-                        <input type="number" id="dashboardPort" value="9999" class="setting-input" disabled>
-                    </div>
-                    <div class="setting-item">
-                        <label for="refreshInterval">Auto-refresh (ms)</label>
-                        <input type="number" id="refreshInterval" value="2000" min="1000" max="10000" step="500" class="setting-input">
                     </div>
                 </section>
             </div>

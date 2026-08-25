@@ -13,17 +13,28 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+def _get_volume_interface():
+    import comtypes
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+    from ctypes import cast, POINTER
+    from comtypes import CLSCTX_ALL
+
+    try:
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+
+    devices = AudioUtilities.GetSpeakers()
+    if hasattr(devices, "EndpointVolume"):
+        return devices.EndpointVolume
+    interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    return cast(interface, POINTER(IAudioEndpointVolume))
+
+
 def set_volume(level: int) -> Dict[str, Any]:
     """Set Windows master volume level (0-100)."""
     try:
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-        from ctypes import cast, POINTER
-        from comtypes import CLSCTX_ALL
-
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = cast(interface, POINTER(IAudioEndpointVolume))
-        
+        volume = _get_volume_interface()
         target = max(0, min(100, level)) / 100.0
         volume.SetMasterVolumeLevelScalar(target, None)
         return {"success": True, "message": f"Volume set to {level}%", "level": level}
@@ -35,14 +46,7 @@ def set_volume(level: int) -> Dict[str, Any]:
 def change_volume(delta: int) -> Dict[str, Any]:
     """Increase or decrease volume by delta (e.g., +10 or -10)."""
     try:
-        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-        from ctypes import cast, POINTER
-        from comtypes import CLSCTX_ALL
-
-        devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = cast(interface, POINTER(IAudioEndpointVolume))
-        
+        volume = _get_volume_interface()
         current = int(round(volume.GetMasterVolumeLevelScalar() * 100))
         target = max(0, min(100, current + delta))
         volume.SetMasterVolumeLevelScalar(target / 100.0, None)

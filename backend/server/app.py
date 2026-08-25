@@ -197,14 +197,34 @@ async def handle_quick_action(action: str):
     logger.info(f"Quick action requested: {action}")
     if action == "screenshot":
         res = await mcp_bridge.call_tool("take_screenshot", {})
-    elif action == "lock":
+    elif action == "lock" or action == "sleep":
         import subprocess
         subprocess.run(["rundll32.exe", "user32.dll,LockWorkStation"])
         res = {"success": True, "message": "Workstation locked"}
+    elif action == "volume_up":
+        res = await mcp_bridge.call_tool("change_volume", {"delta": 10})
+    elif action == "volume_down":
+        res = await mcp_bridge.call_tool("change_volume", {"delta": -10})
+    elif action == "brightness_up":
+        res = await mcp_bridge.call_tool("change_brightness", {"delta": 10})
+    elif action == "brightness_down":
+        res = await mcp_bridge.call_tool("change_brightness", {"delta": -10})
     elif action in {"mute", "unmute"}:
         res = await mcp_bridge.call_tool("change_volume", {"delta": 0})
+    elif action == "copy" or action == "clipboard" or action == "test_clipboard":
+        res = await mcp_bridge.call_tool("read_clipboard", {})
+    elif action == "test_weather":
+        res = await mcp_bridge.call_tool("get_weather", {"location": "London"})
+    elif action == "test_search":
+        res = await mcp_bridge.call_tool("search_web", {"query": "latest open source AI models"})
+    elif action == "test_timer":
+        res = await mcp_bridge.call_tool("set_timer", {"seconds": 60, "message": "Quick 1-Minute Timer Test"})
     else:
         res = {"success": True, "message": f"Action '{action}' dispatched"}
+    
+    # Format response text for UI
+    msg = res.get("message") or res.get("weather") or res.get("text") or str(res)
+    res["response"] = msg
     return res
 
 
@@ -335,21 +355,74 @@ async def receive_client_log(req: Request):
 
 @app.get("/api/settings")
 async def get_settings():
+    from backend.agent.core import friday_agent
+    groq_key = os.getenv("GROQ_API_KEY", "")
+    has_key = bool(groq_key and groq_key != "your_groq_api_key_here")
+    preview = f"{groq_key[:6]}...{groq_key[-4:]}" if has_key and len(groq_key) > 10 else ("Configured" if has_key else "")
+    
     return {
-        "llm_endpoint": os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1"),
-        "llm_model": os.getenv("LLM_MODEL", "qwen2.5:1.5b"),
+        "llm_provider": os.getenv("LLM_PROVIDER", friday_agent.provider),
+        "llm_endpoint": os.getenv("LLM_ENDPOINT", getattr(friday_agent, "api_base", "http://localhost:11434/v1")),
+        "llm_model": os.getenv("LLM_MODEL", friday_agent.model_name),
         "groq_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
-        "has_groq_key": bool(os.getenv("GROQ_API_KEY") and os.getenv("GROQ_API_KEY") != "your_groq_api_key_here"),
+        "groq_api_key_preview": preview,
+        "has_groq_key": has_key,
         "tts_voice": "aria",
-        "has_api_key": False
+        "active_provider": friday_agent.provider,
+        "active_model": friday_agent.model_name
     }
 
 
 @app.post("/api/settings")
 async def save_settings(req: Request):
     data = await req.json()
-    logger.info(f"Updated settings: {data}")
-    return {"success": True, "message": "Settings saved"}
+    logger.info(f"Saving settings: {data}")
+
+    if "llm_provider" in data:
+        os.environ["LLM_PROVIDER"] = data["llm_provider"]
+    if "groq_api_key" in data and data["groq_api_key"].strip():
+        os.environ["GROQ_API_KEY"] = data["groq_api_key"].strip()
+    if "groq_model" in data and data["groq_model"]:
+        os.environ["GROQ_MODEL"] = data["groq_model"]
+    if "llm_endpoint" in data and data["llm_endpoint"]:
+        os.environ["LLM_ENDPOINT"] = data["llm_endpoint"]
+    if "llm_model" in data and data["llm_model"]:
+        os.environ["LLM_MODEL"] = data["llm_model"]
+
+    # Re-initialize agent with new runtime parameters
+    from backend.agent.core import FridayAgentCore
+    import backend.agent.core as agent_mod
+    agent_mod.friday_agent = FridayAgentCore()
+
+    return {
+        "success": True,
+        "message": f"Settings saved. Active: {agent_mod.friday_agent.provider.upper()} ({agent_mod.friday_agent.model_name})",
+        "active_provider": agent_mod.friday_agent.provider,
+        "active_model": agent_mod.friday_agent.model_name
+    }
+
+
+@app.post("/api/test-llm")
+async def test_llm_connection():
+    from backend.agent.core import friday_agent
+    t0 = time.perf_counter()
+    res = await friday_agent.run_step("Say 'LLM is online and ready!'")
+    dur_ms = int((time.perf_counter() - t0) * 1000)
+    
+    if res.get("success"):
+        return {
+            "success": True,
+            "latency_ms": dur_ms,
+            "provider": friday_agent.provider,
+            "model": friday_agent.model_name,
+            "response": res.get("response", "")
+        }
+    return {
+        "success": False,
+        "error": res.get("error", "Unknown error"),
+        "provider": friday_agent.provider,
+        "latency_ms": dur_ms
+    }
 
 
 @app.get("/api/history")
