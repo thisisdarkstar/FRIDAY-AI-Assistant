@@ -487,3 +487,43 @@ async def get_session_state():
 @app.post("/api/session/clear-pending")
 async def clear_pending_session():
     return {"success": True, "cleared": True}
+
+
+@app.post("/api/screen/analyze")
+async def handle_screen_analysis(req: Request):
+    """Analyze current desktop screen using Vision LLM."""
+    from backend.tools.vision import analyze_screen
+    body = {}
+    try:
+        body = await req.json()
+    except Exception:
+        pass
+    prompt = body.get("prompt", "Describe what is on the screen and identify any errors or key UI elements")
+    return await analyze_screen(prompt=prompt)
+
+
+@app.post("/api/code/refactor")
+async def handle_code_refactor(req: Request):
+    """Refactor or update a code file via Autonomous Coding Engine."""
+    from backend.agent.coder import coding_engine
+    body = await req.json()
+    file_path = body.get("file_path", "")
+    instruction = body.get("instruction", "")
+    if not file_path or not instruction:
+        return {"success": False, "error": "Both 'file_path' and 'instruction' are required"}
+    return await coding_engine.refactor_file(file_path, instruction)
+
+
+@app.post("/api/code/auto-debug")
+async def handle_auto_debug(req: Request):
+    """Run test suite and iteratively patch target code file until tests pass."""
+    from backend.agent.coder import coding_engine
+    body = await req.json()
+    test_cmd = body.get("test_command", "pytest")
+    target_file = body.get("target_file")
+    max_attempts = body.get("max_attempts", 3)
+    return await coding_engine.run_test_and_debug_loop(
+        test_command=test_cmd,
+        target_file=target_file,
+        max_attempts=max_attempts
+    )

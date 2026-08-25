@@ -213,3 +213,39 @@ def test_application_and_window_tools():
     win_res = list_windows()
     assert "success" in win_res
     assert isinstance(win_res.get("windows", []), list)
+
+
+def test_vision_screen_capture():
+    """Test screen capture base64 generation for vision models."""
+    from backend.tools.vision import capture_screen_base64
+    
+    b64_str = capture_screen_base64(max_dimension=400)
+    assert isinstance(b64_str, str)
+    assert len(b64_str) > 100
+
+
+def test_autonomous_coding_engine_refactor(tmp_path, monkeypatch):
+    """Test autonomous coding engine file refactoring."""
+    from backend.agent.coder import coding_engine
+    from backend.agent.core import friday_agent
+    import asyncio
+    
+    # Mock LLM response with a code block
+    async def mock_run_step(prompt, history=None):
+        return {
+            "success": True,
+            "response": "```python\ndef add(x, y):\n    return x + y\n```"
+        }
+        
+    monkeypatch.setattr(friday_agent, "run_step", mock_run_step)
+    
+    code_file = str(tmp_path / "math_utils.py")
+    with open(code_file, "w") as f:
+        f.write("# empty file")
+        
+    result = asyncio.run(coding_engine.refactor_file(code_file, "Implement add function"))
+    assert result["success"] is True
+    
+    with open(code_file, "r") as f:
+        content = f.read()
+    assert "def add(x, y):" in content
