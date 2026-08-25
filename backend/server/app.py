@@ -453,11 +453,14 @@ async def get_available_models(url: Optional[str] = None):
 
     return {
         "data": [
+            {"id": "hermes3:latest", "name": "Hermes 3 Llama 3.1 8B (Ollama)"},
+            {"id": "hermes3:70b", "name": "Hermes 3 Llama 3.1 70B (Ollama)"},
             {"id": "qwen2.5:1.5b", "name": "Qwen 2.5 1.5B (Ollama)"},
             {"id": "qwen2.5:7b", "name": "Qwen 2.5 7B (Ollama)"},
             {"id": "openai/gpt-oss-120b", "name": "GPT-OSS 120B (Groq)"},
             {"id": "llama-3.3-70b-versatile", "name": "Llama 3.3 70B (Groq)"},
             {"id": "qwen-2.5-coder-32b", "name": "Qwen 2.5 Coder 32B (Groq)"},
+            {"id": "deepseek-r1-distill-llama-70b", "name": "DeepSeek R1 Distill 70B (Groq)"},
         ]
     }
 

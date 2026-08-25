@@ -77,6 +77,43 @@ GUIDELINES:
 3. If the user asks you to remember or save personal information, use the memory store or profile tools.
 """
 
+    def _parse_tool_calls(self, message: Any) -> List[Dict[str, Any]]:
+        """Extract tool calls from either standard OpenAI tool_calls structure or Hermes 3 XML format."""
+        calls = []
+        
+        # 1. Native OpenAI / Ollama structured tool_calls
+        if getattr(message, "tool_calls", None):
+            for tc in message.tool_calls:
+                try:
+                    fn_args = json.loads(tc.function.arguments or "{}")
+                except Exception:
+                    fn_args = {}
+                calls.append({
+                    "id": getattr(tc, "id", "call_default"),
+                    "name": tc.function.name,
+                    "arguments": fn_args
+                })
+            return calls
+
+        content = getattr(message, "content", "") or ""
+
+        # 2. Hermes 3 XML format: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
+        if "<tool_call>" in content and "</tool_call>" in content:
+            import re
+            matches = re.findall(r"<tool_call>(.*?)</tool_call>", content, re.DOTALL)
+            for i, match in enumerate(matches):
+                try:
+                    parsed = json.loads(match.strip())
+                    calls.append({
+                        "id": f"call_hermes_{i}",
+                        "name": parsed.get("name", ""),
+                        "arguments": parsed.get("arguments", {})
+                    })
+                except Exception as e:
+                    logger.debug(f"Failed to parse Hermes tool_call XML: {e}")
+
+        return calls
+
     async def run_step(self, user_query: str, history: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
         """Execute a single query with tool resolution."""
         messages: List[Dict[str, Any]] = [
@@ -105,13 +142,14 @@ GUIDELINES:
             choice = response.choices[0]
             message = choice.message
 
-            # 2. Check for Tool Calls
-            if getattr(message, "tool_calls", None):
+            # 2. Check for Tool Calls (Standard or Hermes 3 format)
+            extracted_calls = self._parse_tool_calls(message)
+            if extracted_calls:
                 messages.append(message)
                 executed_tools = []
-                for tool_call in message.tool_calls:
-                    fn_name = tool_call.function.name
-                    fn_args = json.loads(tool_call.function.arguments or "{}")
+                for tool_call in extracted_calls:
+                    fn_name = tool_call["name"]
+                    fn_args = tool_call["arguments"]
                     logger.info(f"Agent executing tool: {fn_name} with args {fn_args}")
 
                     # Broadcast tool execution start over WebSocket
@@ -133,7 +171,7 @@ GUIDELINES:
 
                     messages.append({
                         "role": "tool",
-                        "tool_call_id": tool_call.id,
+                        "tool_call_id": tool_call["id"],
                         "name": fn_name,
                         "content": json.dumps(tool_res)
                     })

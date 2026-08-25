@@ -260,3 +260,19 @@ def test_system_health_diagnostics():
     assert "diagnostics" in res
     assert "python_version" in res["diagnostics"]
     assert "status" in res["diagnostics"]
+
+
+def test_hermes_tool_call_parsing():
+    """Test Hermes 3 XML format parsing in FridayAgentCore."""
+    from backend.agent.core import friday_agent
+    from unittest.mock import MagicMock
+    
+    # Mock message with Hermes 3 <tool_call> XML tags
+    hermes_msg = MagicMock()
+    hermes_msg.tool_calls = None
+    hermes_msg.content = '<tool_call>\n{"name": "get_weather", "arguments": {"location": "London"}}\n</tool_call>'
+    
+    extracted = friday_agent._parse_tool_calls(hermes_msg)
+    assert len(extracted) == 1
+    assert extracted[0]["name"] == "get_weather"
+    assert extracted[0]["arguments"] == {"location": "London"}
