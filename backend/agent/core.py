@@ -1,6 +1,10 @@
 """
 FRIDAY Async Agent Core
-Multi-turn agentic loop with local LLM inference (Nous Hermes / Qwen 2.5), MCP tool calling, and memory injection.
+Multi-turn agentic loop supporting:
+- Ollama (default local endpoint: http://localhost:11434/v1)
+- Groq Cloud API (ultra-fast inference: openai/gpt-oss-120b, llama-3.3-70b-versatile, etc.)
+- OpenAI / LM Studio / Local OpenAI-compatible endpoints
+- Model Context Protocol (MCP) tool execution & SQLite persistent memory injection
 """
 
 import json
@@ -17,22 +21,42 @@ logger = logging.getLogger(__name__)
 
 
 class FridayAgentCore:
-    """Next-gen async agent core with structured tool execution and persistent memory."""
+    """Next-gen async agent core supporting Ollama, Groq, and OpenAI-compatible inference."""
 
     def __init__(
         self,
+        provider: Optional[str] = None,
         api_base: Optional[str] = None,
         api_key: Optional[str] = None,
         model_name: Optional[str] = None,
     ):
-        self.api_base = api_base or os.getenv("LLM_ENDPOINT", "http://localhost:1234/v1")
-        self.api_key = api_key or os.getenv("LLM_API_KEY", "not-needed")
-        self.model_name = model_name or os.getenv("LLM_MODEL", "qwen2.5-1.5b-instruct")
-        
-        self.client = AsyncOpenAI(
-            base_url=self.api_base,
-            api_key=self.api_key,
-        )
+        self.provider = (provider or os.getenv("LLM_PROVIDER", "ollama")).lower().strip()
+        self.groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+
+        # Check if provider should be Groq
+        if self.provider == "groq" or (self.groq_api_key and self.groq_api_key != "your_groq_api_key_here" and not api_base):
+            self.provider = "groq"
+            try:
+                from groq import AsyncGroq
+                self.client = AsyncGroq(api_key=self.groq_api_key)
+                self.model_name = model_name or os.getenv("GROQ_MODEL", os.getenv("LLM_MODEL", "openai/gpt-oss-120b"))
+                logger.info(f"Initialized Groq client with model '{self.model_name}'")
+            except Exception as e:
+                logger.warning(f"Failed to initialize Groq client ({e}), falling back to OpenAI/Ollama.")
+                self.provider = "ollama"
+
+        if self.provider != "groq":
+            # Default to Ollama (http://localhost:11434/v1)
+            self.api_base = api_base or os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
+            self.api_key = api_key or os.getenv("LLM_API_KEY", "ollama")
+            self.model_name = model_name or os.getenv("LLM_MODEL", "qwen2.5:1.5b")
+            
+            self.client = AsyncOpenAI(
+                base_url=self.api_base,
+                api_key=self.api_key,
+            )
+            logger.info(f"Initialized OpenAI-compatible client (Provider: {self.provider}, Base: {self.api_base}, Model: {self.model_name})")
+
         self.tool_bridge = default_registry
 
     def _build_system_prompt(self) -> str:
@@ -58,7 +82,6 @@ GUIDELINES:
             {"role": "system", "content": self._build_system_prompt()}
         ]
         
-        # Add conversation history
         if history:
             messages.extend(history)
             
@@ -68,25 +91,30 @@ GUIDELINES:
         
         try:
             # 1. Initial LLM Call with Tool Definitions
-            response = await self.client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                tools=tools if tools else None,
-                tool_choice="auto" if tools else None,
-                temperature=0.3,
-            )
+            create_params: Dict[str, Any] = {
+                "model": self.model_name,
+                "messages": messages,
+                "temperature": 0.3,
+            }
+            if tools:
+                create_params["tools"] = tools
+                create_params["tool_choice"] = "auto"
+
+            response = await self.client.chat.completions.create(**create_params)
             choice = response.choices[0]
             message = choice.message
 
             # 2. Check for Tool Calls
-            if message.tool_calls:
+            if getattr(message, "tool_calls", None):
                 messages.append(message)
+                executed_tools = []
                 for tool_call in message.tool_calls:
                     fn_name = tool_call.function.name
                     fn_args = json.loads(tool_call.function.arguments or "{}")
                     logger.info(f"Agent executing tool: {fn_name} with args {fn_args}")
 
                     tool_res = await self.tool_bridge.call_tool(fn_name, fn_args)
+                    executed_tools.append(fn_name)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call.id,
@@ -101,19 +129,22 @@ GUIDELINES:
                     temperature=0.3,
                 )
                 final_text = followup.choices[0].message.content or ""
-                return {"success": True, "response": final_text, "tools_called": [tc.function.name for tc in message.tool_calls]}
+                return {"success": True, "response": final_text, "tools_called": executed_tools}
 
             return {"success": True, "response": message.content or "", "tools_called": []}
 
         except Exception as e:
-            logger.error(f"Agent execution error: {e}", exc_info=True)
-            return {"success": False, "error": str(e), "response": f"I encountered an issue: {e}"}
+            logger.error(f"Agent execution error ({self.provider}): {e}", exc_info=True)
+            return {
+                "success": False,
+                "error": str(e),
+                "response": f"I encountered an issue connecting to the model ({self.provider}): {e}"
+            }
 
     async def stream_response(self, user_query: str) -> AsyncGenerator[str, None]:
         """Stream response chunks asynchronously for real-time voice and UI output."""
         res = await self.run_step(user_query)
         full_text = res.get("response", "")
-        # Yield in sentence-like chunks
         for chunk in full_text.split(". "):
             if chunk:
                 yield (chunk + ". ").strip()

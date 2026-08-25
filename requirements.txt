@@ -35,5 +35,6 @@ websockets>=13.0
 apscheduler>=3.10.0
 silero-vad>=5.1.0
 mcp>=1.0.0
+groq>=0.11.0
 win10toast>=0.9
 cachetools>=5.3.0,<6.0.0
