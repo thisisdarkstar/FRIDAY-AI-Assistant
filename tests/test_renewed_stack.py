@@ -249,3 +249,14 @@ def test_autonomous_coding_engine_refactor(tmp_path, monkeypatch):
     with open(code_file, "r") as f:
         content = f.read()
     assert "def add(x, y):" in content
+
+
+def test_system_health_diagnostics():
+    """Test pre-flight system diagnostics."""
+    from backend.tools.health import run_system_health_check
+    
+    res = run_system_health_check()
+    assert res["success"] is True
+    assert "diagnostics" in res
+    assert "python_version" in res["diagnostics"]
+    assert "status" in res["diagnostics"]

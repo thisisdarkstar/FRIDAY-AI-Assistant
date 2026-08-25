@@ -15,6 +15,7 @@ from backend.tools.coding import register_coding_tools
 from backend.tools.apps import register_app_tools
 from backend.tools.vision import register_vision_tools
 from backend.agent.coder import register_coding_workflow_tools
+from backend.tools.health import register_health_tools
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ def init_tool_registry(bridge: MCPBridge = mcp_bridge) -> MCPBridge:
     register_app_tools(bridge)
     register_vision_tools(bridge)
     register_coding_workflow_tools(bridge)
+    register_health_tools(bridge)
     logger.info(f"Tool registry initialized with {len(bridge.tools)} tools.")
     return bridge
 
