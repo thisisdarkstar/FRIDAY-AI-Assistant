@@ -356,3 +356,27 @@ def test_vector_memory_store(tmp_path):
         results = vstore.search_semantic("What code editor preferences does the user have?", limit=2)
         assert len(results) > 0
         assert "dark mode" in results[0]["text"]
+
+
+def test_streaming_voice_pipeline():
+    """Test sentence stream aggregation and streaming voice pipeline."""
+    from backend.voice.streaming_pipeline import SentenceStreamAggregator, streaming_voice_pipeline
+    import asyncio
+
+    # Test sentence boundary chunking
+    aggregator = SentenceStreamAggregator(min_chunk_words=2)
+    tokens = ["Hello ", "there! ", "This ", "is ", "a ", "test ", "of ", "streaming. ", "How ", "are ", "you?"]
+    chunks = []
+    for t in tokens:
+        chunks.extend(aggregator.process_token(t))
+    remaining = aggregator.flush()
+    if remaining:
+        chunks.append(remaining)
+
+    assert len(chunks) >= 2
+    assert "Hello there!" in chunks[0]
+
+    # Test pipeline barge-in interrupt
+    streaming_voice_pipeline.is_playing = True
+    streaming_voice_pipeline.interrupt()
+    assert streaming_voice_pipeline.interrupted is True
