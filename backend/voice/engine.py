@@ -1,6 +1,6 @@
 """
-FRIDAY Voice Pipeline Engine
-End-to-end real-time voice loop: Audio Capture -> Silero VAD v5 -> faster-whisper STT -> Agent -> TTS with Barge-In.
+FRIDAY Full-Duplex Voice Pipeline Engine
+Coordinates continuous Wake Word detection ("Friday") -> Silero VAD v5 chunking -> faster-whisper STT -> Agent -> Kokoro-82M TTS with instant Barge-In.
 """
 
 import asyncio
@@ -12,13 +12,19 @@ import numpy as np
 from typing import Callable, Optional
 
 from backend.voice.vad import SileroVoiceDetector
+from backend.voice.wake_word import FridayWakeWordDetector
+from backend.voice.kokoro_tts import kokoro_tts
 from backend.agent.core import friday_agent
 
 logger = logging.getLogger(__name__)
 
 
 class VoicePipelineEngine:
-    """Orchestrates real-time microphone listening, VAD, STT, and TTS with barge-in support."""
+    """
+    Full-duplex voice pipeline coordinator.
+    Listens for 'Friday' wake word, records speech with VAD, transcribes via faster-whisper,
+    and speaks via Kokoro-82M TTS with immediate barge-in interruption on user speech.
+    """
 
     def __init__(
         self,
@@ -29,6 +35,11 @@ class VoicePipelineEngine:
     ):
         self.sample_rate = sample_rate
         self.vad = SileroVoiceDetector(sample_rate=self.sample_rate)
+        self.wake_detector = FridayWakeWordDetector(
+            wake_words=["hey_friday", "friday"],
+            threshold=0.5,
+            on_wake_callback=self.on_wake_word_triggered
+        )
         self.whisper_model_size = whisper_model_size
         self.device = device
         self.compute_type = compute_type
@@ -36,6 +47,7 @@ class VoicePipelineEngine:
         self.stt_model = None
         self.is_running = False
         self.is_speaking = False
+        self.is_listening_for_command = False
         self._audio_stream = None
 
     def _init_stt(self) -> None:
@@ -53,6 +65,12 @@ class VoicePipelineEngine:
             except Exception as e:
                 logger.error(f"Failed to load faster-whisper: {e}")
 
+    def on_wake_word_triggered(self) -> None:
+        """Invoked when 'Friday' or 'Hey Friday' is detected."""
+        logger.info("[Wake Word] 'Friday' detected! Activating active listening mode.")
+        self.is_listening_for_command = True
+        self.stop_tts()
+
     def on_barge_in(self) -> None:
         """Called immediately when user voice onset is detected while assistant is speaking."""
         if self.is_speaking:
@@ -60,53 +78,18 @@ class VoicePipelineEngine:
             self.stop_tts()
 
     def stop_tts(self) -> None:
-        """Interrupt and stop any active audio playback."""
+        """Interrupt and stop any active audio playback instantly."""
         self.is_speaking = False
-        try:
-            import pygame
-            if pygame.mixer.get_init():
-                pygame.mixer.music.stop()
-        except Exception:
-            pass
+        kokoro_tts.interrupt()
 
-    def speak(self, text: str) -> None:
-        """Synthesize and play audio response."""
+    def speak(self, text: str, voice: Optional[str] = None) -> None:
+        """Synthesize and play audio response using Kokoro-82M / Edge-TTS."""
         if not text.strip():
             return
         self.is_speaking = True
-        logger.info(f"Speaking: '{text}'")
-        try:
-            # Try edge-tts or piper fallback
-            import edge_tts
-            import tempfile
-            import pygame
-
-            async def _generate_audio():
-                communicate = edge_tts.Communicate(text, "en-US-AriaNeural")
-                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
-                    tmp_path = f.name
-                await communicate.save(tmp_path)
-                return tmp_path
-
-            tmp_audio = asyncio.run(_generate_audio())
-            
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-                
-            pygame.mixer.music.load(tmp_audio)
-            pygame.mixer.music.play()
-            
-            while pygame.mixer.music.get_busy() and self.is_speaking:
-                time.sleep(0.05)
-                
-            try:
-                os.remove(tmp_audio)
-            except Exception:
-                pass
-        except Exception as e:
-            logger.error(f"TTS playback error: {e}")
-        finally:
-            self.is_speaking = False
+        logger.info(f"FRIDAY Speaking: '{text}'")
+        kokoro_tts.speak_sync(text, voice=voice)
+        self.is_speaking = False
 
     def transcribe_chunk(self, pcm_audio: np.ndarray) -> str:
         """Transcribe PCM audio buffer into text using faster-whisper."""
@@ -114,7 +97,6 @@ class VoicePipelineEngine:
         if self.stt_model is None:
             return ""
         try:
-            # Convert int16 -> float32 normalized
             if pcm_audio.dtype == np.int16:
                 audio_float = pcm_audio.astype(np.float32) / 32768.0
             else:
@@ -131,6 +113,35 @@ class VoicePipelineEngine:
         except Exception as e:
             logger.error(f"STT transcription error: {e}")
             return ""
+
+    def process_audio_stream_chunk(self, audio_chunk_16k: np.ndarray) -> Optional[str]:
+        """
+        Process incoming live 16kHz audio chunk through the full duplex pipeline:
+        1. Check Barge-In (interrupt speech if user speaks).
+        2. Check Wake Word if idle.
+        3. Buffer command audio via VAD and transcribe when silence occurs.
+        """
+        # 1. Barge-In check
+        is_speech = self.vad.is_speech_chunk(audio_chunk_16k)
+        if is_speech and self.is_speaking:
+            self.on_barge_in()
+
+        # 2. Wake word detection
+        if not self.is_listening_for_command:
+            wake_hit = self.wake_detector.process_audio_frame(audio_chunk_16k)
+            if wake_hit:
+                self.is_listening_for_command = True
+            return None
+
+        # 3. Active speech capture
+        complete_phrase = self.vad.feed_audio_chunk(audio_chunk_16k)
+        if complete_phrase is not None:
+            self.is_listening_for_command = False
+            text = self.transcribe_chunk(complete_phrase)
+            logger.info(f"User Transcribed: '{text}'")
+            return text
+
+        return None
 
 
 # Global voice engine instance

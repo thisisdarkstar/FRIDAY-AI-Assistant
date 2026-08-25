@@ -117,7 +117,7 @@ class MemoryStore:
     # --- Facts & Episodic Memory ---
 
     def add_fact(self, content: str, category: str = "general", metadata: Optional[Dict[str, Any]] = None) -> int:
-        """Store an episodic memory or learned fact."""
+        """Store an episodic memory or learned fact with hybrid vector indexing."""
         now = datetime.now(timezone.utc).isoformat()
         meta_str = json.dumps(metadata or {})
         with self._get_connection() as conn:
@@ -132,11 +132,21 @@ class MemoryStore:
                 VALUES (?, ?, ?)
             """, (content, category, fact_id))
             conn.commit()
-            return fact_id
+
+        # Also index in LanceDB vector store
+        try:
+            from backend.memory.vector_store import vector_store
+            vector_store.add_memory(str(fact_id), content, category)
+        except Exception as e:
+            logger.debug(f"LanceDB indexing note: {e}")
+
+        return fact_id
 
     def search_memories(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
-        """Search memories using Full-Text Search ranking."""
-        results = []
+        """Search memories using Hybrid Search (SQLite FTS5 + LanceDB Vector Cosine Similarity)."""
+        results_map = {}
+        
+        # 1. Full-Text Search
         with self._get_connection() as conn:
             try:
                 rows = conn.cursor().execute("""
@@ -148,15 +158,17 @@ class MemoryStore:
                     LIMIT ?
                 """, (query, limit)).fetchall()
                 for r in rows:
-                    results.append({
+                    item = {
                         "id": r["id"],
                         "category": r["category"],
                         "content": r["content"],
-                        "created_at": r["created_at"]
-                    })
-            except Exception as e:
-                logger.debug(f"FTS search error fallback to LIKE: {e}")
-                # Fallback to LIKE
+                        "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
+                        "created_at": r["created_at"],
+                        "source": "fts5"
+                    }
+                    results_map[r["id"]] = item
+            except sqlite3.OperationalError:
+                # If MATCH syntax fails, fallback to LIKE
                 rows = conn.cursor().execute("""
                     SELECT id, category, content, metadata, created_at
                     FROM facts
@@ -164,13 +176,34 @@ class MemoryStore:
                     LIMIT ?
                 """, (f"%{query}%", limit)).fetchall()
                 for r in rows:
-                    results.append({
+                    item = {
                         "id": r["id"],
                         "category": r["category"],
                         "content": r["content"],
-                        "created_at": r["created_at"]
-                    })
-        return results
+                        "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
+                        "created_at": r["created_at"],
+                        "source": "like"
+                    }
+                    results_map[r["id"]] = item
+
+        # 2. Dense Vector Semantic Search
+        try:
+            from backend.memory.vector_store import vector_store
+            semantic_results = vector_store.search_semantic(query, limit=limit)
+            for s in semantic_results:
+                sid = s.get("id")
+                if sid and sid not in results_map:
+                    results_map[sid] = {
+                        "id": sid,
+                        "category": s.get("category", "general"),
+                        "content": s.get("text", ""),
+                        "score": s.get("score"),
+                        "source": "vector"
+                    }
+        except Exception as e:
+            logger.debug(f"Vector search note: {e}")
+
+        return list(results_map.values())[:limit]
 
     # --- Conversation History ---
 

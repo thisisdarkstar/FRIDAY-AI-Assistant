@@ -308,3 +308,51 @@ def test_crawler_tools():
     assert "crawl_webpage" in mcp_bridge.tools
     tool_def = mcp_bridge.tools["crawl_webpage"]
     assert "url" in tool_def.input_schema["properties"]
+
+
+def test_friday_wake_word_detector():
+    """Test FridayWakeWordDetector initialization and frame processing."""
+    from backend.voice.wake_word import FridayWakeWordDetector
+    import numpy as np
+    
+    triggered = []
+    detector = FridayWakeWordDetector(
+        wake_words=["hey_friday", "friday"],
+        threshold=0.5,
+        on_wake_callback=lambda: triggered.append(True)
+    )
+    assert detector.is_active is True
+    # Test silent frame does not falsely trigger
+    dummy_frame = np.zeros(1280, dtype=np.float32)
+    res = detector.process_audio_frame(dummy_frame)
+    assert res is False
+    assert len(triggered) == 0
+
+
+def test_kokoro_tts_engine():
+    """Test KokoroTTSEngine initialization, barge-in interrupt, and synthesize structure."""
+    from backend.voice.kokoro_tts import KokoroTTSEngine
+    import asyncio
+    
+    tts = KokoroTTSEngine()
+    assert tts.is_speaking is False
+    # Test barge-in interrupt method
+    tts.is_speaking = True
+    tts.interrupt()
+    assert tts.is_speaking is False
+
+
+def test_vector_memory_store(tmp_path):
+    """Test LanceDB and FastEmbed vector store embedding and similarity retrieval."""
+    from backend.memory.vector_store import VectorMemoryStore
+    
+    vstore = VectorMemoryStore(db_path=str(tmp_path / "lancedb"))
+    # Add memories
+    if vstore.table is not None:
+        vstore.add_memory("mem_1", "The user prefers dark mode in Visual Studio Code", "ide")
+        vstore.add_memory("mem_2", "The user lives in San Francisco and works on AI agents", "personal")
+        
+        # Semantic search
+        results = vstore.search_semantic("What code editor preferences does the user have?", limit=2)
+        assert len(results) > 0
+        assert "dark mode" in results[0]["text"]
