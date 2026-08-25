@@ -114,8 +114,23 @@ GUIDELINES:
                     fn_args = json.loads(tool_call.function.arguments or "{}")
                     logger.info(f"Agent executing tool: {fn_name} with args {fn_args}")
 
+                    # Broadcast tool execution start over WebSocket
+                    try:
+                        from backend.server.websocket_manager import ws_manager
+                        await ws_manager.broadcast("tool_call", {"tool": fn_name, "arguments": fn_args})
+                    except Exception:
+                        pass
+
                     tool_res = await self.tool_bridge.call_tool(fn_name, fn_args)
                     executed_tools.append(fn_name)
+
+                    # Broadcast tool execution completion
+                    try:
+                        from backend.server.websocket_manager import ws_manager
+                        await ws_manager.broadcast("tool_result", {"tool": fn_name, "success": tool_res.get("success", True)})
+                    except Exception:
+                        pass
+
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call.id,

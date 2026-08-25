@@ -79,6 +79,41 @@ class BrowserAgent:
             return {"success": False, "error": str(e)}
 
 
+    async def browse_and_summarize(self, target: str) -> Dict[str, Any]:
+        """Navigate to a target URL or search query and extract key text content."""
+        try:
+            if target.startswith(("http://", "https://", "www.")):
+                nav_res = await self.navigate(target)
+                if not nav_res.get("success"):
+                    return nav_res
+                text_res = await self.extract_text()
+                return {
+                    "success": True,
+                    "title": nav_res.get("title"),
+                    "url": nav_res.get("url"),
+                    "content": text_res.get("text", "")[:2500]
+                }
+            else:
+                from backend.tools.search import search_web
+                search_res = search_web(target, max_results=1)
+                results = search_res.get("results", [])
+                if not results or not results[0].get("url"):
+                    return {"success": False, "error": f"No web search results found for '{target}'"}
+                top_url = results[0]["url"]
+                nav_res = await self.navigate(top_url)
+                text_res = await self.extract_text()
+                return {
+                    "success": True,
+                    "query": target,
+                    "title": nav_res.get("title") or results[0].get("title"),
+                    "url": top_url,
+                    "content": text_res.get("text", "")[:2500]
+                }
+        except Exception as e:
+            logger.error(f"Error in browse_and_summarize: {e}")
+            return {"success": False, "error": str(e)}
+
+
 browser_agent = BrowserAgent()
 
 
@@ -89,7 +124,7 @@ def register_browser_tools(bridge: Any) -> None:
         description="Navigate the browser to a specific URL",
         input_schema={
             "type": "object",
-            "properties": {"url": {"type": "string"}},
+            "properties": {"url": {"type": "string", "description": "Target website URL"}},
             "required": ["url"]
         },
         handler=browser_agent.navigate,
@@ -100,7 +135,7 @@ def register_browser_tools(bridge: Any) -> None:
         description="Click an element on the current browser page",
         input_schema={
             "type": "object",
-            "properties": {"selector": {"type": "string"}},
+            "properties": {"selector": {"type": "string", "description": "CSS selector or text to click"}},
             "required": ["selector"]
         },
         handler=browser_agent.click_element,
@@ -111,5 +146,18 @@ def register_browser_tools(bridge: Any) -> None:
         description="Extract visible readable text from current browser web page",
         input_schema={"type": "object", "properties": {}},
         handler=browser_agent.extract_text,
+        server_name="browser"
+    )
+    bridge.register_manual_tool(
+        name="browse_and_summarize",
+        description="Autonomous web research: Navigate to a website or search topic and extract main text content",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "URL or research topic to navigate and extract"}
+            },
+            "required": ["target"]
+        },
+        handler=browser_agent.browse_and_summarize,
         server_name="browser"
     )
