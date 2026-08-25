@@ -48,6 +48,12 @@ os.makedirs(screenshots_dir, exist_ok=True)
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
+# Mount React Desktop HUD Assets
+hud_dist_dir = os.path.join(base_dir, "apps", "desktop-ui", "dist")
+hud_assets_dir = os.path.join(hud_dist_dir, "assets")
+if os.path.exists(hud_assets_dir):
+    app.mount("/assets", StaticFiles(directory=hud_assets_dir), name="assets")
+
 # Configure Jinja2 Environment
 jinja_env = jinja2.Environment(
     loader=jinja2.FileSystemLoader(templates_dir),
@@ -84,10 +90,29 @@ class BrightnessRequest(BaseModel):
     level: Optional[int] = None
 
 
-# --- HTML Index Route ---
+class TTSRequest(BaseModel):
+    text: Optional[str] = None
+    message: Optional[str] = None
+    voice: Optional[str] = None
+
+
+# --- HTML UI Routes ---
 
 @app.get("/", response_class=HTMLResponse)
-async def get_dashboard():
+@app.get("/hud", response_class=HTMLResponse)
+async def get_desktop_hud():
+    """Serve the modern React Desktop HUD with Orb Visualizer."""
+    hud_index = os.path.join(hud_dist_dir, "index.html")
+    if os.path.exists(hud_index):
+        with open(hud_index, "r", encoding="utf-8") as f:
+            return HTMLResponse(content=f.read())
+    # Fallback to classic dashboard if HUD dist is not built
+    return await get_classic_dashboard()
+
+
+@app.get("/classic", response_class=HTMLResponse)
+async def get_classic_dashboard():
+    """Serve the classic workbench dashboard."""
     try:
         template = jinja_env.get_template("index.html")
         rendered = template.render(write_token=_WRITE_TOKEN)
@@ -95,6 +120,46 @@ async def get_dashboard():
     except Exception as e:
         logger.error(f"Error rendering index.html template: {e}", exc_info=True)
         return HTMLResponse(f"<h1>FRIDAY AI Server</h1><p>Error rendering UI: {e}</p>")
+
+
+# --- TTS Endpoints ---
+
+@app.post("/api/tts")
+async def handle_tts(req: Request):
+    """Synthesize and stream audio response."""
+    body = {}
+    try:
+        body = await req.json()
+    except Exception:
+        pass
+    text = body.get("text") or body.get("message") or ""
+    if not text:
+        return {"success": False, "error": "No text provided for speech synthesis"}
+
+    from backend.voice.engine import voice_engine
+    voice_engine.speak(text)
+    return {"success": True, "message": "Speech synthesis completed"}
+
+
+@app.post("/api/tts/stop")
+@app.post("/api/tts/barge-in")
+async def handle_tts_stop():
+    """Stop active speech synthesis immediately (Barge-In)."""
+    from backend.voice.engine import voice_engine
+    voice_engine.stop_tts()
+    return {"success": True, "message": "TTS audio playback interrupted"}
+
+
+@app.get("/api/tts/status")
+async def get_tts_status():
+    """Get active TTS status."""
+    from backend.voice.engine import voice_engine
+    return {
+        "success": True,
+        "playing": voice_engine.is_speaking,
+        "queued": 0,
+        "current_voice_id": "en-US-AriaNeural"
+    }
 
 
 # --- WebSocket Endpoint ---
