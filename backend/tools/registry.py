@@ -1,6 +1,6 @@
 """
 FRIDAY Tool Registry
-Initializes and aggregates all desktop, GUI, browser, search, and scheduler tools with the MCP bridge.
+Initializes and aggregates all desktop, GUI, browser, search, scheduler, files, coding, and application tools with the MCP bridge.
 """
 
 import logging
@@ -10,6 +10,9 @@ from backend.tools.gui import register_gui_tools
 from backend.tools.scheduler import register_scheduler_tools
 from backend.tools.search import register_search_tools
 from backend.tools.browser_agent import register_browser_tools
+from backend.tools.files import register_file_tools
+from backend.tools.coding import register_coding_tools
+from backend.tools.apps import register_app_tools
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +24,9 @@ def init_tool_registry(bridge: MCPBridge = mcp_bridge) -> MCPBridge:
     register_scheduler_tools(bridge)
     register_search_tools(bridge)
     register_browser_tools(bridge)
+    register_file_tools(bridge)
+    register_coding_tools(bridge)
+    register_app_tools(bridge)
     logger.info(f"Tool registry initialized with {len(bridge.tools)} tools.")
     return bridge
 

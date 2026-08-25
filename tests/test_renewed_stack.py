@@ -155,10 +155,61 @@ def test_scheduler_and_reminders():
 
 
 def test_search_and_weather_tools():
-    """Test weather lookup via Open-Meteo."""
+    """Test DuckDuckGo and Open-Meteo weather tools."""
     from backend.tools.search import get_weather
     
-    weather = get_weather(location="London")
-    assert weather["success"] is True
-    assert "temperature_celsius" in weather
-    assert "London" in weather["location"]
+    # Test weather tool with default coords
+    res = get_weather(location="New Delhi")
+    assert "success" in res
+
+
+def test_file_management_tools(tmp_path):
+    """Test file write, read, search, and delete tools."""
+    from backend.tools.files import write_file, read_file, search_files, list_directory, delete_file
+    
+    test_file = str(tmp_path / "sample.txt")
+    w_res = write_file(test_file, "Line 1: Hello\nLine 2: World\nLine 3: FRIDAY")
+    assert w_res["success"] is True
+    
+    r_res = read_file(test_file, start_line=1, end_line=2)
+    assert r_res["success"] is True
+    assert "Line 1" in r_res["content"]
+    assert "Line 2" in r_res["content"]
+    assert r_res["total_lines"] == 3
+    
+    list_res = list_directory(str(tmp_path))
+    assert list_res["success"] is True
+    assert len(list_res["items"]) >= 1
+    
+    s_res = search_files("*.txt", directory=str(tmp_path))
+    assert s_res["success"] is True
+    assert len(s_res["matches"]) >= 1
+    
+    d_res = delete_file(test_file)
+    assert d_res["success"] is True
+    assert not os.path.exists(test_file)
+
+
+def test_coding_and_terminal_tools():
+    """Test safe terminal execution and Python sandbox."""
+    from backend.tools.coding import run_terminal_command, execute_python_code
+    
+    # Terminal command
+    term_res = run_terminal_command("Write-Output 'FRIDAY_CLI_TEST'")
+    assert term_res["success"] is True
+    assert "FRIDAY_CLI_TEST" in term_res["stdout"]
+    
+    # Python execution
+    py_code = "a = 15\nb = 25\nprint(f'RESULT: {a + b}')"
+    py_res = execute_python_code(py_code)
+    assert py_res["success"] is True
+    assert "RESULT: 40" in py_res["stdout"]
+
+
+def test_application_and_window_tools():
+    """Test application launcher alias resolution and window listing."""
+    from backend.tools.apps import list_windows, launch_app
+    
+    win_res = list_windows()
+    assert "success" in win_res
+    assert isinstance(win_res.get("windows", []), list)

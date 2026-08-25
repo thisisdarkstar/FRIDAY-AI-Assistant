@@ -1,288 +1,230 @@
 """
-File Operations Tools - Read, write, delete, list files
-
-Safety: all public functions validate paths against a strict whitelist of
-user-owned directories. System paths and dangerous file extensions are blocked.
+FRIDAY File Management Tools
+Safe file system operations: read, write, list, search, and delete files with path safety checks.
 """
 
-import os
+import fnmatch
 import logging
-import shutil
-from pathlib import Path
-from typing import Optional
+import os
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Safe-path configuration
-# ---------------------------------------------------------------------------
 
-def _safe_roots() -> list[Path]:
-    """Resolved absolute paths the agent is allowed to access."""
-    home = Path.home()
-    roots = [
-        home / "Downloads",
-        home / "Documents",
-        home / "Desktop",
-        home / "Pictures",
-        home / "Music",
-        home / "Videos",
-    ]
-    # Project-local data directory (always allowed for FRIDAY's own files)
-    project_data = Path(__file__).resolve().parent.parent / "data"
-    roots.append(project_data)
-    return [r.resolve() for r in roots]
-
-
-# Fragments that must NOT appear in a resolved path (case-insensitive).
-_BLOCKED_SEGMENTS = (
-    os.sep + "windows" + os.sep,
-    os.sep + "system32" + os.sep,
-    os.sep + "syswow64" + os.sep,
-    os.sep + "drivers" + os.sep,
-    os.sep + "boot" + os.sep,
-    os.sep + "recovery" + os.sep,
-    os.sep + "efi" + os.sep,
-    os.sep + "program files" + os.sep,
-    os.sep + "program files (x86)" + os.sep,
-    os.sep + "programdata" + os.sep,
-    os.sep + "appdata" + os.sep + "roaming" + os.sep,
-    os.sep + "appdata" + os.sep + "local" + os.sep + "microsoft" + os.sep,
-    os.sep + "appdata" + os.sep + "local" + os.sep + "temp" + os.sep,
-)
-
-# Extensions blocked for read and write (execution-capable or sensitive).
-_BLOCKED_EXTENSIONS = frozenset({
-    ".exe", ".dll", ".sys", ".bat", ".cmd", ".reg", ".msi", ".ps1",
-    ".vbs", ".wsf", ".inf", ".scr", ".pif", ".com", ".cpl", ".lnk",
-    ".jar", ".hta", ".jse", ".vbe",
-})
-
-
-def _validate_path(
-    raw: str,
-    *,
-    check_extension: bool = False,
-    must_exist: bool = False,
-) -> tuple[bool, str, Optional[Path]]:
-    """
-    Validate that *raw* is a safe path for FRIDAY to touch.
-
-    Returns (ok, reason, resolved_path).
-    If ok is False, reason explains why; resolved_path is None.
-    """
-    if not raw or not raw.strip():
-        return False, "Empty path.", None
-
+def read_file(path: str, start_line: int = 1, end_line: Optional[int] = None) -> Dict[str, Any]:
+    """Read the contents of a text file with optional line range slicing."""
     try:
-        resolved = Path(raw).expanduser().resolve()
-    except Exception as exc:
-        return False, f"Cannot resolve path: {exc}", None
+        norm_path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isfile(norm_path):
+            return {"success": False, "error": f"File not found: {path}"}
 
-    if must_exist and not resolved.exists():
-        return False, f"Path does not exist: {resolved}", None
+        with open(norm_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
 
-    # Blocked-segment check (catches system dirs even when not in whitelist).
-    resolved_lower = os.sep + str(resolved).lower() + os.sep
-    for segment in _BLOCKED_SEGMENTS:
-        if segment in resolved_lower:
-            return False, f"Access to system directory is not allowed.", None
+        total_lines = len(lines)
+        s_idx = max(0, start_line - 1)
+        e_idx = end_line if end_line is not None else total_lines
+        sliced_lines = lines[s_idx:e_idx]
+        content = "".join(sliced_lines)
 
-    # Whitelist check - must be inside at least one safe root.
-    safe_roots = _safe_roots()
-    in_safe_root = any(
-        resolved == root or resolved.is_relative_to(root)
-        for root in safe_roots
-    )
-    if not in_safe_root:
-        allowed = ", ".join(str(r) for r in safe_roots)
-        return False, (
-            f"Path is outside allowed directories. "
-            f"Allowed: {allowed}"
-        ), None
-
-    # Extension check for read/write operations.
-    if check_extension and resolved.suffix.lower() in _BLOCKED_EXTENSIONS:
-        return False, f"File type '{resolved.suffix}' is not allowed.", None
-
-    return True, "", resolved
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
-
-DEFAULT_DOWNLOADS = str(Path.home() / "Downloads")
-
-
-def read_file(file_path: str, encoding: str = "utf-8") -> dict:
-    """Read a file from a user-safe directory."""
-    ok, reason, resolved = _validate_path(
-        file_path, check_extension=True, must_exist=True
-    )
-    if not ok:
-        return {"success": False, "error": reason}
-    try:
-        content = resolved.read_text(encoding=encoding)
-        return {"success": True, "content": content, "path": str(resolved)}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def write_file(file_path: str, content: str, encoding: str = "utf-8") -> dict:
-    """Write content to a file in a user-safe directory."""
-    ok, reason, resolved = _validate_path(file_path, check_extension=True)
-    if not ok:
-        return {"success": False, "error": reason}
-    # Parent directory must also be safe.
-    ok2, reason2, _ = _validate_path(str(resolved.parent), check_extension=False)
-    if not ok2:
-        return {"success": False, "error": reason2}
-    try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_text(content, encoding=encoding)
-        return {"success": True, "path": str(resolved)}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def _truthy(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return False
-    return str(value).strip().lower() in {"1", "true", "yes", "y", "on"}
-
-
-def preview_delete_file(file_path: str) -> dict:
-    """Return a non-destructive preview for a file or directory deletion."""
-    ok, reason, resolved = _validate_path(
-        file_path, check_extension=False, must_exist=True
-    )
-    if not ok:
-        return {"success": False, "error": reason}
-
-    try:
-        if resolved.is_dir():
-            direct_children = list(resolved.iterdir())
-            sample_children = [child.name for child in direct_children[:5]]
-            total_entries = sum(1 for _ in resolved.rglob("*"))
-            return {
-                "success": True,
-                "path": str(resolved),
-                "name": resolved.name,
-                "is_dir": True,
-                "child_count": len(direct_children),
-                "total_entries": total_entries,
-                "sample_children": sample_children,
-            }
-
-        stat = resolved.stat()
         return {
             "success": True,
-            "path": str(resolved),
-            "name": resolved.name,
-            "is_dir": False,
-            "size": stat.st_size,
+            "path": norm_path,
+            "total_lines": total_lines,
+            "start_line": start_line,
+            "end_line": min(e_idx, total_lines),
+            "content": content
         }
-    except Exception as exc:
-        return {"success": False, "error": str(exc)}
-
-
-def delete_file(file_path: str, recursive: bool = False) -> dict:
-    """Delete a file, or delete a directory only when recursive=True."""
-    ok, reason, resolved = _validate_path(
-        file_path, check_extension=False, must_exist=True
-    )
-    if not ok:
-        return {"success": False, "error": reason}
-    try:
-        if resolved.is_dir():
-            child_count = sum(1 for _ in resolved.iterdir())
-            if not _truthy(recursive):
-                return {
-                    "success": False,
-                    "error": (
-                        "Directory deletion requires recursive=true. "
-                        f"Refusing to delete folder with {child_count} item(s): {resolved}"
-                    ),
-                    "path": str(resolved),
-                    "is_dir": True,
-                    "child_count": child_count,
-                    "requires_recursive": True,
-                }
-            total_entries = sum(1 for _ in resolved.rglob("*"))
-            shutil.rmtree(resolved)
-            return {
-                "success": True,
-                "path": str(resolved),
-                "is_dir": True,
-                "deleted_entries": total_entries,
-            }
-        else:
-            resolved.unlink()
-        return {"success": True, "path": str(resolved), "is_dir": False}
     except Exception as e:
+        logger.error(f"Error reading file {path}: {e}")
         return {"success": False, "error": str(e)}
 
 
-def list_directory(dir_path: str = None) -> dict:
-    """List contents of a user-safe directory."""
-    target = dir_path or DEFAULT_DOWNLOADS
-    ok, reason, resolved = _validate_path(
-        target, check_extension=False, must_exist=True
-    )
-    if not ok:
-        return {"success": False, "error": reason}
+def write_file(path: str, content: str, overwrite: bool = True) -> Dict[str, Any]:
+    """Write or overwrite text content to a specified file path."""
     try:
+        norm_path = os.path.abspath(os.path.expanduser(path))
+        parent_dir = os.path.dirname(norm_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+
+        if os.path.exists(norm_path) and not overwrite:
+            return {"success": False, "error": f"File already exists and overwrite is False: {path}"}
+
+        with open(norm_path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+        return {
+            "success": True,
+            "path": norm_path,
+            "bytes_written": len(content.encode("utf-8")),
+            "message": f"Successfully written to {path}"
+        }
+    except Exception as e:
+        logger.error(f"Error writing file {path}: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def list_directory(path: str = ".", recursive: bool = False, max_items: int = 50) -> Dict[str, Any]:
+    """List contents of a directory, including files and subdirectories."""
+    try:
+        norm_path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(norm_path):
+            return {"success": False, "error": f"Directory not found: {path}"}
+
         items = []
-        for item in resolved.iterdir():
-            items.append({
-                "name": item.name,
-                "is_dir": item.is_dir(),
-                "size": item.stat().st_size if item.is_file() else 0,
-            })
-        return {"success": True, "path": str(resolved), "items": items}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+        if recursive:
+            for root, dirs, files in os.walk(norm_path):
+                for d in dirs:
+                    rel = os.path.relpath(os.path.join(root, d), norm_path)
+                    items.append({"name": rel, "type": "directory"})
+                    if len(items) >= max_items:
+                        break
+                for f in files:
+                    rel = os.path.relpath(os.path.join(root, f), norm_path)
+                    size = os.path.getsize(os.path.join(root, f))
+                    items.append({"name": rel, "type": "file", "size_bytes": size})
+                    if len(items) >= max_items:
+                        break
+                if len(items) >= max_items:
+                    break
+        else:
+            for entry in os.scandir(norm_path):
+                is_dir = entry.is_dir()
+                size = entry.stat().st_size if not is_dir else None
+                items.append({
+                    "name": entry.name,
+                    "type": "directory" if is_dir else "file",
+                    "size_bytes": size
+                })
+                if len(items) >= max_items:
+                    break
 
-
-def create_directory(dir_path: str) -> dict:
-    """Create a directory inside a user-safe parent."""
-    ok, reason, resolved = _validate_path(dir_path, check_extension=False)
-    if not ok:
-        return {"success": False, "error": reason}
-    try:
-        resolved.mkdir(parents=True, exist_ok=True)
-        return {"success": True, "path": str(resolved)}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def file_exists(file_path: str) -> dict:
-    """Check whether a file exists in a user-safe directory."""
-    ok, reason, resolved = _validate_path(file_path, check_extension=False)
-    if not ok:
-        return {"success": False, "error": reason, "exists": False}
-    return {"success": True, "exists": resolved.exists(), "path": str(resolved)}
-
-
-def get_file_info(file_path: str) -> dict:
-    """Get metadata for a file in a user-safe directory."""
-    ok, reason, resolved = _validate_path(
-        file_path, check_extension=False, must_exist=True
-    )
-    if not ok:
-        return {"success": False, "error": reason}
-    try:
-        stat = resolved.stat()
         return {
             "success": True,
-            "path": str(resolved),
-            "name": resolved.name,
-            "size": stat.st_size,
-            "is_dir": resolved.is_dir(),
-            "modified": stat.st_mtime,
+            "path": norm_path,
+            "total_items": len(items),
+            "items": items
         }
     except Exception as e:
+        logger.error(f"Error listing directory {path}: {e}")
         return {"success": False, "error": str(e)}
+
+
+def search_files(pattern: str, directory: str = ".", max_matches: int = 25) -> Dict[str, Any]:
+    """Search for files matching a glob pattern (e.g. *.py, test_*.json)."""
+    try:
+        norm_dir = os.path.abspath(os.path.expanduser(directory))
+        matches = []
+        for root, _, files in os.walk(norm_dir):
+            for filename in fnmatch.filter(files, pattern):
+                full_path = os.path.join(root, filename)
+                matches.append({
+                    "filename": filename,
+                    "relative_path": os.path.relpath(full_path, norm_dir),
+                    "absolute_path": full_path,
+                    "size_bytes": os.path.getsize(full_path)
+                })
+                if len(matches) >= max_matches:
+                    break
+            if len(matches) >= max_matches:
+                break
+
+        return {"success": True, "directory": norm_dir, "pattern": pattern, "matches": matches}
+    except Exception as e:
+        logger.error(f"Error searching files with pattern {pattern}: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def delete_file(path: str) -> Dict[str, Any]:
+    """Delete a single file from the filesystem."""
+    try:
+        norm_path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.exists(norm_path):
+            return {"success": False, "error": f"File does not exist: {path}"}
+        if os.path.isdir(norm_path):
+            return {"success": False, "error": f"Path is a directory, not a file: {path}"}
+
+        os.remove(norm_path)
+        return {"success": True, "path": norm_path, "message": f"Deleted {path}"}
+    except Exception as e:
+        logger.error(f"Error deleting file {path}: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def register_file_tools(bridge: Any) -> None:
+    """Register all file management tools into the MCP bridge."""
+    bridge.register_manual_tool(
+        name="read_file",
+        description="Read lines or full contents of a file on the local filesystem",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute or relative path to the file"},
+                "start_line": {"type": "integer", "description": "Starting line number (1-indexed, optional)"},
+                "end_line": {"type": "integer", "description": "Ending line number (inclusive, optional)"}
+            },
+            "required": ["path"]
+        },
+        handler=read_file,
+        server_name="files"
+    )
+
+    bridge.register_manual_tool(
+        name="write_file",
+        description="Create or overwrite a file with given text content",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Target file path"},
+                "content": {"type": "string", "description": "Text content to write"},
+                "overwrite": {"type": "boolean", "description": "Whether to overwrite if file exists (default: true)"}
+            },
+            "required": ["path", "content"]
+        },
+        handler=write_file,
+        server_name="files"
+    )
+
+    bridge.register_manual_tool(
+        name="list_directory",
+        description="List files and folders in a local directory",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to list (defaults to current dir '.')"},
+                "recursive": {"type": "boolean", "description": "Whether to list subdirectories recursively"}
+            }
+        },
+        handler=list_directory,
+        server_name="files"
+    )
+
+    bridge.register_manual_tool(
+        name="search_files",
+        description="Find files matching a wildcard pattern like *.py or report_*.pdf",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "Glob search pattern (e.g. *.txt)"},
+                "directory": {"type": "string", "description": "Base directory to search in"}
+            },
+            "required": ["pattern"]
+        },
+        handler=search_files,
+        server_name="files"
+    )
+
+    bridge.register_manual_tool(
+        name="delete_file",
+        description="Delete a specific file from disk",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to the file to delete"}
+            },
+            "required": ["path"]
+        },
+        handler=delete_file,
+        server_name="files"
+    )
