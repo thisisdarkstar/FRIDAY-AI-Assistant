@@ -54,6 +54,7 @@ class FridayAgentCore:
             self.client = AsyncOpenAI(
                 base_url=self.api_base,
                 api_key=self.api_key,
+                timeout=15.0
             )
             logger.info(f"Initialized OpenAI-compatible client (Provider: {self.provider}, Base: {self.api_base}, Model: {self.model_name})")
 
