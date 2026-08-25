@@ -91,14 +91,46 @@ class KokoroTTSEngine:
 
         return None, 24000
 
+    async def speak_async(self, text: str, voice: Optional[str] = None) -> bool:
+        """Synthesize and play speech asynchronously without blocking the event loop."""
+        try:
+            import sounddevice as sd
+            samples, sample_rate = await self.synthesize(text, voice)
+            if samples is not None and len(samples) > 0:
+                self.is_speaking = True
+                sd.play(samples, sample_rate)
+                # Wait for playback completion while checking is_speaking for barge-in
+                duration = len(samples) / float(sample_rate)
+                steps = int(duration / 0.05)
+                for _ in range(steps):
+                    if not self.is_speaking:
+                        sd.stop()
+                        break
+                    await asyncio.sleep(0.05)
+                sd.stop()
+                self.is_speaking = False
+                return True
+        except Exception as e:
+            logger.error(f"Error in speak_async: {e}")
+            self.is_speaking = False
+        return False
+
     def speak_sync(self, text: str, voice: Optional[str] = None) -> bool:
-        """
-        Synthesize and play speech synchronously with Barge-In capability.
-        """
+        """Synthesize and play speech synchronously with Barge-In capability."""
         try:
             import sounddevice as sd
             self.is_speaking = True
             
+            # Check if there is already an event loop
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    # Run in background task
+                    asyncio.create_task(self.speak_async(text, voice))
+                    return True
+            except RuntimeError:
+                pass
+
             loop = asyncio.new_event_loop()
             samples, sample_rate = loop.run_until_complete(self.synthesize(text, voice))
             loop.close()
@@ -114,9 +146,7 @@ class KokoroTTSEngine:
         return False
 
     def interrupt(self):
-        """
-        Instantly terminates active audio playback on Barge-In.
-        """
+        """Instantly terminates active audio playback on Barge-In."""
         try:
             import sounddevice as sd
             sd.stop()

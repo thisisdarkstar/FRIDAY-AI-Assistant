@@ -162,6 +162,67 @@ async def get_tts_status():
     }
 
 
+# --- Voice STT & Processing Endpoints ---
+
+@app.post("/api/voice/process")
+async def process_voice_input(req: Request):
+    """Process voice transcription from UI and speak assistant response."""
+    body = {}
+    try:
+        body = await req.json()
+    except Exception:
+        pass
+
+    text = body.get("text") or body.get("query") or body.get("command") or ""
+    if not text.strip():
+        return {"success": False, "error": "Empty voice text"}
+
+    logger.info(f"Processing Voice Command: '{text}'")
+    from backend.agent.core import friday_agent
+    from backend.voice.engine import voice_engine
+
+    memory_store.log_interaction(role="user", content=text)
+    await ws_manager.broadcast("command_received", {"command": text, "source": "voice"})
+
+    # Run agent step
+    result = await friday_agent.run_step(text)
+    response_text = result.get("response", "Command processed.")
+
+    memory_store.log_interaction(role="assistant", content=response_text)
+    await ws_manager.broadcast("response", {"text": response_text, "status": "completed"})
+
+    # Speak response via TTS asynchronously
+    if body.get("speak", True):
+        try:
+            voice_engine.speak(response_text)
+        except Exception as e:
+            logger.error(f"Voice speech error: {e}")
+
+    return {
+        "success": True,
+        "text": text,
+        "response": response_text,
+        "display": response_text,
+        "speech": response_text,
+        "status": "completed",
+        "tools_called": result.get("tools_called", [])
+    }
+
+
+@app.post("/api/voice/normalize")
+async def normalize_voice_text(req: Request):
+    """Normalize text transcriptions for display or speech."""
+    body = {}
+    try:
+        body = await req.json()
+    except Exception:
+        pass
+    raw = body.get("text", "")
+    # Simple clean up
+    normalized = raw.strip()
+    return {"success": True, "raw_text": raw, "normalized_text": normalized}
+
+
 # --- WebSocket Endpoint ---
 
 @app.websocket("/ws")
