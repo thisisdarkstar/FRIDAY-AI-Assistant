@@ -227,14 +227,6 @@ export const App: React.FC = () => {
           },
         ]);
 
-        // If backend audio did not auto-speak, trigger browser SpeechSynthesis fallback
-        if (window.speechSynthesis && isVoice) {
-          const utterance = new SpeechSynthesisUtterance(responseText);
-          utterance.rate = 1.05;
-          utterance.pitch = 1.0;
-          window.speechSynthesis.speak(utterance);
-        }
-
         setTimeout(() => setState(isVoiceActive ? 'listening' : 'idle'), 3500);
       } else {
         setState(isVoiceActive ? 'listening' : 'idle');
