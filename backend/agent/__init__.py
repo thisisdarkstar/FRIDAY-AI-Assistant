@@ -1,9 +1,7 @@
 """
-Agent module for FRIDAY AI
-
-Provides the unified agent that orchestrates all capabilities.
+FRIDAY Agent Package
 """
 
-from backend.agent.friday_agent import FridayAgent, create_agent
+from backend.agent.core import FridayAgentCore, friday_agent
 
-__all__ = ["FridayAgent", "create_agent"]
+__all__ = ["FridayAgentCore", "friday_agent"]

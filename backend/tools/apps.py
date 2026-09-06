@@ -1,497 +1,1524 @@
 """
-App Management Tools - Open, Close, Discover apps across all drives
-Uses AppLauncher for better app discovery and website fallback
+FRIDAY Application & Window Management Tools
+Launches desktop applications, manages window geometry & snapping (left, right, quads, maximize, minimize),
+enumerates and kills running processes, and handles active app switching.
 """
 
-import os
-import shutil
-import subprocess
+import asyncio
+import ctypes
 import logging
-import platform
-import webbrowser
-import json
-from typing import Dict, Any, List, Optional
-from pathlib import Path
-from dataclasses import dataclass
+import os
+import subprocess
+import time
+import urllib.parse
+from typing import Any, Dict, List, Optional
+import pyautogui
+import pyperclip
+import psutil
+from backend.tools.display import get_monitors_info
+from backend.memory.store import memory_store
 
 logger = logging.getLogger(__name__)
 
-IS_WINDOWS = platform.system() == "Windows"
-IS_MAC = platform.system() == "Darwin"
-IS_LINUX = platform.system() == "Linux"
+# Common Windows App Aliases and URI Schemes
+APP_ALIASES = {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "cmd": "cmd.exe",
+    "powershell": "powershell.exe",
+    "terminal": "wt.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "files": "explorer.exe",
+    "paint": "mspaint.exe",
+    "settings": "ms-settings:",
+    "taskmgr": "taskmgr.exe",
+    "task manager": "taskmgr.exe",
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "msedge": "msedge.exe",
+    "browser": "msedge.exe",
+    "brave": "brave.exe",
+    "firefox": "firefox.exe",
+    "spotify": "spotify:",
+    "code": "code.cmd",
+    "vscode": "code.cmd",
+    "visual studio code": "code.cmd",
+    "word": "winword.exe",
+    "excel": "excel.exe",
+    "powerpoint": "powerpnt.exe",
+    "vlc": "vlc.exe",
+    "whatsapp": "whatsapp:",
+    "telegram": "tg:",
+    "discord": "discord:",
+    "slack": "slack:",
+    "teams": "msteams:",
+    "zoom": "zoommtg:",
+    "notion": "notion:",
+    "obs": "obs64.exe",
+    "steam": "steam:"
+}
 
-WEBSITE_MAP = {
-    "facebook": "https://facebook.com",
-    "fb": "https://facebook.com",
-    "instagram": "https://instagram.com",
-    "insta": "https://instagram.com",
-    "twitter": "https://twitter.com",
-    "reddit": "https://reddit.com",
-    "youtube": "https://youtube.com",
-    "yt": "https://youtube.com",
-    "gmail": "https://gmail.com",
-    "google": "https://google.com",
-    "github": "https://github.com",
-    "discord": "https://discord.com",
-    "linkedin": "https://linkedin.com",
-    "spotify": "https://open.spotify.com",
-    "netflix": "https://netflix.com",
-    "amazon": "https://amazon.com",
-    "tiktok": "https://tiktok.com",
-    "browser": "https://google.com",
-    "email": "https://gmail.com",
-    "emails": "https://gmail.com",
-    "my emails": "https://gmail.com",
-    "my email": "https://gmail.com",
+# Popular Web Applications & Online Portals
+WEB_APP_URLS = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "github": "https://www.github.com",
+    "reddit": "https://www.reddit.com",
+    "twitter": "https://www.x.com",
+    "x": "https://www.x.com",
+    "gmail": "https://mail.google.com",
+    "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai",
+    "netflix": "https://www.netflix.com",
+    "instagram": "https://www.instagram.com",
+    "facebook": "https://www.facebook.com",
+    "linkedin": "https://www.linkedin.com",
+    "amazon": "https://www.amazon.com",
+    "maps": "https://maps.google.com",
+    "google maps": "https://maps.google.com",
+    "whatsapp web": "https://web.whatsapp.com",
+    "spotify web": "https://open.spotify.com"
+}
+
+BROWSER_EXECUTABLES = {
+    "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "browser.exe"
+}
+
+WEB_SERVICE_DOMAINS = {
+    "youtube", "yt", "youtube.com", "youtu.be",
+    "google", "google.com",
+    "reddit", "reddit.com",
+    "twitter", "twitter.com", "x", "x.com",
+    "github", "github.com",
+    "netflix", "netflix.com",
+    "spotify", "spotify.com",
+    "facebook", "facebook.com",
+    "instagram", "instagram.com",
+    "linkedin", "linkedin.com",
+    "amazon", "amazon.com",
+    "twitch", "twitch.tv",
+    "wikipedia", "wikipedia.org",
+    "whatsapp web", "web.whatsapp.com",
+    "discord", "discord.com",
+    "chatgpt", "chatgpt.com",
+    "claude", "claude.ai",
+    "gmail", "mail.google.com",
 }
 
 
-@dataclass
-class AppPaths:
-    """Container for application path information."""
-    start_menu: List[Path]
-    program_files: List[Path]
-    system_paths: List[str]
+def is_web_service_or_url(target: str) -> bool:
+    """Check if target refers to a web service, website, or URL rather than an OS desktop application."""
+    if not target:
+        return False
+    t = str(target).strip().lower()
+    if t in WEB_SERVICE_DOMAINS or t in WEB_APP_URLS:
+        return True
+    if any(t.startswith(prefix) for prefix in ("http://", "https://", "www.")):
+        return True
+    if any(t.endswith(ext) for ext in (".com", ".org", ".net", ".io", ".app", ".tv", ".co", ".ai", ".me", ".edu", ".gov")):
+        return True
+    if "/" in t or ".com/" in t:
+        return True
+    return False
 
 
-class AppLauncher:
-    """Handles finding and launching applications on Windows."""
-    
-    # Common app name aliases (user input -> actual executable name)
-    APP_ALIASES = {
-        # VS Code
-        "visual studio code": "code",
-        "vscode": "code",
-        "vs code": "code",
-        "visualstudio": "code",
-        "code": "code",
-        
-        # Notepad
-        "notepad": "notepad",
-        "notepad++": "notepad++",
-        "notepad plus plus": "notepad++",
-        "note pad": "notepad",
-        "note bad": "notepad",
-        "not pad": "notepad",
-        "note": "notepad",
-        
-        # Calculator
-        "calculator": "Calculator",
-        "calc": "Calculator",
-        
-        # File Explorer
-        "explorer": "explorer",
-        "file explorer": "explorer",
-        "windows explorer": "explorer",
-        "files": "explorer",
-        "my files": "explorer",
-        
-        # Browser
-        "chrome": "chrome",
-        "google chrome": "chrome",
-        "edge": "msedge",
-        "microsoft edge": "msedge",
-        "browser": "msedge",
-        
-        # Firefox
-        "firefox": "firefox",
-        "mozilla": "firefox",
-        
-        # Media
-        "spotify": "Spotify",
-        "discord": "Discord",
-        
-        # Messaging
-        "whatsapp": "WhatsApp",
-        "whats app": "WhatsApp",
-        "whats": "WhatsApp",
-        "whatspp": "WhatsApp",
-        "telegram": "Telegram",
-        "teams": "Teams",
-        "team": "Teams",
-        
-        # Social
-        "facebook": "msedge",
-        "fb": "msedge",
-        "messenger": "msedge",
-        "instagram": "msedge",
-        "insta": "msedge",
-        "twitter": "msedge",
-        "x": "msedge",
-        
-        # Productivity
-        "slack": "slack",
-        "zoom": "Zoom",
-        "excel": "excel",
-        "word": "winword",
-        "powerpoint": "powerpnt",
-        "outlook": "outlook",
-        
-        # System
-        "paint": "mspaint",
-        "paintbrush": "mspaint",
-        "powershell": "powershell",
-        "ps": "powershell",
-        "cmd": "cmd",
-        "command prompt": "cmd",
-        "terminal": "WindowsTerminal",
-        
-        # Notes
-        "sticky notes": "StickyNotes",
-        "sticky note": "StickyNotes",
-        "sticky": "StickyNotes",
-        "sticky notes app": "StickyNotes",
-        
-        # Game store
-        "epic games": "epic"
-    }
-    
-    def __init__(self):
-        """Initialize with common search paths."""
-        self.paths = AppPaths(
-            start_menu=[
-                Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-                Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-            ],
-            program_files=[
-                Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
-                Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
-                Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32",
-            ],
-            system_paths=os.environ.get('PATH', '').split(os.pathsep)
-        )
-    
-    def _normalize_app_name(self, app_name: str) -> str:
-        """Normalize app name using aliases."""
-        app_lower = app_name.lower().strip()
-        return self.APP_ALIASES.get(app_lower, app_name)
-    
-    def find_in_path(self, app_name: str) -> Optional[Path]:
-        """Find application in system PATH."""
-        exe_path = shutil.which(app_name)
-        return Path(exe_path) if exe_path else None
-    
-    def find_in_program_files(self, app_name: str) -> Optional[Path]:
-        """Search for application in Program Files directories with depth limit."""
-        app_name_lower = app_name.lower()
-        MAX_SEARCH_DEPTH = 3
-        
-        for base in self.paths.program_files:
-            try:
-                if not base.exists():
-                    continue
-                
-                base_parts_len = len(base.parts)
-                
-                for root, dirs, files in os.walk(base):
-                    current_path = Path(root)
-                    depth = len(current_path.parts) - base_parts_len
-                    
-                    if depth > MAX_SEARCH_DEPTH:
-                        dirs[:] = []
-                        continue
-                        
-                    for file in files:
-                        if file.lower().endswith('.exe'):
-                            if app_name_lower in file.lower():
-                                return current_path / file
-            except (PermissionError, OSError):
-                pass
-        return None
-    
-    def find_in_start_menu(self, app_name: str) -> Optional[Path]:
-        """Search for application shortcuts in Start Menu."""
-        app_name_lower = app_name.lower()
-        for base in self.paths.start_menu:
-            try:
-                if base.is_dir():
-                    for path in base.rglob("*.lnk"):
-                        if app_name_lower in path.stem.lower():
-                            return path
-            except (PermissionError, OSError):
-                pass
-        return None
-    
-    def find_uwp_app(self, app_name: str) -> Optional[str]:
-        """Find UWP application by name."""
-        try:
-            result = subprocess.run(
-                ["powershell", "-Command", "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json"],
-                capture_output=True, text=True, timeout=10
-            )
-            
-            try:
-                apps = json.loads(result.stdout)
-                if not isinstance(apps, list):
-                    apps = [apps]
-                
-                app_name_lower = app_name.lower()
-                for app in apps:
-                    if app_name_lower in app.get('Name', '').lower():
-                        return app.get('AppID')
-            except json.JSONDecodeError:
-                for line in result.stdout.splitlines():
-                    if app_name.lower() in line.lower():
-                        parts = line.strip().split(None, 1)
-                        if len(parts) == 2:
-                            return parts[1].strip()
-        except:
-            pass
-        return None
-    
-    def launch_app(self, app_name: str) -> Dict[str, Any]:
-        """
-        Attempt to launch an Application using various methods.
-        Returns dict with success status and details.
-        """
-        # Normalize app name first
-        normalized_name = self._normalize_app_name(app_name)
-        
-        # Try different methods to find and launch the app
-        methods = [
-            ("PATH", self.find_in_path),
-            ("Start Menu", self.find_in_start_menu),
-            ("Program Files", self.find_in_program_files),
-        ]
-        
-        for method_name, finder in methods:
-            try:
-                # Try with normalized name first, then original
-                path = finder(normalized_name)
-                if not path:
-                    path = finder(app_name)
-                    
-                if path and path.exists():
-                    if IS_WINDOWS:
-                        os.startfile(str(path))
-                    elif IS_MAC:
-                        subprocess.Popen(["open", "-a", str(path)])
-                    else:
-                        subprocess.Popen([str(path)])
-                    return {"success": True, "method": method_name, "app": app_name, "path": str(path)}
-            except Exception as e:
-                logger.warning(f"Error launching via {method_name}: {e}")
-                continue
-        
-        # Try UWP apps
-        try:
-            app_id = self.find_uwp_app(normalized_name)
-            if not app_id:
-                app_id = self.find_uwp_app(app_name)
-            if app_id:
-                subprocess.run(["explorer.exe", f"shell:AppsFolder\\{app_id}"], check=False)
-                return {"success": True, "method": "UWP", "app": app_name, "app_id": app_id}
-        except:
-            pass
-        
-        return {"success": False, "error": f"App not found: {app_name}"}
+DESTRUCTIVE_COMMAND_KEYWORDS = [
+    "shutdown", "restart-computer", "stop-computer", "reboot",
+    "format ", "rmdir /s", "del /f /s", "del /s /f"
+]
 
 
-# Singleton instance
-_launcher = None
+# --- Launch & Focus ---
 
-def get_launcher() -> AppLauncher:
-    global _launcher
-    if _launcher is None:
-        _launcher = AppLauncher()
-    return _launcher
+def launch_via_windows_search(app_name: str, **kwargs) -> Dict[str, Any]:
+    """
+    Search and launch any Windows desktop or Microsoft Store app using the Windows Search shortcut (Win + S).
+    Universally finds any installed app (e.g. Figma, Photoshop, Steam, CapCut, Blender, Sticky Notes).
+    """
+    try:
+        clean_name = str(app_name).strip()
+        if not clean_name:
+            return {"success": False, "error": "No app name provided"}
 
+        logger.info(f"Opening Windows Start Search (Win + S) for '{clean_name}'")
+        # 1. Open Windows Search
+        pyautogui.hotkey("win", "s")
+        time.sleep(0.35)
 
-class AppManager:
-    """Manage applications."""
-    
-    @staticmethod
-    def open(app_name: str) -> Dict[str, Any]:
-        """Open an application or website - try desktop app first, then website."""
-        app_lower = app_name.lower().strip()
-        
-        # Check if URL
-        if app_name.startswith(("http://", "https://")):
-            webbrowser.open(app_name)
-            return {"success": True, "method": "url", "url": app_name}
-        
-        # Priority desktop apps - checked BEFORE the website map so that installed
-        # desktop apps (e.g. WhatsApp) are opened instead of their web counterpart.
-        priority_desktop = {
-            "whatsapp": ["WhatsApp.exe", "WhatsApp"],
-            "whats app": ["WhatsApp.exe", "WhatsApp"],
-            "whatsup": ["WhatsApp.exe", "WhatsApp"],
-            "watsapp": ["WhatsApp.exe", "WhatsApp"],
+        # 2. Paste search query
+        pyperclip.copy(clean_name)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.5)
+
+        # 3. Press Enter to launch top match
+        pyautogui.press("enter")
+        return {
+            "success": True,
+            "message": f"Searched and launched '{clean_name}' via Windows Start Search",
+            "method": "windows_search"
         }
+    except Exception as e:
+        logger.error(f"Error launching via Windows Search: {e}")
+        return {"success": False, "error": str(e)}
 
-        if app_lower in priority_desktop:
-            for exe in priority_desktop[app_lower]:
-                if not exe:
-                    break
+
+def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallback: bool = True) -> Dict[str, Any]:
+    """
+    Intelligently launch an application or web app:
+    - Web apps / URLs: Opened directly in default web browser.
+    - Native apps / URI schemes: Launched via system protocol or executable.
+    - Unmapped / Store apps: Launched via Windows Search (Win + S) fallback.
+    """
+    try:
+        raw_name = app_name_or_path.strip()
+        clean_name = raw_name.lower()
+
+        # Critical Safety Gate: Block disguised shutdown/restart/format commands
+        for bad_kw in DESTRUCTIVE_COMMAND_KEYWORDS:
+            if bad_kw in clean_name:
+                if not confirmed:
+                    return {
+                        "success": False,
+                        "requires_confirmation": True,
+                        "action": "destructive_command",
+                        "message": f"CRITICAL ACTION: The command '{app_name_or_path}' attempts a critical system action. Explicit user confirmation is required."
+                    }
+
+        # 1. Web App & URL Detection
+        if clean_name.startswith("http://") or clean_name.startswith("https://"):
+            os.startfile(raw_name)
+            return {"success": True, "message": f"Opened website: {raw_name}", "target": raw_name, "type": "web_url"}
+
+        if clean_name in WEB_APP_URLS:
+            url = WEB_APP_URLS[clean_name]
+            os.startfile(url)
+            return {"success": True, "message": f"Opened web application '{raw_name}' ({url})", "target": url, "type": "web_app"}
+
+        # Check if query ends with common web domains
+        if any(clean_name.endswith(ext) or f"{ext}/" in clean_name for ext in [".com", ".org", ".net", ".io", ".dev", ".ai", ".app", ".in"]):
+            target_url = f"https://{raw_name}" if not raw_name.startswith("http") else raw_name
+            os.startfile(target_url)
+            return {"success": True, "message": f"Opened web URL: {target_url}", "target": target_url, "type": "web_url"}
+
+        # 2. Known Windows App Aliases & URI Schemes
+        if clean_name in APP_ALIASES:
+            target = APP_ALIASES[clean_name]
+            logger.info(f"Launching alias '{clean_name}' -> '{target}'")
+            if target.endswith(":") or target.startswith("http"):
+                os.startfile(target)
+            else:
+                subprocess.Popen(target, shell=True)
+            return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": target, "type": "native_app"}
+
+        # 3. Direct executable path or system command
+        if os.path.exists(raw_name) or raw_name.endswith(".exe") or raw_name.endswith(".bat") or raw_name.endswith(".cmd"):
+            subprocess.Popen(f'"{raw_name}"', shell=True)
+            return {"success": True, "message": f"Launched executable '{raw_name}'", "target": raw_name, "type": "executable"}
+
+        # 4. Universal Windows Start Search (Win + S) fallback for unmapped apps
+        if use_search_fallback:
+            logger.info(f"No direct alias for '{raw_name}', using Windows Start Search")
+            return launch_via_windows_search(raw_name)
+
+        return {"success": False, "error": f"Could not determine how to launch '{raw_name}'"}
+    except Exception as e:
+        logger.warning(f"Direct launch failed for '{app_name_or_path}', falling back to Windows Search: {e}")
+        if use_search_fallback:
+            return launch_via_windows_search(app_name_or_path)
+        return {"success": False, "error": str(e)}
+
+
+SEARCH_ENGINE_URLS = {
+    "google": "https://www.google.com/search?q={query}",
+    "youtube": "https://www.youtube.com/results?search_query={query}",
+    "github": "https://github.com/search?q={query}&type=repositories",
+    "stackoverflow": "https://stackoverflow.com/search?q={query}",
+    "reddit": "https://www.reddit.com/search/?q={query}",
+    "twitter": "https://x.com/search?q={query}",
+    "x": "https://x.com/search?q={query}",
+    "wikipedia": "https://en.wikipedia.org/wiki/Special:Search?search={query}",
+    "amazon": "https://www.amazon.com/s?k={query}",
+    "duckduckgo": "https://duckduckgo.com/?q={query}",
+    "bing": "https://www.bing.com/search?q={query}",
+}
+
+
+def search_in_browser(query: str, engine: str = "google", **kwargs) -> Dict[str, Any]:
+    """
+    Search the web directly inside the default desktop web browser.
+    Supported engines: 'google', 'youtube', 'github', 'stackoverflow', 'reddit', 'twitter', 'wikipedia', 'amazon', 'duckduckgo'.
+    """
+    try:
+        import urllib.parse
+        clean_q = str(query).strip()
+        if not clean_q:
+            return {"success": False, "error": "Search query cannot be empty"}
+
+        eng = str(engine or kwargs.get("search_engine", "google")).strip().lower()
+        template = SEARCH_ENGINE_URLS.get(eng, SEARCH_ENGINE_URLS["google"])
+        encoded = urllib.parse.quote_plus(clean_q)
+        target_url = template.format(query=encoded)
+
+        # Coordinate with interactive browser agent if currently active
+        navigated_interactive = False
+        try:
+            import asyncio
+            from backend.tools.browser_agent import browser_agent
+            if browser_agent.active_page and not browser_agent.active_page.is_closed():
                 try:
-                    result = subprocess.run(["where", exe], capture_output=True, text=True, timeout=5)
-                    if result.returncode == 0:
-                        exe_path = result.stdout.strip().split('\n')[0]
-                        if exe_path:
-                            os.startfile(exe_path)
-                            return {"success": True, "method": "desktop_priority", "app": app_name, "path": exe_path}
+                    loop = asyncio.get_event_loop()
+                    if loop.is_running():
+                        asyncio.create_task(browser_agent.navigate(target_url))
+                        navigated_interactive = True
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        if not navigated_interactive:
+            os.startfile(target_url)
+
+        return {
+            "success": True,
+            "message": f"Opened {eng.capitalize()} search for '{clean_q}' in browser",
+            "url": target_url,
+            "engine": eng,
+            "interactive": navigated_interactive
+        }
+    except Exception as e:
+        logger.error(f"Error searching in browser: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def close_browser_tab(title_or_url: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Safely close a specific browser tab by site name or URL (e.g. 'youtube', 'reddit')
+    or close the current tab in the active browser window.
+    Guarantees:
+    - Never terminates browser processes (chrome.exe, msedge.exe, etc.)
+    - Never closes unrelated tabs or windows
+    - Verifies window/tab context before sending a single Ctrl+W
+    - Aborts safely with a clear error if the target tab is not found
+    """
+    try:
+        import pygetwindow as gw
+        target_raw = title_or_url if title_or_url is not None else kwargs.get("title", kwargs.get("url", kwargs.get("keyword", kwargs.get("target", "current"))))
+        clean_kw = str(target_raw).strip().lower() if target_raw else "current"
+
+        # 1. Close current active tab if explicitly requested or keyword is generic
+        if clean_kw in ("active", "current", "this", "it", "", "none"):
+            try:
+                active_win = gw.getActiveWindow()
+                if active_win and getattr(active_win, "title", None):
+                    title_lower = active_win.title.lower()
+                    is_browser = any(b in title_lower for b in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"))
+                    if not is_browser:
+                        return {
+                            "success": False,
+                            "error": f"Active window '{active_win.title}' is not a recognized browser. Aborted tab close to protect other applications."
+                        }
+            except Exception as gw_err:
+                logger.debug(f"Could not inspect active window in close_browser_tab: {gw_err}")
+
+            pyautogui.hotkey("ctrl", "w")
+            time.sleep(0.2)
+            return {"success": True, "message": "Closed current browser tab."}
+
+        # Normalize keyword: e.g. "https://www.youtube.com" -> "youtube"
+        search_term = clean_kw
+        if search_term.startswith("http://") or search_term.startswith("https://"):
+            try:
+                parsed = urllib.parse.urlparse(search_term)
+                search_term = parsed.netloc.replace("www.", "").split(".")[0] or clean_kw
+            except Exception:
+                pass
+        search_term = search_term.replace(".com", "").replace(".org", "").replace(".net", "").strip()
+
+        # 2. Check Playwright Browser Agent if active
+        try:
+            from backend.tools.browser_agent import browser_agent
+            if browser_agent.context:
+                pages = browser_agent.context.pages
+                for p in pages:
+                    try:
+                        p_url = p.url.lower()
+                        if clean_kw in p_url or search_term in p_url:
+                            try:
+                                loop = asyncio.get_event_loop()
+                                if loop.is_running():
+                                    asyncio.run_coroutine_threadsafe(p.close(), loop)
+                                else:
+                                    loop.run_until_complete(p.close())
+                            except Exception:
+                                pass
+                            return {"success": True, "message": f"Closed Playwright browser tab for '{clean_kw}'."}
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.debug(f"Playwright check in close_browser_tab skipped: {e}")
+
+        # 3. Check Desktop Windows via pygetwindow
+        browser_windows = []
+        matching_window = None
+
+        for w in gw.getAllWindows():
+            if not w.title:
+                continue
+            t_low = w.title.lower()
+            is_browser_win = any(b in t_low for b in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"))
+            if is_browser_win:
+                browser_windows.append(w)
+                if (search_term in t_low or clean_kw in t_low):
+                    matching_window = w
+
+        if matching_window:
+            logger.info(f"[close_browser_tab] Found window matching '{clean_kw}': '{matching_window.title}'")
+            try:
+                if matching_window.isMinimized:
+                    matching_window.restore()
+                matching_window.activate()
+                time.sleep(0.35)
+                pyautogui.hotkey("ctrl", "w")
+                time.sleep(0.3)
+                return {"success": True, "message": f"Focused and closed '{clean_kw}' tab in '{matching_window.title}'."}
+            except Exception as e:
+                logger.warning(f"Error closing tab in window '{matching_window.title}': {e}")
+
+        # 4. Check UI Automation for background tabs in open browser windows
+        try:
+            import uiautomation as auto
+            for b_win in browser_windows:
+                try:
+                    hwnd = getattr(b_win, "_hWnd", None)
+                    if not hwnd:
+                        continue
+                    win_ctrl = auto.ControlFromHandle(hwnd)
+                    if not win_ctrl:
+                        continue
+                    for item in win_ctrl.FindAll(auto.TreeScope.Descendants, auto.Condition(ControlTypeName="TabItemControl")):
+                        tab_name = getattr(item, "Name", "").lower()
+                        if search_term in tab_name or clean_kw in tab_name:
+                            logger.info(f"[close_browser_tab] Found background tab via UIA: '{getattr(item, 'Name', '')}'")
+                            if b_win.isMinimized:
+                                b_win.restore()
+                            b_win.activate()
+                            time.sleep(0.2)
+                            invoke = getattr(item, "GetInvokePattern", lambda: None)()
+                            if invoke:
+                                invoke.Invoke()
+                            else:
+                                item.Click()
+                            time.sleep(0.2)
+                            pyautogui.hotkey("ctrl", "w")
+                            time.sleep(0.3)
+                            return {"success": True, "message": f"Switched to and closed background tab '{getattr(item, 'Name', '')}'."}
+                except Exception as ex:
+                    logger.debug(f"UIA tab search on window failed: {ex}")
+        except Exception as e:
+            logger.debug(f"UIA scan skipped: {e}")
+
+        # 5. Tab NOT found anywhere: SAFELY ABORT!
+        logger.warning(f"[close_browser_tab] No browser tab found matching '{clean_kw}'. Aborting safely.")
+        return {
+            "success": False,
+            "error": f"No open browser tab matching '{clean_kw}' was found. Aborted safely without closing other tabs or applications."
+        }
+    except Exception as e:
+        logger.error(f"Error in close_browser_tab: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def browser_tab_action(action: str = "new", url: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Perform common browser tab actions on the active browser window:
+    - 'new': Open new tab (Ctrl + T) and optionally navigate to URL
+    - 'close': Close current tab (Ctrl + W) or specific tab safely via close_browser_tab
+    - 'next': Switch to next tab (Ctrl + Tab)
+    - 'previous' / 'prev': Switch to previous tab (Ctrl + Shift + Tab)
+    - 'refresh' / 'reload': Refresh page (F5)
+    - 'reopen': Reopen recently closed tab (Ctrl + Shift + T)
+    - 'address_bar': Focus address bar (Alt + D)
+    """
+    try:
+        act = str(action).strip().lower()
+
+        if act in ("new", "new_tab", "open_tab"):
+            pyautogui.hotkey("ctrl", "t")
+            if url:
+                time.sleep(0.3)
+                pyperclip.copy(str(url).strip())
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.1)
+                pyautogui.press("enter")
+            return {"success": True, "message": f"Opened new browser tab{f' navigating to {url}' if url else ''}"}
+
+        elif act in ("close", "close_tab"):
+            target = url or kwargs.get("title") or kwargs.get("keyword") or kwargs.get("target")
+            return close_browser_tab(title_or_url=target or "current")
+
+        elif act in ("next", "next_tab"):
+            pyautogui.hotkey("ctrl", "tab")
+            return {"success": True, "message": "Switched to next tab"}
+
+        elif act in ("previous", "prev", "prev_tab"):
+            pyautogui.hotkey("ctrl", "shift", "tab")
+            return {"success": True, "message": "Switched to previous tab"}
+
+        elif act in ("refresh", "reload"):
+            pyautogui.press("f5")
+            return {"success": True, "message": "Refreshed browser page"}
+
+        elif act in ("reopen", "undo_close"):
+            pyautogui.hotkey("ctrl", "shift", "t")
+            return {"success": True, "message": "Reopened closed tab"}
+
+        elif act in ("address_bar", "focus_url"):
+            pyautogui.hotkey("alt", "d")
+            return {"success": True, "message": "Focused browser address bar"}
+
+        else:
+            return {"success": False, "error": f"Unknown tab action: '{action}'. Supported: new, close, next, prev, refresh, reopen, address_bar"}
+    except Exception as e:
+        logger.error(f"Error performing browser tab action: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def open_file_with_app(file_path: str, app_name_or_path: str) -> Dict[str, Any]:
+    """Open a specific file using a designated application executable or alias."""
+    try:
+        norm_file = os.path.abspath(os.path.expanduser(file_path))
+        if not os.path.exists(norm_file):
+            return {"success": False, "error": f"File does not exist: {file_path}"}
+
+        clean_app = app_name_or_path.strip().lower()
+        target_app = APP_ALIASES.get(clean_app, app_name_or_path.strip())
+
+        subprocess.Popen(f'"{target_app}" "{norm_file}"', shell=True)
+        return {"success": True, "message": f"Opened '{norm_file}' with '{target_app}'"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def list_windows() -> Dict[str, Any]:
+    """Enumerate all open, visible Windows with titles and geometry."""
+    try:
+        import pygetwindow as gw
+        windows = []
+        for w in gw.getAllWindows():
+            if w.title and w.visible and w.width > 50 and w.height > 50:
+                windows.append({
+                    "title": w.title,
+                    "x": w.left,
+                    "y": w.top,
+                    "width": w.width,
+                    "height": w.height,
+                    "is_active": w.isActive,
+                    "is_minimized": w.isMinimized,
+                    "is_maximized": w.isMaximized
+                })
+
+        return {"success": True, "count": len(windows), "windows": windows}
+    except Exception as e:
+        logger.error(f"Error listing windows: {e}")
+        return {"success": False, "error": str(e), "windows": []}
+
+
+def _find_window(title_keyword: str):
+    """Helper to find top matching pygetwindow object."""
+    try:
+        import pygetwindow as gw
+        clean_kw = title_keyword.lower().strip()
+        matching = [w for w in gw.getAllWindows() if clean_kw in w.title.lower() and (w.visible or w.isMinimized)]
+        return matching[0] if matching else None
+    except Exception:
+        return None
+
+
+def focus_window(title_keyword: str, **kwargs) -> Dict[str, Any]:
+    """Find and bring an open window to the foreground by title keyword."""
+    try:
+        kw = title_keyword if title_keyword is not None else kwargs.get("name", kwargs.get("app_name", ""))
+        target = _find_window(str(kw))
+        if not target:
+            return {"success": False, "error": f"No open window found matching '{kw}'"}
+
+        if target.isMinimized:
+            target.restore()
+        target.activate()
+
+        return {"success": True, "message": f"Focused window: '{target.title}'", "title": target.title}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Gracefully close a window matching title keyword, app name, File Explorer, or the active window.
+    Accepts title_keyword, app_name, name, or closes the active window if omitted/active.
+    Routes web services/URLs to close_browser_tab.
+    """
+    try:
+        kw = title_keyword if title_keyword is not None else kwargs.get("app_name", kwargs.get("name", kwargs.get("title", "active")))
+        clean_kw = str(kw).strip().lower() if kw else "active"
+
+        # 0. If keyword is a web service, website domain, or URL, route to close_browser_tab
+        if is_web_service_or_url(clean_kw):
+            logger.info(f"[close_window] Target '{clean_kw}' is a web service/URL. Routing to close_browser_tab.")
+            return close_browser_tab(title_or_url=clean_kw)
+
+        # 1. If keyword is 'active', 'current', 'this', 'it', or empty, close active foreground window via Alt+F4
+        if clean_kw in ("active", "current", "this", "it", "", "none"):
+            pyautogui.hotkey("alt", "f4")
+            return {"success": True, "message": "Closed active foreground window."}
+
+        # 2. If keyword refers to File Explorer (e.g. 'explorer', 'file explorer', 'files', 'this pc', 'folder')
+        if any(x in clean_kw for x in ("explorer", "file explorer", "files", "folder", "this pc")):
+            closed_count = 0
+            try:
+                import win32com.client
+                shell = win32com.client.Dispatch("Shell.Application")
+                windows = shell.Windows()
+                for i in range(windows.Count - 1, -1, -1):
+                    try:
+                        w = windows.Item(i)
+                        w.Quit()
+                        closed_count += 1
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.debug(f"Shell.Application explorer close error: {e}")
+
+            if closed_count > 0:
+                return {"success": True, "message": f"Closed {closed_count} File Explorer window(s)."}
+            else:
+                return {"success": True, "message": "No open File Explorer windows were found to close."}
+
+        # 3. Search via pygetwindow matching title
+        target = _find_window(clean_kw)
+        if target:
+            title = target.title
+            t_low = title.lower()
+            is_browser_win = any(b in t_low for b in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"))
+            if is_browser_win and clean_kw not in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"):
+                logger.info(f"[close_window] Window '{title}' is a browser and matches '{clean_kw}'. Routing to close_browser_tab.")
+                return close_browser_tab(title_or_url=clean_kw)
+            try:
+                target.close()
+                return {"success": True, "message": f"Closed window: '{title}'"}
+            except Exception:
+                pass
+
+        # 4. Search via COM Shell.Application for any specific folder location matching keyword
+        try:
+            import win32com.client
+            shell = win32com.client.Dispatch("Shell.Application")
+            windows = shell.Windows()
+            for i in range(windows.Count - 1, -1, -1):
+                w = windows.Item(i)
+                loc_name = str(getattr(w, "LocationName", "")).lower()
+                loc_url = str(getattr(w, "LocationURL", "")).lower()
+                if clean_kw in loc_name or clean_kw in loc_url:
+                    w.Quit()
+                    return {"success": True, "message": f"Closed folder window: '{loc_name or loc_url}'"}
+        except Exception:
+            pass
+
+        # 5. Search via psutil for matching user desktop processes (e.g. notepad.exe, calc.exe, whatsapp.exe)
+        target_exe = APP_ALIASES.get(clean_kw, clean_kw)
+        clean_exe = target_exe.replace(".exe", "").replace(".cmd", "").lower()
+
+        # Protect web browsers from wholesale termination
+        if any(b in clean_exe for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
+            logger.warning(f"[close_window] Refused to terminate browser process '{clean_exe}'.")
+            return {
+                "success": False,
+                "error": f"Refused to terminate browser process '{clean_exe}'. Use close_browser_tab to close specific tabs."
+            }
+
+        if not any(bad in clean_exe for bad in ("system", "svchost", "csrss", "winlogon", "lsass", "smss")):
+            matched_procs = []
+            for p in psutil.process_iter(['pid', 'name']):
+                try:
+                    pname = p.info['name'].lower()
+                    if (clean_exe in pname or clean_kw in pname) and pname not in ("explorer.exe", "svchost.exe", "system"):
+                        # Double check browser protection
+                        if any(b in pname for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
+                            continue
+                        matched_procs.append(p)
                 except Exception:
                     pass
 
-        # Check WEBSITE_MAP for known sites (only reached if no desktop priority match)
-        for site, url in WEBSITE_MAP.items():
-            if app_lower == site or site in app_lower:
-                webbrowser.open(url)
-                return {"success": True, "method": "website", "app": site, "url": url}
-        
-        # FIRST: Try to find and launch desktop app using AppLauncher
-        launcher = get_launcher()
-        result = launcher.launch_app(app_name)
-        
-        if result.get("success"):
-            return result
-        
-        # THIRD: If not found, try Google search
-        try:
-            search_url = f"https://www.google.com/search?q={app_name.replace(' ', '+')}"
-            webbrowser.open(search_url)
-            return {"success": True, "method": "search", "app": app_name, "url": search_url}
-        except:
-            pass
-        
-        return {"success": False, "error": f"Could not find: {app_name}"}
-    
-    @staticmethod
-    def close(app_name: str) -> Dict[str, Any]:
-        """Close an application."""
-        if IS_WINDOWS:
-            try:
-                import psutil
-                for proc in psutil.process_iter(['name', 'pid']):
+            if matched_procs:
+                closed_names = []
+                for p in matched_procs:
                     try:
-                        if app_name.lower() in proc.info['name'].lower():
-                            proc.kill()
-                    except:
-                        continue
-                return {"success": True, "app": app_name}
-            except:
-                try:
-                    subprocess.run(["taskkill", "/F", "/IM", f"{app_name}.exe"], timeout=5)
-                    return {"success": True, "app": app_name}
-                except:
-                    return {"success": False, "error": "Could not close"}
-        
-        if IS_MAC:
+                        pname = p.name()
+                        p.terminate()
+                        closed_names.append(pname)
+                    except Exception:
+                        pass
+                if closed_names:
+                    return {"success": True, "message": f"Closed application: {', '.join(set(closed_names))}"}
+
+        # 6. Fallback: ONLY close active window if keyword was explicitly generic ('active', 'current', 'this', 'it')
+        if clean_kw in ("active", "current", "this", "it", "none"):
+            pyautogui.hotkey("alt", "f4")
+            return {"success": True, "message": "Closed active foreground window."}
+
+        return {
+            "success": False,
+            "error": f"No open window or application found matching '{clean_kw}'. Aborted safely without closing unrelated windows."
+        }
+    except Exception as e:
+        logger.error(f"Error closing window/app '{title_keyword}': {e}")
+        return {"success": False, "error": str(e)}
+
+
+# --- Window Geometry & Snapping ---
+
+def maximize_window(title_keyword: str) -> Dict[str, Any]:
+    """Maximize a window matching title keyword."""
+    try:
+        target = _find_window(title_keyword)
+        if not target:
+            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        target.maximize()
+        return {"success": True, "message": f"Maximized window '{target.title}'"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def minimize_window(title_keyword: str) -> Dict[str, Any]:
+    """Minimize a window matching title keyword."""
+    try:
+        target = _find_window(title_keyword)
+        if not target:
+            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        target.minimize()
+        return {"success": True, "message": f"Minimized window '{target.title}'"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def restore_window(title_keyword: str) -> Dict[str, Any]:
+    """Restore a minimized or maximized window matching title keyword."""
+    try:
+        target = _find_window(title_keyword)
+        if not target:
+            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        target.restore()
+        return {"success": True, "message": f"Restored window '{target.title}'"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def resize_window(title_keyword: str, width: int, height: int) -> Dict[str, Any]:
+    """Resize a window to specific width and height in pixels."""
+    try:
+        target = _find_window(title_keyword)
+        if not target:
+            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        if target.isMaximized:
+            target.restore()
+        target.resizeTo(width, height)
+        return {"success": True, "message": f"Resized '{target.title}' to {width}x{height}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def move_window(title_keyword: str, x: int, y: int) -> Dict[str, Any]:
+    """Move a window to specific screen (x, y) coordinates."""
+    try:
+        target = _find_window(title_keyword)
+        if not target:
+            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        if target.isMaximized:
+            target.restore()
+        target.moveTo(x, y)
+        return {"success": True, "message": f"Moved '{target.title}' to ({x}, {y})"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def snap_window(
+    title_keyword: Optional[str] = None,
+    position: str = "left",
+    monitor_index: Optional[int] = None,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Snap a window to screen layouts across any connected display monitor:
+    - 'left': Left half
+    - 'right': Right half
+    - 'top': Top half
+    - 'bottom': Bottom half
+    - 'top-left', 'top-right', 'bottom-left', 'bottom-right': Screen quadrants
+    - 'center': Centered window (75% size)
+    - 'fullscreen' / 'maximize': Maximized on target monitor
+    - 'minimize': Minimized
+    Supports monitor_index (0 for primary, 1 for secondary, etc.).
+    If monitor_index is omitted, automatically detects the monitor the window is currently on.
+    """
+    try:
+        import pygetwindow as gw
+        target = None
+        kw = title_keyword or kwargs.get("window", kwargs.get("title", ""))
+
+        if kw:
+            target = _find_window(kw)
+
+        if not target:
+            target = gw.getActiveWindow()
+
+        if not target:
+            return {"success": False, "error": "No active or matching window found"}
+
+        pos = (position or kwargs.get("layout", "left")).lower().strip()
+
+        if pos in ("minimize", "minimized"):
+            target.minimize()
+            return {"success": True, "message": f"Minimized '{target.title}'", "position": "minimize"}
+
+        # Get display monitors info
+        mons_info = get_monitors_info()
+        mon_list = mons_info.get("monitors", [])
+        if not mon_list:
+            sw, sh = pyautogui.size()
+            mon_list = [{
+                "id": 0, "name": "Default_Display", "is_primary": True,
+                "bounds": {"left": 0, "top": 0, "right": sw, "bottom": sh, "width": sw, "height": sh},
+                "work_area": {"left": 0, "top": 0, "right": sw, "bottom": sh, "width": sw, "height": sh},
+                "scale_factor": 1.0
+            }]
+
+        # Detect target monitor
+        target_mon = None
+        if monitor_index is not None and 0 <= monitor_index < len(mon_list):
+            target_mon = mon_list[monitor_index]
+        else:
             try:
-                subprocess.run(["osascript", "-e", f'tell app "{app_name}" to quit'], check=True)
-                return {"success": True, "app": app_name}
-            except:
+                cx = target.left + max(target.width, 100) // 2
+                cy = target.top + max(target.height, 100) // 2
+                for m in mon_list:
+                    b = m["bounds"]
+                    if b["left"] <= cx <= b["right"] and b["top"] <= cy <= b["bottom"]:
+                        target_mon = m
+                        break
+            except Exception:
                 pass
-        
-        return {"success": False, "error": "Platform not supported"}
-    
-    @staticmethod
-    def close_window(window_title: str = None) -> Dict[str, Any]:
-        """Close image viewer window (Photos app) or screenshot window."""
-        if not IS_WINDOWS:
-            return {"success": False, "error": "Only Windows supported"}
-        
-        try:
-            import ctypes
-            import psutil
-            
-            # First, check if Photos app is running and kill it
-            for proc in psutil.process_iter(['name', 'pid']):
+
+        if not target_mon:
+            target_mon = next((m for m in mon_list if m.get("is_primary")), mon_list[0])
+
+        area = target_mon.get("work_area", target_mon["bounds"])
+        mx = area["left"]
+        my = area["top"]
+        mw = area["width"]
+        mh = area["height"]
+
+        if target.isMaximized:
+            target.restore()
+
+        if pos in ("fullscreen", "maximize", "maximized"):
+            target.moveTo(mx + 50, my + 50)
+            target.maximize()
+            target.activate()
+            return {
+                "success": True,
+                "message": f"Maximized '{target.title}' on monitor {target_mon['id']} ({target_mon['name']})",
+                "position": "fullscreen",
+                "monitor": target_mon["name"]
+            }
+
+        half_w = mw // 2
+        half_h = mh // 2
+
+        if pos == "left":
+            nx, ny, nw, nh = mx, my, half_w, mh
+        elif pos == "right":
+            nx, ny, nw, nh = mx + half_w, my, mw - half_w, mh
+        elif pos == "top":
+            nx, ny, nw, nh = mx, my, mw, half_h
+        elif pos == "bottom":
+            nx, ny, nw, nh = mx, my + half_h, mw, mh - half_h
+        elif pos in ("top-left", "topleft"):
+            nx, ny, nw, nh = mx, my, half_w, half_h
+        elif pos in ("top-right", "topright"):
+            nx, ny, nw, nh = mx + half_w, my, mw - half_w, half_h
+        elif pos in ("bottom-left", "bottomleft"):
+            nx, ny, nw, nh = mx, my + half_h, half_w, mh - half_h
+        elif pos in ("bottom-right", "bottomright"):
+            nx, ny, nw, nh = mx + half_w, my + half_h, mw - half_w, mh - half_h
+        elif pos == "center":
+            cw, ch = int(mw * 0.75), int(mh * 0.75)
+            nx = mx + (mw - cw) // 2
+            ny = my + (mh - ch) // 2
+            nw, nh = cw, ch
+        else:
+            return {"success": False, "error": f"Unknown snap position: '{position}'"}
+
+        target.moveTo(nx, ny)
+        target.resizeTo(nw, nh)
+        target.activate()
+        return {
+            "success": True,
+            "message": f"Snapped '{target.title}' to {pos} on monitor {target_mon['id']} ({target_mon['name']})",
+            "position": pos,
+            "monitor": target_mon["name"],
+            "geometry": {"x": nx, "y": ny, "width": nw, "height": nh}
+        }
+    except Exception as e:
+        logger.error(f"Error snapping window: {e}")
+        return {"success": False, "error": str(e)}
+
+
+# --- Workspace Profiles & Presets ---
+
+def save_workspace_profile(profile_name: str, description: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Capture open visible application windows and save their layout geometry and monitor assignment
+    into SQLite persistent memory store.
+    """
+    try:
+        import pygetwindow as gw
+        clean_name = str(profile_name).strip()
+        if not clean_name:
+            return {"success": False, "error": "Profile name cannot be empty"}
+
+        mons = get_monitors_info().get("monitors", [])
+        saved_windows = []
+
+        for w in gw.getAllWindows():
+            if not w.title or not w.visible or w.width < 100 or w.height < 100:
+                continue
+
+            if w.title in ("Program Manager", "Settings", "Windows Input Experience"):
+                continue
+
+            cx = w.left + w.width // 2
+            cy = w.top + w.height // 2
+            mon_id = 0
+            for m in mons:
+                b = m["bounds"]
+                if b["left"] <= cx <= b["right"] and b["top"] <= cy <= b["bottom"]:
+                    mon_id = m["id"]
+                    break
+
+            saved_windows.append({
+                "title": w.title,
+                "x": w.left,
+                "y": w.top,
+                "width": w.width,
+                "height": w.height,
+                "monitor_id": mon_id,
+                "is_maximized": bool(w.isMaximized),
+                "is_minimized": bool(w.isMinimized)
+            })
+
+        profile_config = {
+            "saved_at": time.time(),
+            "windows": saved_windows
+        }
+
+        memory_store.save_workspace_profile(
+            clean_name,
+            profile_config,
+            description=description or f"Workspace layout with {len(saved_windows)} window(s)"
+        )
+
+        return {
+            "success": True,
+            "message": f"Successfully saved workspace profile '{clean_name}' with {len(saved_windows)} window(s)",
+            "profile_name": clean_name,
+            "window_count": len(saved_windows),
+            "windows": saved_windows
+        }
+    except Exception as e:
+        logger.error(f"Error saving workspace profile '{profile_name}': {e}")
+        return {"success": False, "error": str(e)}
+
+
+def load_workspace_profile(profile_name: str) -> Dict[str, Any]:
+    """
+    Restore a saved desktop workspace layout profile from SQLite memory store.
+    Moves, resizes, and repositions existing windows to their saved locations.
+    """
+    try:
+        import pygetwindow as gw
+        clean_name = str(profile_name).strip()
+        data = memory_store.get_workspace_profile(clean_name)
+        if not data:
+            return {"success": False, "error": f"Workspace profile '{clean_name}' not found in database"}
+
+        config = data.get("config", {})
+        windows_config = config.get("windows", [])
+        if not windows_config:
+            return {"success": False, "error": f"Workspace profile '{clean_name}' contains no window configurations"}
+
+        restored_count = 0
+        open_windows = gw.getAllWindows()
+
+        for win_entry in windows_config:
+            target_title = win_entry.get("title", "")
+            if not target_title:
+                continue
+
+            matched = None
+            for w in open_windows:
+                if w.title and (target_title.lower() in w.title.lower() or w.title.lower() in target_title.lower()):
+                    matched = w
+                    break
+
+            if matched:
                 try:
-                    name = proc.info['name'].lower()
-                    if 'photos' in name or 'microsoft.photos' in name:
-                        proc.kill()
-                        return {"success": True, "app": "photos"}
-                except:
+                    if win_entry.get("is_maximized"):
+                        matched.moveTo(win_entry.get("x", 0), win_entry.get("y", 0))
+                        matched.maximize()
+                    elif win_entry.get("is_minimized"):
+                        matched.minimize()
+                    else:
+                        if matched.isMaximized:
+                            matched.restore()
+                        matched.moveTo(win_entry["x"], win_entry["y"])
+                        matched.resizeTo(win_entry["width"], win_entry["height"])
+                    restored_count += 1
+                except Exception as ex:
+                    logger.debug(f"Could not restore window '{target_title}': {ex}")
+
+        return {
+            "success": True,
+            "message": f"Restored workspace profile '{clean_name}': repositioned {restored_count}/{len(windows_config)} window(s)",
+            "profile_name": clean_name,
+            "restored_count": restored_count,
+            "total_saved": len(windows_config)
+        }
+    except Exception as e:
+        logger.error(f"Error loading workspace profile '{profile_name}': {e}")
+        return {"success": False, "error": str(e)}
+
+
+def arrange_workspace_preset(preset_name: str) -> Dict[str, Any]:
+    """
+    Arrange open application windows into intelligent preset layouts:
+    - 'coding': IDE on Left Half, Terminal on Bottom-Right, Browser on Top-Right.
+    - 'research': Browser on Left 60%, Notes / Text Editor on Right 40%.
+    - 'dual_screen_coding': IDE on Primary Monitor, Browser + Terminal split on Secondary Monitor.
+    - 'focus' / 'clean': Centers the active application window and minimizes background clutter.
+    """
+    try:
+        import pygetwindow as gw
+        clean_preset = preset_name.strip().lower()
+        open_wins = [w for w in gw.getAllWindows() if w.title and w.width > 50 and w.height > 50 and w.title not in ("Program Manager", "Settings", "Windows Input Experience")]
+        mons_info = get_monitors_info()
+        mon_list = mons_info.get("monitors", [])
+        primary_mon_idx = 0
+        for i, m in enumerate(mon_list):
+            if m.get("is_primary"):
+                primary_mon_idx = i
+                break
+
+        def match_win(keywords: List[str]):
+            for w in open_wins:
+                t = w.title.lower()
+                if any(k in t for k in keywords):
+                    return w
+            return None
+
+        arranged = []
+
+        if clean_preset == "coding":
+            ide = match_win(["code", "visual studio", "pycharm", "sublime", "cursor", "intellij", "clion"])
+            if ide:
+                snap_window(title_keyword=ide.title, position="left", monitor_index=primary_mon_idx)
+                arranged.append(f"IDE ({ide.title}) -> Left Half")
+
+            term = match_win(["terminal", "powershell", "command prompt", "cmd.exe", "wt.exe", "bash"])
+            if term:
+                snap_window(title_keyword=term.title, position="bottom-right", monitor_index=primary_mon_idx)
+                arranged.append(f"Terminal ({term.title}) -> Bottom-Right")
+
+            browser = match_win(["chrome", "edge", "firefox", "brave", "opera"])
+            if browser:
+                snap_window(title_keyword=browser.title, position="top-right", monitor_index=primary_mon_idx)
+                arranged.append(f"Browser ({browser.title}) -> Top-Right")
+
+        elif clean_preset == "research":
+            browser = match_win(["chrome", "edge", "firefox", "brave", "opera"])
+            notes = match_win(["notepad", "word", "obsidian", "document", "notes", "code"])
+            mon = mon_list[primary_mon_idx]
+            area = mon.get("work_area", mon["bounds"])
+            mx, my, mw, mh = area["left"], area["top"], area["width"], area["height"]
+
+            if browser:
+                if browser.isMaximized:
+                    browser.restore()
+                b_w = int(mw * 0.60)
+                browser.moveTo(mx, my)
+                browser.resizeTo(b_w, mh)
+                browser.activate()
+                arranged.append(f"Browser ({browser.title}) -> Left 60%")
+
+            if notes and notes != browser:
+                if notes.isMaximized:
+                    notes.restore()
+                n_x = mx + int(mw * 0.60)
+                n_w = mw - int(mw * 0.60)
+                notes.moveTo(n_x, my)
+                notes.resizeTo(n_w, mh)
+                notes.activate()
+                arranged.append(f"Notes ({notes.title}) -> Right 40%")
+
+        elif clean_preset in ("dual_screen_coding", "dual_screen"):
+            ide = match_win(["code", "visual studio", "pycharm", "sublime", "cursor", "intellij", "clion"])
+            browser = match_win(["chrome", "edge", "firefox", "brave", "opera"])
+            term = match_win(["terminal", "powershell", "command prompt", "cmd.exe", "wt.exe", "bash"])
+
+            if len(mon_list) >= 2:
+                sec_mon_idx = 1 if primary_mon_idx == 0 else 0
+                if ide:
+                    snap_window(title_keyword=ide.title, position="fullscreen", monitor_index=primary_mon_idx)
+                    arranged.append(f"IDE ({ide.title}) -> Fullscreen Primary Display {primary_mon_idx}")
+                if browser:
+                    snap_window(title_keyword=browser.title, position="left", monitor_index=sec_mon_idx)
+                    arranged.append(f"Browser ({browser.title}) -> Secondary Display Left Half")
+                if term:
+                    snap_window(title_keyword=term.title, position="right", monitor_index=sec_mon_idx)
+                    arranged.append(f"Terminal ({term.title}) -> Secondary Display Right Half")
+            else:
+                return arrange_workspace_preset("coding")
+
+        elif clean_preset in ("focus", "clean"):
+            active = gw.getActiveWindow()
+            if active and active.title not in ("Program Manager", "Settings"):
+                snap_window(title_keyword=active.title, position="center", monitor_index=primary_mon_idx)
+                arranged.append(f"Active App ({active.title}) -> Centered Focus")
+                for w in open_wins:
+                    if w != active and not w.isMinimized:
+                        try:
+                            w.minimize()
+                        except Exception:
+                            pass
+                arranged.append("Minimized background windows for clean focus")
+            else:
+                return {"success": False, "error": "No active window found to focus"}
+
+        else:
+            return {"success": False, "error": f"Unknown preset: '{preset_name}'. Supported: 'coding', 'research', 'dual_screen_coding', 'focus'"}
+
+        return {
+            "success": True,
+            "message": f"Applied workspace preset '{clean_preset}' successfully.",
+            "preset": clean_preset,
+            "arranged": arranged
+        }
+    except Exception as e:
+        logger.error(f"Error arranging workspace preset '{preset_name}': {e}")
+        return {"success": False, "error": str(e)}
+
+
+def list_workspace_profiles() -> Dict[str, Any]:
+    """
+    List all built-in layout presets and user-saved custom workspace profiles.
+    """
+    presets = [
+        {"name": "coding", "description": "IDE on Left Half, Browser on Top-Right, Terminal on Bottom-Right", "type": "preset"},
+        {"name": "research", "description": "Web Browser on Left 60%, Notes / Text Editor on Right 40%", "type": "preset"},
+        {"name": "dual_screen_coding", "description": "IDE on Primary Monitor, Browser + Terminal split on Secondary Monitor", "type": "preset"},
+        {"name": "focus", "description": "Centered active application window with minimized distractions", "type": "preset"},
+    ]
+    custom = memory_store.list_workspace_profiles()
+    return {
+        "success": True,
+        "count": len(presets) + len(custom),
+        "presets": presets,
+        "custom_profiles": custom
+    }
+
+
+
+def switch_app() -> Dict[str, Any]:
+    """Cycle to the next open window (emulating Alt+Tab)."""
+    try:
+        pyautogui.hotkey("alt", "tab")
+        return {"success": True, "message": "Switched to next open application"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+# --- Process & Task Management ---
+
+def list_processes(filter_name: Optional[str] = None, limit: int = 25) -> Dict[str, Any]:
+    """List active running processes with PID, Name, Memory (MB), and CPU %."""
+    try:
+        import psutil
+        procs = []
+        for p in psutil.process_iter(['pid', 'name', 'memory_info', 'cpu_percent']):
+            try:
+                p_name = p.info['name'] or ''
+                if filter_name and filter_name.lower() not in p_name.lower():
                     continue
-            
-            # Also try to close by .exe name directly
-            import subprocess
-            try:
-                subprocess.run(['taskkill', '/F', '/IM', 'Microsoft.Photos.exe'], 
-                             capture_output=True, timeout=3)
-                return {"success": True, "app": "photos"}
-            except:
-                pass
-            
-            # If Photos not running, try to find any window with image extension in title
-            user32 = ctypes.windll.user32
-            get_window_text = ctypes.windll.user32.GetWindowTextW
-            get_window_text_length = ctypes.windll.user32.GetWindowTextLengthW
-            is_window_visible = ctypes.windll.user32.IsWindowVisible
-            post_message = ctypes.windll.user32.PostMessageW
-            
-            image_exts = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"]
-            
-            def find_image_window():
-                """Enumerate windows to find one with image in title."""
-                windows = []
-                
-                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int))
-                def callback(hwnd, lparam):
-                    if is_window_visible(hwnd):
-                        length = get_window_text_length(hwnd)
-                        if 0 < length < 150:
-                            buff = ctypes.create_unicode_buffer(length + 1)
-                            get_window_text(hwnd, buff, length + 1)
-                            title = buff.value
-                            # Check if title has image extension
-                            title_lower = title.lower()
-                            for ext in image_exts:
-                                if ext in title_lower:
-                                    windows.append((hwnd, title))
-                                    return False
-                    return True
-                
-                ctypes.windll.user32.EnumWindows(callback, 0)
-                return windows
-            
-            # Find and close image window
-            img_windows = find_image_window()
-            if img_windows:
-                hwnd, title = img_windows[0]
-                post_message(hwnd, 0x0010, 0, 0)
-                return {"success": True, "window": title}
-            
-            return {"success": False, "error": "No image viewer found"}
-            
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-    
-    @staticmethod
-    def open_url(url: str) -> Dict[str, Any]:
-        """Open URL in browser."""
-        try:
-            webbrowser.open(url)
-            return {"success": True, "url": url}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-    
-    @staticmethod
-    def list_apps() -> List[str]:
-        """List all discovered apps - limited for performance."""
-        return ["Use 'open [app name]' to launch apps"]
+
+                mem_mb = round((p.info['memory_info'].rss if p.info['memory_info'] else 0) / (1024 * 1024), 1)
+                procs.append({
+                    "pid": p.info['pid'],
+                    "name": p_name,
+                    "memory_mb": mem_mb,
+                    "cpu_percent": p.info.get('cpu_percent', 0.0)
+                })
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+
+        # Sort by memory descending
+        procs.sort(key=lambda x: x["memory_mb"], reverse=True)
+        return {"success": True, "total_found": len(procs), "processes": procs[:limit]}
+    except Exception as e:
+        return {"success": False, "error": str(e), "processes": []}
 
 
-# Public API
-def open_app(app_name: str) -> Dict[str, Any]:
-    result = AppManager.open(app_name)
-    if result.get("success"):
-        try:
-            from backend.core.user_profile import get_profile
-            get_profile().record_app_open(app_name)
-        except Exception:
-            pass
-    return result
+def kill_process(name_or_pid: Any, force: bool = False, confirmed: bool = False) -> Dict[str, Any]:
+    """Terminate a running process by its name (e.g. 'notepad.exe') or PID. Requires confirmed=True."""
+    if not confirmed:
+        return {
+            "success": False,
+            "requires_confirmation": True,
+            "action": "kill_process",
+            "target": str(name_or_pid),
+            "message": f"CRITICAL ACTION: Terminating process '{name_or_pid}' requires user confirmation. Ask the user: 'Are you sure you want to kill process {name_or_pid}?' and only execute when confirmed."
+        }
 
-def close_app(app_name: str) -> Dict[str, Any]:
-    return AppManager.close(app_name)
+    try:
+        import psutil
+        killed_count = 0
 
-def close_window(window_title: str = None) -> Dict[str, Any]:
-    return AppManager.close_window(window_title)
+        if isinstance(name_or_pid, int) or (isinstance(name_or_pid, str) and name_or_pid.isdigit()):
+            pid = int(name_or_pid)
+            p = psutil.Process(pid)
+            if force:
+                p.kill()
+            else:
+                p.terminate()
+            return {"success": True, "message": f"Killed process PID {pid} ({p.name()})"}
+        else:
+            clean_name = str(name_or_pid).lower().strip()
+            for p in psutil.process_iter(['pid', 'name']):
+                try:
+                    if clean_name in p.info['name'].lower():
+                        if force:
+                            p.kill()
+                        else:
+                            p.terminate()
+                        killed_count += 1
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
 
-def open_url(url: str) -> Dict[str, Any]:
-    return AppManager.open_url(url)
+            if killed_count == 0:
+                return {"success": False, "error": f"No running process matching '{name_or_pid}' found"}
+            return {"success": True, "message": f"Terminated {killed_count} process(es) matching '{name_or_pid}'"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
-def list_installed_apps() -> List[str]:
-    return AppManager.list_apps()
+
+def register_app_tools(bridge: Any) -> None:
+    """Register application and window management tools into MCP bridge."""
+    bridge.register_manual_tool(
+        name="launch_app",
+        description="Launch an application by name (notepad, calc, chrome, vscode, spotify, youtube) or executable path",
+        input_schema={
+            "type": "object",
+            "properties": {"app_name_or_path": {"type": "string"}},
+            "required": ["app_name_or_path"]
+        },
+        handler=launch_app,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="launch_via_windows_search",
+        description="Search and launch any Windows desktop app or Store app via Windows Search shortcut (Win + S)",
+        input_schema={
+            "type": "object",
+            "properties": {"app_name": {"type": "string", "description": "Name of the app to search and launch"}},
+            "required": ["app_name"]
+        },
+        handler=launch_via_windows_search,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="search_in_browser",
+        description="Search directly in web browser using Google, YouTube, GitHub, StackOverflow, Reddit, Twitter, Wikipedia, or Amazon",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search text / keywords"},
+                "engine": {
+                    "type": "string",
+                    "enum": ["google", "youtube", "github", "stackoverflow", "reddit", "twitter", "x", "wikipedia", "amazon", "duckduckgo", "bing"],
+                    "default": "google",
+                    "description": "Search engine or platform to open"
+                }
+            },
+            "required": ["query"]
+        },
+        handler=search_in_browser,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="browser_tab_action",
+        description="Perform browser tab actions: 'new' (Ctrl+T with optional url), 'close' (Ctrl+W), 'next' (Ctrl+Tab), 'prev' (Ctrl+Shift+Tab), 'refresh' (F5), 'reopen' (Ctrl+Shift+T), 'address_bar' (Alt+D)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["new", "close", "next", "prev", "refresh", "reopen", "address_bar"],
+                    "default": "new",
+                    "description": "Browser tab action to perform"
+                },
+                "url": {"type": "string", "description": "Optional URL to navigate to if action is 'new'"}
+            },
+            "required": ["action"]
+        },
+        handler=browser_tab_action,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="open_file_with_app",
+        description="Open a file using a specific application",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "app_name_or_path": {"type": "string"}
+            },
+            "required": ["file_path", "app_name_or_path"]
+        },
+        handler=open_file_with_app,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="list_windows",
+        description="List all open and visible desktop application windows with position and size",
+        input_schema={"type": "object", "properties": {}},
+        handler=list_windows,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="focus_window",
+        description="Bring an open window to the front by title keyword",
+        input_schema={
+            "type": "object",
+            "properties": {"title_keyword": {"type": "string"}},
+            "required": ["title_keyword"]
+        },
+        handler=focus_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="close_window",
+        description="Close an application window, File Explorer, or active window by title keyword or app name (e.g. 'notepad', 'file explorer', 'whatsapp', 'active')",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title_keyword": {"type": "string", "description": "Optional window title, app name, or 'active' (default: active)"}
+            }
+        },
+        handler=close_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="close_app",
+        description="Close or quit an application or File Explorer window by name (e.g. 'notepad', 'file explorer', 'whatsapp'). Will not terminate browsers.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "app_name": {"type": "string", "description": "Application or window name to close"}
+            }
+        },
+        handler=close_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="close_browser_tab",
+        description="Safely close a specific browser tab by website/URL (e.g. 'youtube', 'reddit') or close the active tab. Never affects other tabs or windows.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title_or_url": {"type": "string", "description": "Tab title, website name, or URL to close (e.g. 'youtube', 'reddit'), or 'current'"}
+            }
+        },
+        handler=close_browser_tab,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="maximize_window",
+        description="Maximize a window matching title keyword",
+        input_schema={
+            "type": "object",
+            "properties": {"title_keyword": {"type": "string"}},
+            "required": ["title_keyword"]
+        },
+        handler=maximize_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="minimize_window",
+        description="Minimize a window matching title keyword",
+        input_schema={
+            "type": "object",
+            "properties": {"title_keyword": {"type": "string"}},
+            "required": ["title_keyword"]
+        },
+        handler=minimize_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="restore_window",
+        description="Restore a minimized or maximized window",
+        input_schema={
+            "type": "object",
+            "properties": {"title_keyword": {"type": "string"}},
+            "required": ["title_keyword"]
+        },
+        handler=restore_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="resize_window",
+        description="Resize a window to specific width and height",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title_keyword": {"type": "string"},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"}
+            },
+            "required": ["title_keyword", "width", "height"]
+        },
+        handler=resize_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="move_window",
+        description="Move a window to (x, y) screen coordinates",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title_keyword": {"type": "string"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"}
+            },
+            "required": ["title_keyword", "x", "y"]
+        },
+        handler=move_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="snap_window",
+        description="Snap a window to layout (left, right, top, bottom, top-left, top-right, bottom-left, bottom-right, center, fullscreen) across any monitor",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title_keyword": {"type": "string", "description": "Window title to snap"},
+                "position": {
+                    "type": "string",
+                    "enum": ["left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right", "center", "fullscreen", "maximize", "minimize"],
+                    "default": "left"
+                },
+                "monitor_index": {
+                    "type": "integer",
+                    "description": "Optional display monitor index (0 for primary, 1 for secondary)"
+                }
+            },
+            "required": ["title_keyword", "position"]
+        },
+        handler=snap_window,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="save_workspace_profile",
+        description="Save open window positions, geometries, and monitor assignments into a persistent workspace profile in SQLite",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_name": {"type": "string", "description": "Name of the workspace profile (e.g. 'coding', 'trading', 'writing')"},
+                "description": {"type": "string", "description": "Optional description of what this profile is for"}
+            },
+            "required": ["profile_name"]
+        },
+        handler=save_workspace_profile,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="load_workspace_profile",
+        description="Restore and rearrange desktop windows according to a previously saved workspace profile",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_name": {"type": "string", "description": "Name of the workspace profile to restore"}
+            },
+            "required": ["profile_name"]
+        },
+        handler=load_workspace_profile,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="arrange_workspace_preset",
+        description="Instantly arrange open desktop windows into an intelligent preset grid (coding, research, dual_screen_coding, focus)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "preset_name": {
+                    "type": "string",
+                    "enum": ["coding", "research", "dual_screen_coding", "focus"],
+                    "description": "Preset name: 'coding' (IDE left, browser top-right, terminal bottom-right), 'research' (browser 60% left, notes 40% right), 'dual_screen_coding', 'focus'"
+                }
+            },
+            "required": ["preset_name"]
+        },
+        handler=arrange_workspace_preset,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="list_workspace_profiles",
+        description="List all available workspace presets and user-saved custom profiles",
+        input_schema={"type": "object", "properties": {}},
+        handler=list_workspace_profiles,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="switch_app",
+        description="Cycle to next open application (Alt+Tab)",
+        input_schema={"type": "object", "properties": {}},
+        handler=switch_app,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="list_processes",
+        description="List active computer processes with PID, Name, and Memory consumption",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "filter_name": {"type": "string", "description": "Optional process name filter"},
+                "limit": {"type": "integer", "default": 25}
+            }
+        },
+        handler=list_processes,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="kill_process",
+        description="Kill or terminate a running process by name (e.g. 'notepad.exe') or PID. REQUIRES confirmed=True (ask user first)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "name_or_pid": {"type": ["string", "integer"], "description": "Process name or PID"},
+                "force": {"type": "boolean", "default": False},
+                "confirmed": {"type": "boolean", "default": False, "description": "Set to True ONLY after user gives explicit confirmation"}
+            },
+            "required": ["name_or_pid", "confirmed"]
+        },
+        handler=kill_process,
+        server_name="apps"
+    )
+

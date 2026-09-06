@@ -1,634 +1,309 @@
 <div align="center">
 
-<h1>
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=700&size=36&pause=1000&color=39C5BB&center=true&vCenter=true&width=500&lines=FRIDAY+AI" alt="FRIDAY AI" />
-</h1>
-
-<p><strong>Windows-first personal AI assistant - voice, automation, and local LLM in one.</strong></p>
+# 🌌 F.R.I.D.A.Y. AI 2.0
+### *Next-Generation Autonomous Multi-Agent Desktop & Voice Assistant*
 
 <br/>
 
-[![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)]()
-[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)]()
-[![Flask](https://img.shields.io/badge/Flask-Backend-000000?style=for-the-badge&logo=flask&logoColor=white)]()
-[![LLM](https://img.shields.io/badge/LLM-OpenAI_Compatible-412991?style=for-the-badge&logo=openai&logoColor=white)]()
+[![Platform](https://img.shields.io/badge/Platform-Windows_10_%2F_11-0078D6?style=for-the-badge&logo=windows&logoColor=white)]()
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)]()
+[![FastAPI](https://img.shields.io/badge/FastAPI-2.0_Async_Core-009688?style=for-the-badge&logo=fastapi&logoColor=white)]()
+[![React](https://img.shields.io/badge/Frontend-React_18_%2B_Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)]()
+[![Three.js](https://img.shields.io/badge/Visualizer-Three.js_3D_Globe-000000?style=for-the-badge&logo=threedotjs&logoColor=white)]()
+[![MCP](https://img.shields.io/badge/Protocol-MCP_Tools-8A2BE2?style=for-the-badge)]()
+[![LLM](https://img.shields.io/badge/LLM-Groq_%2B_Ollama-FF6B6B?style=for-the-badge&logo=openai&logoColor=white)]()
 
 <br/>
 
-[![Voice](https://img.shields.io/badge/STT-faster--whisper-FF6B6B?style=flat-square&logo=apacheairflow&logoColor=white)]()
-[![TTS](https://img.shields.io/badge/TTS-Piper_+_Edge-4ECDC4?style=flat-square&logo=soundcloud&logoColor=white)]()
-[![Automation](https://img.shields.io/badge/Automation-pyautogui_+_Playwright-45B7D1?style=flat-square&logo=robotframework&logoColor=white)]()
-[![Vision](https://img.shields.io/badge/Vision-Screen_Understanding-FFA07A?style=flat-square&logo=opencv&logoColor=white)]()
-[![DOM](https://img.shields.io/badge/Browser-CDP_Automation-F7DF1E?style=flat-square&logo=googlechrome&logoColor=black)]()
+[![VAD](https://img.shields.io/badge/VAD-Silero_v5_32ms-4ECDC4?style=flat-square)]()
+[![Voice Pipeline](https://img.shields.io/badge/Voice-Pipecat_Streaming-FF9F43?style=flat-square)]()
+[![TTS](https://img.shields.io/badge/TTS-Edge--TTS_%2B_Kokoro-5f27cd?style=flat-square)]()
+[![STT](https://img.shields.io/badge/STT-faster--whisper-ee5253?style=flat-square)]()
+[![Memory](https://img.shields.io/badge/Memory-SQLite_FTS5-10ac84?style=flat-square&logo=sqlite&logoColor=white)]()
+[![Scheduler](https://img.shields.io/badge/Scheduler-APScheduler_v3-ff6b6b?style=flat-square)]()
+[![Browser](https://img.shields.io/badge/Browser-Playwright_CDP-2EAD33?style=flat-square&logo=playwright&logoColor=white)]()
+[![Display](https://img.shields.io/badge/Display-Multi--Monitor_DPI_V2-00b894?style=flat-square)]()
+[![Research](https://img.shields.io/badge/Research-Deep_Engine_%2B_PDF-0984e3?style=flat-square)]()
+[![Sandbox](https://img.shields.io/badge/Sandbox-Self--Healing_Tools-e17055?style=flat-square)]()
 
 </div>
 
 ---
 
-FRIDAY is a Windows-first personal AI assistant with voice input, local-first text-to-speech, browser/app-window shells, tool execution, search/download workflows, and a separate coding agent pipeline.
+## ⚡ Overview
+
+**FRIDAY AI 2.0** is an open-source, production-grade autonomous personal AI assistant built on an async-first architecture. It features a full-screen **3D Holographic Cyber Globe Visualizer (Three.js)**, **Full-Duplex Streaming Voice with Acoustic Echo Gating & Barge-In**, **Model Context Protocol (MCP)** tool execution, and **Dual Local (Ollama) / Cloud (Groq)** multi-turn reasoning.
 
 ---
 
-## Table of Contents
+## 🌟 Core Capabilities
 
-- [Table of Contents](#table-of-contents)
-- [Screenshots](#screenshots)
-- [What it does](#what-it-does)
-- [Runtime modes](#runtime-modes)
-- [Voice pipeline](#voice-pipeline)
-- [Core capabilities](#core-capabilities)
-  - [System and desktop control](#system-and-desktop-control)
-  - [Search and download](#search-and-download)
-  - [Weather](#weather)
-  - [Reminders and timers](#reminders-and-timers)
-  - [User profile and memory](#user-profile-and-memory)
-  - [Screenshots, clipboard, and automation](#screenshots-clipboard-and-automation)
-  - [DOM browser automation](#dom-browser-automation)
-  - [App-context workflows](#app-context-workflows)
-  - [Vision screen understanding](#vision-screen-understanding)
-  - [Coding agent](#coding-agent)
-- [Observability and logs](#observability-and-logs)
-- [Setup](#setup)
-  - [Prerequisites](#prerequisites)
-  - [Installation](#installation)
-  - [Recommended models](#recommended-models)
-  - [Quick Start](#quick-start)
-  - [LLM configuration](#llm-configuration)
-  - [TTS configuration](#tts-configuration)
-  - [Coding-agent configuration](#coding-agent-configuration)
-- [API surface](#api-surface)
-  - [System and command endpoints](#system-and-command-endpoints)
-  - [Screenshot endpoints](#screenshot-endpoints)
-  - [Search and result endpoints](#search-and-result-endpoints)
-  - [Voice and TTS endpoints](#voice-and-tts-endpoints)
-  - [Settings endpoints](#settings-endpoints)
-- [Project structure](#project-structure)
-- [Tests](#tests)
-- [Troubleshooting](#troubleshooting)
-  - [LLM not responding](#llm-not-responding)
-  - [Voice mode is not hearing commands](#voice-mode-is-not-hearing-commands)
-  - [Assistant acting on its own TTS output](#assistant-acting-on-its-own-tts-output)
-  - [TTS is silent](#tts-is-silent)
-  - [Search or downloads fail](#search-or-downloads-fail)
-  - [Reminders not firing](#reminders-not-firing)
-  - [Weather queries not routing](#weather-queries-not-routing)
-  - [User profile not persisting](#user-profile-not-persisting)
-  - [Unexpected volume or brightness changes](#unexpected-volume-or-brightness-changes)
-  - [Clipboard commands fail](#clipboard-commands-fail)
-  - [Tracing a broken request](#tracing-a-broken-request)
-- [Contributing](#contributing)
+### 🎙️ 1. Real-Time Streaming Voice Engine & Barge-In
+- **Silero VAD v5**: Ultra-low latency voice activity detection processing 32ms audio chunks.
+- **Acoustic Echo Gating**: Automatically mutes speech-to-text during text-to-speech playback with trailing reverb suppression, completely eliminating audio feedback loops.
+- **Full-Duplex Barge-In**: User speech onset immediately interrupts TTS synthesis and halts running audio playback queues.
+- **Dual TTS Backends**: High-fidelity neural voice synthesis with `edge-tts` and local offline `Kokoro TTS`.
+- **Pipecat Streaming Architecture**: Token-by-token sentence boundary aggregation (`.`, `!`, `?`) for sub-300ms time-to-first-audio.
+
+### 🧠 2. Dual LLM Reasoning & Dynamic Model Switcher
+- **Groq Cloud Ultra-Low Latency**:
+  - `openai/gpt-oss-120b` — 120B flagship reasoning & multi-turn tool calling (~300ms).
+  - `openai/gpt-oss-safeguard-20b` — Ultra-fast 20B tool execution (~140ms).
+  - `groq/compound` & `groq/compound-mini` — High-speed multi-agent synthesis & Q&A.
+  - `qwen/qwen3.6-27b` — Alibaba 27B deep reasoning with `<think>` tags.
+- **Local Ollama Auto-Discovery**:
+  - Automatically queries and populates all locally installed models (`qwen2.5-coder:7b`, `deepseek-r1:8b`, `hermes3`, `llama3.2`, `codellama`, etc.).
+- **Zero-Token Dynamic Switcher**:
+  - Switch between cloud and local models on the fly directly from the Cyberpunk HUD popover without incurring background API overhead.
+
+### 🛠️ 3. Full Computer & OS Automation Suite
+- **System Control**: Native volume adjustment, screen brightness, battery/power stats, and real-time screen capture.
+- **GUI & Desktop Automation**: PyAutoGUI precision cursor positioning, multi-screen clicking, keyboard typing, and clipboard management.
+- **Terminal & Sandboxed Execution**: Secure execution of PowerShell, Bash, and Python commands with timeout monitoring.
+- **Filesystem Operations**: Recursive search, reading, writing, and file organization across your drives.
+- **Autonomous Browser Agent**: Playwright CDP web automation to browse websites, inspect elements, fill forms, and take web screenshots.
+- **Multi-Engine Search**: Parallel privacy-focused search via DuckDuckGo, Yahoo, Wikipedia, and Brave.
+- **Background Scheduler**: APScheduler timer and reminder daemon with native Windows toast alerts.
+
+### 💼 4. Everyday Desktop Workflow & Daily Driver Navigation
+- **Direct Browser Search**: `search_in_browser(query, engine)` opens the user's default web browser directly searching on Google, YouTube, GitHub, DuckDuckGo, Bing, Wikipedia, Reddit, or X/Twitter.
+- **Active Browser Tab Navigation**: `browser_tab_action(action, url)` executes daily browser hotkey operations (`new` with optional URL, `close`, `next`, `prev`, `refresh`, `reopen`, `address_bar`).
+- **Named Keyboard Shortcuts**: `press_shortcut(action)` executes everyday shortcuts (`copy`, `paste`, `select_all`, `save`, `undo`, `redo`, `find`, `show_desktop`, `file_explorer`, `task_manager`, `lock_screen`).
+- **Visual OCR Screen Clicking**: `click_text_on_screen(text_query)` leverages local PyTesseract OCR to visually detect buttons, labels, and text on screen and clicks or double-clicks their center coordinates.
+- **Microsoft Word (.docx) Authoring**: `create_word_document(title, content_markdown)` converts structured Markdown (headings, lists, bold/italic, tables) into clean Microsoft Word documents and opens them on desktop.
+- **Quick Drafting & In-Place Pasting**: `draft_and_paste_document(content)` prepares content and immediately pastes via clipboard (`Ctrl+V`) into the foreground app (Slack, Discord, Google Docs, Word, IDE).
+- **Messaging & Email**: `send_whatsapp_message` (WhatsApp desktop & web), `send_telegram_message` (Telegram URI & desktop), and `compose_email` (drafts via system mailto: or Web Gmail).
+- **Daily Developer Ergonomics**: `open_project_in_editor(directory_path, editor)` launches projects in VS Code, Cursor, PyCharm, Sublime, etc., and `git_quick_action(action)` handles one-click commits, pull, push, sync, stash, and status.
+
+### 🖥️ 5. Multi-Monitor High-DPI Calibration & Workspace Grid Profiles
+- **Per-Monitor DPI Awareness V2**: Auto-initializes Windows `SetProcessDpiAwarenessContext(-4)` with `shcore.dll` fallbacks to eliminate coordinate drift and blurring across high-DPI scaling (100%, 125%, 150%, 200%).
+- **Multi-Monitor Window Snapping**: Target specific displays (`monitor_index=0, 1...`) or auto-detect current monitor to snap windows (`left`, `right`, `top`, `bottom`, 4-corner quadrants, `center`, `fullscreen`).
+- **One-Click Workspace Presets**:
+  - `coding`: IDE on Left Half, Terminal on Bottom-Right, Browser on Top-Right.
+  - `research`: Web Browser on Left 60%, Notes / Text Editor on Right 40%.
+  - `dual_screen_coding`: Fullscreen IDE on Primary Monitor, Browser + Terminal split on Secondary Monitor.
+  - `focus`: Centered active application window with minimized background distractions.
+- **Persistent Custom Layouts**: Save and restore complete multi-window workspaces (`save_workspace_profile`, `load_workspace_profile`) backed by SQLite.
+
+### 🔬 5. Autonomous Deep Research Engine & Statistical Chart Synthesis
+- **Multi-Step Recursive Web Intelligence**: Deconstructs complex queries, searches across multiple search engines, verifies facts against Wikipedia, and parses clean article markdown via Trafilatura.
+- **High-DPI Statistical Charting**: Generates 300 DPI publication-grade charts (`bar`, `horizontal_bar`, `line`, `pie`, `donut`, `area`, `scatter`) with modern dark/light themes.
+- **Publication-Grade PDF Reports**: Compiles synthesized findings into structured A4 PDF documents with custom typography, tables, and inlined visual charts saved directly to Downloads.
+
+### 🛡️ 6. Self-Healing Sandbox & Dynamic Tool Synthesis
+- **On-The-Fly Tool Creation**: Synthesizes new Python tools dynamically when FRIDAY encounters missing capabilities.
+- **Isolated Subprocess Sandbox**: Runs synthesized tools in a sandboxed runtime, auto-installs missing dependencies via pip, catches exceptions, and iteratively debugs/heals the code until tests pass.
+- **Live Tool Activation**: Dynamically registers newly validated tools directly into the live MCP Tool Bridge without restarting the server.
+
+### 💾 7. Persistent Semantic Memory (SQLite + WAL + FTS5)
+- Zero-config full-text semantic search using SQLite's native FTS5 engine with WAL mode concurrency (`PRAGMA journal_mode=WAL;`).
+- Automatically stores, indexes, and retrieves user preferences, episodic memories, and session contexts without database lock contention.
+
+### 🌐 8. Futuristic Cyberpunk Desktop HUD
+- **3D Particle Hologram**: Interactive WebGL sphere with 2,200 particle vertices and audio-reactive sine displacement.
+- **Concentric Gyroscopic Rings**: Tri-axial orbital rings with dynamic rotation and mouse parallax.
+- **Real-Time Telemetry**: HUD metrics displaying active model, audio state, memory count, and WebSocket latency.
 
 ---
 
-## Screenshots
+## 🏗️ Architecture & Component Flow
 
-![Dashboard](docs/dashboard.png)
-*Main dashboard - voice visualizer, command console, system controls, and quick-action toolbar*
+```mermaid
+graph TD
+    User([User Voice / Text]) -->|Audio Stream| VAD[Silero VAD v5]
+    VAD -->|Speech Chunks| STT[Faster-Whisper STT]
+    STT -->|Transcribed Text| EchoGate{Acoustic Echo Gate}
+    EchoGate -->|Discard Reverb| Drop((Drop))
+    EchoGate -->|Clean User Command| Core[FridayAgentCore Engine]
 
-![Activity & History](docs/activity-history.png)
-*Activity panel - command history with responses, TTS voice selector, and system stats*
+    Core <-->|Context & Facts| Memory[(SQLite + FTS5 Memory)]
+    Core -->|Multi-Turn Reasoning| LLM{LLM Inference}
+    LLM -->|Cloud <200ms| Groq[Groq Cloud API]
+    LLM -->|Offline Local| Ollama[Ollama Local Daemon]
 
-## What it does
+    Core -->|Tool Call| Bridge[MCP Tool Bridge]
+    Bridge --> SystemTools[Desktop & System Tools]
+    Bridge --> BrowserTools[Playwright Browser Agent]
+    Bridge --> CodingTools[PowerShell & Code Exec]
+    Bridge --> SearchTools[DuckDuckGo & Weather API]
 
-**Voice & Input**
-- 🎙️ Wake-word voice interaction (`"Friday"`) with separate wake and command STT runtimes
-- ⌨️ Text mode, browser dashboard mode, and Chrome/Edge app-window mode
-- 🔁 Follow-up phrase replay - saying "here also" or "same here" within 60 seconds replays the last action in the new context
-
-**System Control**
-- 🔊 Volume, brightness, lock, sleep, hibernate, shutdown, and restart
-- 🪟 App launching/closing, window minimize/maximize/close/activate, and browser tab controls
-- 🛡️ Guarded hardware actions - volume/brightness changes only run when explicitly requested
-
-**Automation**
-- 🖱️ Full GUI automation: type text, generate-and-type content (emails, essays), click/double-click/right-click, scroll, and OCR-based "click on element"
-- 🌐 DOM browser automation via Playwright CDP - navigate, click, type, screenshot, evaluate JavaScript, and extract page text from a live Chrome/Edge window
-- ⚡ App-context hotkey routing: 65 mapped commands across browser, VS Code, file explorer, media player, and terminal
-- 💬 Contextual action feedback - "Copied.", "Paused the video.", "Undone." instead of generic confirmations
-
-**Intelligence**
-- 👁️ Vision screen understanding - describe the screen or a region, and locate UI elements by natural-language description
-- 🔍 Web, image, file, video, news, and Wikipedia search with session-cached results
-- 🌤️ Live weather queries via voice or text
-- ⏰ Reminders and timers with Windows toast notifications and TTS alerts
-- 🧠 Persistent user profile and memory recall across restarts
-
-**Developer**
-- 💻 Separate coding agent with plan/build modes and independent model configuration
-- 📋 Styled in-dashboard confirm dialogs and toast notifications - no raw browser pop-ups
-- 📊 Centralized rotating logs with request IDs across all runtime paths
-
-## Runtime modes
-
-```bash
-# Text mode
-.\pyenv\Scripts\python.exe main.py -t
-
-# Voice mode
-.\pyenv\Scripts\python.exe main.py -v
-
-# Web dashboard only
-.\pyenv\Scripts\python.exe main.py -w
-
-# Desktop app-window mode (Chrome/Edge app window backed by Flask)
-.\pyenv\Scripts\python.exe main.py -u
+    Core -->|Streaming Tokens| Aggregator[SentenceStreamAggregator]
+    Aggregator -->|Sentence Chunks| TTS[Edge-TTS / Kokoro]
+    TTS -->|Audio Output| Speaker([Speaker Playback])
+    TTS -->|Playback Events| WS[FastAPI WebSocket]
+    WS -->|Audio Reactive Waveform| HUD[React + Three.js 3D Globe]
 ```
 
-Notes:
+---
 
-- `-v` is the voice path and is the default if no mode flag is provided.
-- `-u` currently launches the web dashboard in an app-style browser window.
-- The Flask dashboard runs on `http://localhost:9999`.
+## 🚀 Quick Start
 
-## Voice pipeline
+### 1. Prerequisites
+- **Windows 10 / 11**
+- **Python 3.10+**
+- **Node.js 18+** (for building the React HUD)
+- *(Optional for Local LLM)*: **[Ollama](https://ollama.com/)** (`ollama run qwen2.5:1.5b` or `qwen2.5-coder:7b`)
+- *(Optional for Cloud LLM)*: **[Groq Cloud API Key](https://console.groq.com/)**
 
-- Wake-word trigger: `"Friday"`
-- STT backend: `faster-whisper`
-- Browser/app-window voice input uses the browser Web Speech API (`en-IN` locale for Indian English) and sends normalized transcripts to Flask
-- Voice activity detection: `webrtcvad`
-- TTS: Piper first, optional Edge fallback
-- Barge-in support: active speech can be interrupted by stop phrases
-- TTS echo suppression: a rolling spoken-text buffer plus extended post-TTS ignore windows and acoustic echo cancellation priming prevent the assistant from acting on its own audio output
-- STT resilience: exponential backoff restart loop, `audio-capture` transient error recovery, double-restart prevention, and a stale-session watchdog keep browser STT running without manual intervention
-- The browser listener has a watchdog/restart loop for silent Web Speech stops and posts client-side STT diagnostics to the backend log
-- Critical actions such as shutdown, restart, file deletion, and screenshot deletion require confirmation through a styled in-dashboard dialog
-- STT watchdog pauses while a command utterance is in progress (`listeningForCommand`) to avoid killing the session mid-speech
+### 2. Installation
+```powershell
+# Clone the repository
+git clone https://github.com/thisisdarkstar/All-Rounder-Ai-Agent.git
+cd All-Rounder-Ai-Agent
 
-The codebase uses separate environment controls for wake-word STT and command STT:
+# Switch to the renewed open-stack branch
+git checkout architecture-renewal-open-stack
 
-- `WAKE_STT_MODEL_SIZE`, `WAKE_STT_DEVICE`, `WAKE_STT_COMPUTE_TYPE`
-- `COMMAND_STT_MODEL_SIZE`, `COMMAND_STT_DEVICE`, `COMMAND_STT_COMPUTE_TYPE`
-- Fallbacks also exist through `STT_MODEL_SIZE`, `STT_DEVICE`, and `STT_COMPUTE_TYPE`
-
-## Core capabilities
-
-### System and desktop control
-
-- Volume up/down/set, mute/unmute
-- Brightness up/down/set
-- Volume and brightness actions are filtered against the user's actual prompt before execution, which helps block LLM-hallucinated hardware changes
-- Lock, sleep, hibernate, shutdown, restart
-- App open/close
-- Window minimize/maximize/close/activate
-- Browser tab close/switch/open
-
-### Search and download
-
-- Multi-provider search with normalized results
-- Supported kinds: `web`, `image`, `file`, `video`, `news`
-- Providers used by the current code: DuckDuckGo and Bing, depending on search type
-- Search results are cached in session memory so commands like `open result 1`, `download result 2`, and `more results` work across turns
-- Downloads are validated for scheme, content type, extension, and max file size
-- Default download folder: `~/Downloads/Friday`
-
-### Weather
-
-- Real-time weather queries: "what's the weather", "weather in London", "current temperature"
-- Condition questions: "is it raining today", "will it be sunny tomorrow", "is it cold in Delhi"
-- City is optional - omit it to use a default location or let the LLM handle resolution
-
-### Reminders and timers
-
-- Set timed reminders: "remind me to take medicine in 30 minutes", "remind me at 3pm to call John"
-- Set countdown timers: "set a timer for 5 minutes", "start a timer for 90 seconds"
-- List active reminders: "show my reminders", "what reminders do I have"
-- Cancel reminders: "cancel my reminder", "cancel reminder call John"
-- Reminders fire with Windows toast notifications (via `win10toast` with PowerShell fallback) plus spoken TTS alert
-- Reminders are persisted to `data/reminders.json` and restored on startup so they survive restarts
-
-### User profile and memory
-
-- Persistent preferences stored in `data/user_profile.json` and injected into the assistant's system prompt
-- Teach the assistant facts: "remember my name is Chirag", "remember my city is Mumbai", "save my preferred browser is Chrome"
-- Remove stored facts: "forget my city", "clear my name"
-- Recall recent conversation: "what did I say earlier", "what did we discuss recently"
-- Search past interactions by topic: "what did I search for about Python", "did we talk about reminders"
-
-### Screenshots, clipboard, and automation
-
-- Take, list, open, delete, and bulk-delete screenshots
-- Screenshot thumbnails and latest-screenshot lookup through the API
-- Clipboard read/write/history and file copy/paste helpers
-- Full GUI automation via `pyautogui`:
-  - `type <text>` - types literal text into the focused window
-  - `type <email/application/essay/paragraph> about <topic>` - generates content via LLM (with optional Wikipedia context) then pastes it via clipboard for speed and Unicode support
-  - `write/compose/draft <email/application/letter> here` - generates polished prose and inserts it into the focused field
-  - `write/type/paste <python code/script/function> here` - generates code with the coding model and inserts it into the focused editor without executing or saving
-  - Ambiguous code requests like `write a python script` ask whether to paste at the cursor or create a script file; the file branch saves code without running it
-  - `click` / `double click` / `right click` - at current cursor or given `x y` coordinates
-  - `click on <element>` - takes a screenshot, OCR-scans it with pytesseract, and clicks the matched text; `double click on` and `right click on` variants also supported
-  - `scroll up [N]` / `scroll down [N]` - scroll the focused window N steps (default 3)
-  - Safe keyboard hotkeys and keys: `ctrl+c/v/x/z/y/a/f/s/n/t/w`, `ctrl+shift+t/esc`, `alt+tab`, `win+l/d`, `win+shift+s`, `space`, `enter`, `backspace`, `tab`, `shift+tab`, `esc`, `delete`, arrows, `home/end`, `page up/down`
-  - All hotkey and media commands return contextual responses ("Copied.", "Paused the video.", "Saved.", "Showing desktop.") rather than generic confirmations
-- Select-and-delete UI file flows
-- Contradictory action pairs (e.g., browser back + browser forward in the same LLM response) are filtered before execution
-
-### DOM browser automation
-
-FRIDAY can connect to an existing Chrome or Edge browser window via Chrome DevTools Protocol (CDP) and automate it without moving the system pointer:
-
-- Navigate to a URL (`browser_navigate`)
-- Click a CSS or text selector (`browser_click`)
-- Type into a focused element (`browser_type`)
-- Take a screenshot of the current page (`browser_screenshot`)
-- Evaluate arbitrary JavaScript (`browser_evaluate`)
-- Extract visible page text (`browser_get_text`)
-- Find a DOM element and return its bounding box (`browser_find_element`)
-
-The CDP connection defaults to `http://localhost:9222`. Launch Chrome or Edge with `--remote-debugging-port=9222` to enable it.
-
-### App-context workflows
-
-`backend/agent/workflows/app_context.py` maps 65 natural-language commands to application-specific hotkeys via an `APP_COMMAND_MAP` dict keyed by `(app_tag, normalized_command)`. When the focused window is recognized, FRIDAY dispatches the matching hotkey sequence rather than a generic fallback.
-
-Supported app contexts: browser, VS Code, file explorer, media player, terminal.
-
-Example mappings:
-
-- `(browser, new tab)` → `ctrl+t`
-- `(vscode, open terminal)` → `` ctrl+` ``
-- `(explorer, go up)` → `alt+up`
-- `(media, play pause)` → `space`
-
-### Vision screen understanding
-
-Two tools in `backend/tools/screenshot.py` add vision-model screen comprehension:
-
-- `describe_screen_with_vision(question=None, x=None, y=None, width=None, height=None)` - captures the full screen or a bounding-box region, encodes it as base64 PNG, and asks a vision LLM to describe it or answer a specific question
-- `find_element_with_vision(description)` - asks a vision LLM to locate a UI element by natural-language description and returns normalized screen coordinates
-
-Responses are cached for 10 seconds with a SHA256 key over the image bytes and prompt, so repeated queries on a static screen skip redundant LLM calls. Low-confidence locate results (below 0.75) are flagged for confirmation before any click action.
-
-The vision model is configured separately with `VISION_MODEL` in `.env` and falls back to `LLM_MODEL` / `MODEL_NAME` if not set.
-
-### Coding agent
-
-The project includes a separate coding workflow in `backend/core/coding_agent.py`:
-
-- `plan` mode: generates a structured markdown implementation plan
-- `build` mode: generates code, runs it, attempts auto-fixes, and saves output
-- Uses independent `CODING_*` environment variables so it can run on a different model than the main assistant
-
-## Observability and logs
-
-FRIDAY uses shared logging helpers in `backend/utils/friday_logging.py` so runtime paths write consistent, traceable logs.
-
-- Main runtime log: `backend/logs/friday.log`
-- Model classifier log: `backend/logs/model.log`
-- Wake-word trigger log: `backend/logs/voice_trigger.log`
-- Log files rotate by default to avoid unbounded growth
-- Flask responses include `X-Request-ID`; the same ID appears in logs for that request
-- Text and voice command loops also create request IDs so classifier, agent, dispatcher, and tool logs can be correlated
-- Tool execution logs include tool name, category, success/failure, duration, and a short output/error preview
-- Browser-side voice events are accepted through `/api/client-log`, so Web Speech errors, endings, and restart attempts appear in `backend/logs/friday.log`
-- Exceptions in the main agent, Flask routes, LLM client, tool registry, system controls, screenshots, and voice trigger preserve stack traces
-
-Logging environment variables:
-
-- `FRIDAY_LOG_LEVEL` defaults to `INFO`
-- `FRIDAY_LOG_MAX_BYTES` defaults to `5242880`
-- `FRIDAY_LOG_BACKUP_COUNT` defaults to `5`
-- `FRIDAY_LOG_CONSOLE` can be set to `1`, `true`, `yes`, or `on` to mirror logs to stderr
-
-## Setup
-
-### Prerequisites
-
-- Windows is the primary target platform
-- Python 3.10+
-- A working microphone for voice mode
-- LM Studio or another OpenAI-compatible local endpoint if you want local LLM inference
-- Optional: Piper executable for local-first TTS
-- Optional: Tesseract OCR binary for `click on <element>` automation - download from the [UB-Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki). If Windows refuses to extend `PATH` because it is too long, set `TESSERACT_CMD` in `.env` instead; the `pytesseract` Python wrapper is already in `requirements.txt`.
-
-### Installation
-
-**Step 1 - Create and activate the virtual environment:**
-
-```bash
+# Create and activate virtual environment
 python -m venv pyenv
 .\pyenv\Scripts\activate
-```
 
-**Step 2 - Upgrade pip, setuptools, and wheel:**
-
-```bash
-python -m pip install --upgrade pip setuptools wheel
-```
-
-**Step 3 - (Optional) Install PyTorch with CUDA 12.1 support for GPU-accelerated STT:**
-
-```bash
-pip install torch==2.4.1+cu121 torchvision==0.19.1+cu121 torchaudio==2.4.1+cu121 --index-url https://download.pytorch.org/whl/cu121
-```
-
-> Skip this step if you are running CPU-only. `faster-whisper` will still work without a GPU.
-
-**Step 4 - Install dependencies:**
-
-```bash
+# Install backend dependencies
 pip install -r requirements.txt
+
+# Install frontend dependencies and build HUD
+cd apps/desktop-ui
+npm install
+npm run build
+cd ../..
 ```
 
-**Step 5 - (Optional) Install dev/test tooling:**
-
-```bash
-pip install -r requirements-dev.txt
+### 3. One-Click Launch
+Run the automated launcher:
+```powershell
+.\start.ps1
 ```
 
-### Recommended models
+Or start specific modes manually:
+```powershell
+# Launch FastAPI Web Server & Full HUD (http://127.0.0.1:9999)
+python main.py -w
 
-These are personally recommended models based on benchmarking across 6 models under LM Studio on a local machine. All candidates were tested under ≤3B parameters (to stay fast on CPU/integrated GPU) except the coding model.
+# Launch Interactive Text CLI
+python main.py -t
 
-**Intent/brain** - tested `qwen2.5-1.5b-instruct` and `qwen3-vl-2b-instruct` on a 15-task benchmark (easy/medium/hard), and a separate 75-task routing suite against Google Gemini Nano (the on-device model built into Chrome):
-
-| Model | Intent score | Avg latency |
-|---|---|---|
-| `qwen2.5-1.5b-instruct` ✅ | **74/75 (98.7%)** | 635 ms |
-| `qwen3-vl-2b-instruct` | 14/15 (93.3%) | 2279 ms |
-| Google Gemini Nano (Chrome built-in) | 34/75 (45.3%) | 419 ms |
-
-**Vision** - tested 4 models on a 14-task screen-understanding suite (OCR, element location, layout, dark mode, spatial reasoning):
-
-| Model | Vision score | Avg latency |
-|---|---|---|
-| `qwen3-vl-2b-instruct` ✅ | **14/14 (100%)** | **1116 ms** |
-| `mistralai/ministral-3-3b` | 14/14 (100%) | 8259 ms |
-| `ministral-3b-instruct-2512` | 13/14 (92.8%) | 7454 ms |
-| `smolvlm2-2.2b-instruct` | 11/14 (78.5%) | 3048 ms |
-
-`qwen3-vl-2b` matches Ministral's vision accuracy but is **7.4× faster** on the same hardware.
-
-**Coding** - `qwen3.5-9b-sushi-coder-rl` (a fine-tuned Qwen3.5-9B variant) is the personal recommendation for the coding agent. It handles plan/build mode, multi-language generation, and code auto-fix well at this parameter count.
-
-**Summary**
-
-| Role | Recommended model |
-|---|---|
-| Main brain (intent + commands) | `qwen2.5-1.5b-instruct` |
-| Vision / screen understanding | `qwen3-vl-2b-instruct` |
-| Coding agent | `qwen3.5-9b-sushi-coder-rl` |
-
-> These are personal recommendations - any OpenAI-compatible model works. Larger models will be more accurate but slower; Google Gemini Nano (Chrome's built-in on-device model) was also tested but scored only 45% on the intent routing suite, making it unsuitable as a standalone brain for FRIDAY.
+# Launch Standalone Voice Assistant (Silero VAD + Barge-In)
+python main.py -v
+```
 
 ---
 
-### Quick Start
+## ⚙️ Configuration (`.env`)
 
-The minimum to get the dashboard running with a local LLM:
+Configure your parameters in `.env`:
 
-1. Start LM Studio (or any OpenAI-compatible server) on `http://localhost:1234`
-2. Copy `backend/.env.example` to `backend/.env` and set at minimum:
+```ini
+# =============================================================================
+# FRIDAY AI - Environment Configuration
+# =============================================================================
 
-```env
-LLM_ENDPOINT=http://localhost:1234/v1
-LLM_MODEL=your-model-name
-LLM_API_KEY=not-needed
+# Default LLM Provider: 'ollama' or 'groq'
+LLM_PROVIDER=ollama
+LLM_MODEL=qwen2.5:1.5b
+LLM_ENDPOINT=http://localhost:11434/v1
+
+# Groq Cloud Configuration
+GROQ_API_KEY=gsk_your_groq_api_key_here
+GROQ_MODEL=openai/gpt-oss-120b
+
+# Local Models Configuration
+CODING_MODEL=qwen2.5-coder:7b
+VISION_MODEL=qwen3-vl:2b
+
+# Voice & Audio
 TTS_PROVIDER=edge
+TTS_DEFAULT_VOICE=aria
+VAD_CONFIDENCE_THRESHOLD=0.5
+
+# Server
+PORT=9999
+HOST=127.0.0.1
 ```
-
-3. Launch the web dashboard:
-
-```bash
-.\pyenv\Scripts\python.exe main.py -w
-```
-
-4. Open `http://localhost:9999` in your browser. For voice mode replace `-w` with `-v`.
 
 ---
 
-### LLM configuration
+## 🧪 Verification & Test Suite
 
-The main assistant reads configuration from `.env`, preferring `backend/.env` first if present. A commented template is available at `backend/.env.example`.
+Run the full automated pytest suite covering all 20 integrated subsystems:
 
-Important variables:
-
-| Variable | Description |
-|---|---|
-| `LLM_PROVIDER` | Provider tag (e.g. `lmstudio`, `openai`) |
-| `LLM_ENDPOINT` | API base URL (default: `http://localhost:1234/v1`) |
-| `LLM_MODEL` | Model name to request (default: `qwen2.5-1.5b-instruct`) |
-| `LLM_API_KEY` | API key - use any string for local endpoints |
-| `LLM_TEMPERATURE` | Sampling temperature |
-| `LLM_MAX_TOKENS` | Max tokens per response |
-| `LLM_TIMEOUT` | Request timeout in seconds |
-| `VISION_MODEL` | Vision model for screen understanding; falls back to `LLM_MODEL` if not set |
-
-### TTS configuration
-
-| Variable | Description |
-|---|---|
-| `TTS_PROVIDER` | `piper` or `edge` |
-| `TTS_DEFAULT_VOICE` | Default voice ID (default: `aria`) |
-| `TTS_ENABLE_EDGE_FALLBACK` | Fall back to Edge TTS if Piper fails |
-| `EDGE_TTS_RATE` | Speech rate for Edge TTS (e.g. `+10%`) |
-| `PIPER_EXECUTABLE` | Path to the Piper binary |
-| `PIPER_DATA_DIR` | Directory containing Piper voice models |
-| `PIPER_DOWNLOAD_DIR` | Where to cache downloaded Piper models |
-| `PIPER_SPEAKER_ID` | Speaker ID for multi-speaker models |
-| `PIPER_TIMEOUT_SECONDS` | Piper synthesis timeout |
-
-Voice catalog lives in `backend/utils/voices.py`. The default voice is `aria`.
-
-### Coding-agent configuration
-
-| Variable | Description |
-|---|---|
-| `CODING_PROVIDER` | Provider for the coding model |
-| `CODING_MODEL` | Model used for code generation |
-| `CODING_PLAN_MODEL` | Model used for plan-mode output |
-| `CODING_API_KEY` | API key for the coding endpoint |
-| `CODING_ENDPOINT` | Coding model base URL |
-| `CODING_TEMPERATURE` | Sampling temperature |
-| `CODING_MAX_TOKENS` | Max tokens per generation |
-| `CODING_TIMEOUT` | Request timeout in seconds |
-| `CODING_MAX_FIX_ATTEMPTS` | Auto-fix retry limit after a failed build |
-
-## API surface
-
-The Flask app is defined in `frontend/__init__.py` and serves the dashboard plus REST endpoints.
-
-### System and command endpoints
-
-- `GET /`
-- `GET /api/system`
-- `GET|POST /api/volume`
-- `GET|POST /api/brightness`
-- `POST /api/command`
-- `POST /api/action/<action>`
-
-### Screenshot endpoints
-
-- `GET /api/screenshots`
-- `GET /api/screenshots/<int:screenshot_index>/thumbnail`
-- `POST /api/screenshots/<int:screenshot_index>/open`
-- `POST /api/screenshots/<int:screenshot_index>/delete`
-- `POST /api/screenshots/delete_all`
-- `GET /api/screenshots/latest`
-
-### Search and result endpoints
-
-- `POST /api/search`
-- `GET /api/results`
-- `POST /api/results/<int:result_index>/open`
-- `POST /api/results/<int:result_index>/download`
-
-### Voice and TTS endpoints
-
-- `POST /api/voice/process`
-- `POST /api/voice/normalize`
-- `GET /api/voice/status`
-- `GET /api/health`
-- `POST /api/client-log`
-- `POST /api/tts`
-- `POST /api/tts/stop`
-- `POST /api/tts/barge-in`
-- `GET /api/tts/status`
-- `GET /api/voices`
-
-### Settings endpoints
-
-- `GET /api/settings`
-- `POST /api/settings`
-
-`GET /api/settings` returns `has_api_key` and `api_key_preview`, not the raw key. Posting a blank API key keeps the saved value; send `clear_api_key: true` to remove it.
-
-## Project structure
+```powershell
+.\pyenv\Scripts\activate
+pytest tests/test_renewed_stack.py -v
+```
 
 ```text
-Friday-Assistant/
+tests/test_renewed_stack.py::test_silero_vad_processing PASSED                     [  5%]
+tests/test_renewed_stack.py::test_memory_store_lifecycle PASSED                    [ 10%]
+tests/test_renewed_stack.py::test_mcp_bridge_manual_registration_and_execution PASSED [ 15%]
+tests/test_renewed_stack.py::test_fastapi_server_endpoints PASSED                  [ 20%]
+tests/test_renewed_stack.py::test_desktop_and_gui_tools PASSED                     [ 25%]
+tests/test_renewed_stack.py::test_scheduler_and_reminders PASSED                   [ 30%]
+tests/test_renewed_stack.py::test_search_and_weather_tools PASSED                  [ 35%]
+tests/test_renewed_stack.py::test_file_management_tools PASSED                     [ 40%]
+tests/test_renewed_stack.py::test_coding_and_terminal_tools PASSED                 [ 45%]
+tests/test_renewed_stack.py::test_application_and_window_tools PASSED              [ 50%]
+tests/test_renewed_stack.py::test_vision_screen_capture PASSED                     [ 55%]
+tests/test_renewed_stack.py::test_autonomous_coding_engine_refactor PASSED         [ 60%]
+tests/test_renewed_stack.py::test_system_health_diagnostics PASSED                 [ 65%]
+tests/test_renewed_stack.py::test_hermes_tool_call_parsing PASSED                  [ 70%]
+tests/test_renewed_stack.py::test_hermes_autonomous_skill_creation PASSED           [ 75%]
+tests/test_renewed_stack.py::test_crawler_tools PASSED                             [ 80%]
+tests/test_renewed_stack.py::test_friday_wake_word_detector PASSED                 [ 85%]
+tests/test_renewed_stack.py::test_kokoro_tts_engine PASSED                         [ 90%]
+tests/test_renewed_stack.py::test_vector_memory_store PASSED                       [ 95%]
+tests/test_renewed_stack.py::test_streaming_voice_pipeline PASSED                  [100%]
+
+======================== 20 passed, 1 warning in 8.02s ========================
+```
+
+---
+
+## 📁 Repository Structure
+
+```
+All-Rounder-Ai-Agent/
+├── apps/
+│   └── desktop-ui/              # React 18 + Vite + Three.js 3D Cyber Globe HUD
+│       ├── src/
+│       │   ├── components/      # OrbVisualizer, ModelSelector, ChatDrawer
+│       │   ├── App.tsx          # Full-screen HUD & Echo-Gating controller
+│       │   └── index.css        # Cyberpunk glassmorphism design tokens
+│       └── dist/                # Pre-built production bundle served by FastAPI
 ├── backend/
-│   ├── agent/          # FRIDAY agent, tool dispatcher, workflows
-│   ├── config/         # LLM and coding model config
-│   ├── core/           # STT, TTS, voice runtime, LLM client, session memory
-│   ├── tools/          # All executable tools (system, automation, search, etc.)
-│   └── utils/          # Intent router, voice normalization, logging, prompts
-├── frontend/
-│   ├── routes/         # Flask API endpoints
-│   ├── static/         # CSS and JS
-│   └── templates/      # Dashboard HTML
-├── tests/
-├── data/               # Persistent storage (reminders, profile, history)
-├── main.py
-├── requirements.txt
-└── requirements-dev.txt
+│   ├── agent/
+│   │   └── core.py              # Multi-turn reasoning loop with Groq & Ollama
+│   ├── memory/
+│   │   └── store.py             # SQLite + FTS5 semantic memory store
+│   ├── server/
+│   │   ├── app.py               # FastAPI server, REST routes & static mounts
+│   │   └── websocket_manager.py # WebSocket broadcasting & audio telemetry
+│   ├── tools/
+│   │   ├── mcp_bridge.py        # Model Context Protocol schema bridge
+│   │   ├── registry.py          # Unified tool registry
+│   │   ├── desktop.py           # Volume, brightness, battery, screenshots
+│   │   ├── gui.py               # PyAutoGUI mouse, typing, clipboard
+│   │   ├── files.py             # Safe filesystem ops & recursive search
+│   │   ├── coding.py            # Sandboxed PowerShell & Python exec
+│   │   ├── apps.py              # Windows app launcher & window manager
+│   │   ├── scheduler.py         # APScheduler timers & Windows toasts
+│   │   ├── search.py            # Multi-engine search & weather API
+│   │   └── browser_agent.py     # Playwright autonomous browser agent
+│   ├── voice/
+│   │   ├── vad.py               # Silero VAD v5 32ms audio buffer processor
+│   │   ├── streaming_pipeline.py# Pipecat sentence aggregator & audio player
+│   │   └── engine.py            # Voice engine with full-duplex Barge-In
+│   └── logging_config.py        # Multi-handler rotating logger (friday.log)
+├── data/                        # Persistent SQLite database & audio cache
+├── logs/                        # Rotating debug & agent execution traces
+├── tests/                       # 20 integration test suites
+├── main.py                      # Master CLI entrypoint (-w, -t, -v)
+├── start.ps1                    # One-click Windows PowerShell starter
+├── requirements.txt             # Open-source Python dependencies
+└── README.md                    # Project documentation
 ```
 
-## Tests
+---
 
-Current test modules include coverage for:
+## 🛡️ License
 
-- Intent routing - comprehensive tests covering all 27 categories: system, volume/brightness, window, tab, screenshot, clipboard, files, search, download, automation (type/click/scroll/OCR), weather, reminders, memory recall, and adversarial/negation cases
-- Agent/brain alignment
-- Tool dispatcher memory behavior
-- Search and downloader tools
-- STT/TTS utilities
-- Voice normalization, runtime, and API flows
-- Coding-agent behavior
-- Browser automation - CDP connection, navigation, click, type, screenshot, evaluate, and element-find tools
-- App-context workflows - hotkey dispatch for all 5 app contexts across 65 command mappings
-- Voice simulation fixtures - barge-in, destructive action confirmation, wake-phrase, and voice API flows
-- Vision screen understanding - describe and find-element tools, caching, region validation, and intent routing
-- Reminder lifecycle - create, list, cancel, restore, and toast notification flows
-- Config API - settings endpoint read/write and API key masking
-- LLM intent classification - routing accuracy and category coverage for the LLM classification layer
-
-Run the suite with:
-
-```bash
-.\pyenv\Scripts\python.exe -m pytest
-```
-
-Useful focused checks after routing or tool changes:
-
-```bash
-.\pyenv\Scripts\python.exe -m pytest tests\test_clipboard_tools.py tests\test_friday_agent_brain_alignment.py tests\test_tool_dispatcher_memory.py tests\test_voice_api.py tests\test_intent_routing_comprehensive.py tests\test_llm_intent_classification.py
-```
-
-Focused checks for new capability areas:
-
-```bash
-.\pyenv\Scripts\python.exe -m pytest tests\test_browser_automation.py tests\test_app_context_workflows.py tests\test_vision_screen.py tests\test_reminder_lifecycle.py
-```
-
-## Troubleshooting
-
-### LLM not responding
-
-- Check that your configured endpoint is reachable
-- For local mode, verify LM Studio or your OpenAI-compatible server is running
-- Confirm `LLM_MODEL` and `LLM_ENDPOINT` in `.env`
-
-### Voice mode is not hearing commands
-
-- Check the microphone device and `MIC_DEVICE_INDEX`
-- Try smaller CPU-friendly models for wake and command STT
-- Confirm `faster-whisper` and `sounddevice` installed correctly
-- In `-u` app-window mode, Chrome/Edge Web Speech can end without a backend crash; the frontend now restarts it with exponential backoff and logs `stt_*` client events through `/api/client-log`
-- If app-window STT still appears stuck, toggle the voice panel or reload the app window, then check `backend/logs/friday.log` for `Client event=stt_error`, `stt_end`, or `stt_watchdog_stale`
-- The browser STT runs in `en-IN` (Indian English) locale; if commands are being misheard, check `backend/utils/voice_normalization.py` - common mishear corrections are defined in `VOICE_ONLY_CORRECTIONS`
-- Single-word commands (e.g. `click`, `type`, `scroll`) are only accepted if they appear in `ACTION_SINGLE_WORDS` in `backend/utils/voice_phrases.py`; add new single-word commands there if they are being silently dropped
-
-### Assistant acting on its own TTS output
-
-- The browser client suppresses TTS echo via a rolling spoken-text buffer and extended post-TTS ignore windows
-- If the assistant still picks up its own voice, the `ignoreResultsUntil` windows in `app.js` can be lengthened (`stopTtsPlayback`, `resetRecognitionAfterTtsStop`)
-- Browser mic capture uses non-ducking constraints; FRIDAY filters TTS echo in software instead of asking Chrome/Windows to suppress local audio
-- App-window startup sets the current user's Windows Communications setting to "Do nothing" so opening the mic does not lower Spotify/YouTube/system audio. Set `FRIDAY_DISABLE_WINDOWS_AUDIO_DUCKING=0` to opt out.
-- Extra browser `getUserMedia` mic streams for energy barge-in are disabled by default (`CONFIG.enableEnergyBargeIn = false`) because WebRTC-style capture can trigger ducking.
-
-### TTS is silent
-
-- If Piper is not installed or not configured, enable Edge fallback
-- Verify `PIPER_EXECUTABLE` if using Piper
-- Check the selected audio driver via `TTS_AUDIO_DRIVER`
-
-### Search or downloads fail
-
-- Search relies on live external providers and may fail if network access is blocked
-- Downloads only allow `http` and `https`
-- Large files are blocked by `DOWNLOAD_MAX_FILE_MB`
-
-### Reminders not firing
-
-- Reminders use `threading.Timer` - they only fire while the process is running
-- Restored reminders from `data/reminders.json` are re-armed on startup via `restore_on_startup()` in `main.py`
-- Toast notifications require `win10toast`; if it is not installed the PowerShell fallback is used automatically
-- TTS alert requires the TTS pipeline to be running; in text mode you will still see a log entry
-
-### Weather queries not routing
-
-- The deterministic router handles common weather phrasings before the LLM; edge cases fall through to the LLM naturally
-- The `weather` tool in `backend/tools/search.py` calls a free weather API - ensure network access is available
-
-### User profile not persisting
-
-- Preferences are saved to `data/user_profile.json`; ensure the `data/` directory is writable
-- Use "remember my X is Y" phrasing for the deterministic route; complex phrasing falls through to the LLM
-- To verify stored preferences, ask "what do you know about me" or check `data/user_profile.json` directly
-
-### Unexpected volume or brightness changes
-
-- Current routing should reject volume/brightness actions unless the prompt explicitly asks for them
-- Check `backend/logs/friday.log` for `Filtered unsupported LLM action` and `[ToolDispatcher]` entries
-- Use the request ID in the log line to follow the command from Flask/text/voice input through classifier and tool execution
-- Check `backend/logs/model.log` when the issue looks like classifier output
-
-### Clipboard commands fail
-
-- Commands like `paste all the files here` should route to Ctrl+V automation, including common STT variants such as `file share`
-- Commands like `select the files in here and delete them` route through the active UI as Ctrl+A followed by Delete
-- Clipboard write/read/history tool results use a shared success/error shape so legacy handlers and the dispatcher can report failures without crashing
-
-### Tracing a broken request
-
-- For web/API requests, copy the `X-Request-ID` response header and search for it in `backend/logs/friday.log`
-- For text or voice mode, search for `text-` or `voice-` request IDs in `backend/logs/friday.log`
-- If classification looks wrong, compare the same request ID in `backend/logs/model.log`
-- If wake-word behavior looks wrong, inspect `backend/logs/voice_trigger.log`
-
-## Contributing
-
-Bug reports and feature requests are welcome - open an issue on GitHub. When reporting a bug, include the relevant lines from `backend/logs/friday.log` and the `X-Request-ID` from the failing request if available.
-
-> This project is primarily tuned for Windows desktop control flows. Non-Windows contributions are welcome but not the primary focus.
+Distributed under the **MIT License**. See `LICENSE` for more information.
