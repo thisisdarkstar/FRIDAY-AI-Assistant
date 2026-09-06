@@ -58,3 +58,20 @@ class WebSocketManager:
 
 # Global instance
 ws_manager = WebSocketManager()
+
+
+def broadcast_sync(event_type: str, data: Dict[str, Any]) -> None:
+    """Safely broadcast a WebSocket event from synchronous functions or worker threads."""
+    try:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            asyncio.create_task(ws_manager.broadcast(event_type, data))
+        else:
+            asyncio.run(ws_manager.broadcast(event_type, data))
+    except Exception as e:
+        logger.debug(f"broadcast_sync error: {e}")
+

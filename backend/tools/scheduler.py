@@ -40,11 +40,18 @@ def show_toast_notification(title: str, message: str) -> None:
 def _reminder_job_callback(reminder_id: str, message: str) -> None:
     """Triggered when a reminder expires."""
     logger.info(f"[Reminder Triggered] ID={reminder_id}: {message}")
-    show_toast_notification("FRIDAY Reminder", message)
+    # Play audible notification chime on Windows
     try:
-        from backend.server.websocket_manager import ws_manager
-        import asyncio
-        asyncio.run(ws_manager.broadcast("reminder_alert", {"id": reminder_id, "message": message}))
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+    except Exception:
+        pass
+
+    show_toast_notification("FRIDAY Alert", message)
+    try:
+        from backend.server.websocket_manager import broadcast_sync
+        broadcast_sync("timer_expired", {"id": reminder_id, "message": message})
+        broadcast_sync("reminder_alert", {"id": reminder_id, "message": message})
     except Exception:
         pass
 
@@ -55,9 +62,16 @@ class AssistantScheduler:
     def __init__(self):
         self.scheduler = BackgroundScheduler(jobstores={'default': MemoryJobStore()})
         self.scheduler.start()
+        self._job_metadata: Dict[str, Dict[str, Any]] = {}
         logger.info("AssistantScheduler initialized with MemoryJobStore")
 
-    def add_reminder(self, message: str, run_at: datetime) -> Dict[str, Any]:
+    def add_reminder(
+        self,
+        message: str,
+        run_at: datetime,
+        timer_type: str = "reminder",
+        total_seconds: Optional[int] = None
+    ) -> Dict[str, Any]:
         """Schedule a one-shot reminder at a specific timestamp."""
         job_id = f"reminder_{int(run_at.timestamp())}_{hash(message) % 10000}"
         self.scheduler.add_job(
@@ -68,40 +82,301 @@ class AssistantScheduler:
             id=job_id,
             replace_existing=True
         )
+
+        now = datetime.now()
+        tot_sec = total_seconds if total_seconds is not None else max(1, int((run_at - now).total_seconds()))
+        meta = {
+            "id": job_id,
+            "message": message,
+            "total_seconds": tot_sec,
+            "created_at": now.isoformat(),
+            "run_at": run_at.isoformat(),
+            "timer_type": timer_type
+        }
+        self._job_metadata[job_id] = meta
+
+        # Broadcast live event to HUD
+        try:
+            from backend.server.websocket_manager import broadcast_sync
+            broadcast_sync("timer_created", meta)
+        except Exception:
+            pass
+
         return {
             "success": True,
             "job_id": job_id,
             "message": f"Reminder set for {run_at.strftime('%Y-%m-%d %H:%M:%S')}",
-            "run_at": run_at.isoformat()
+            "run_at": run_at.isoformat(),
+            "total_seconds": tot_sec,
+            "timer_type": timer_type
         }
 
     def set_timer(self, message: str, seconds: int) -> Dict[str, Any]:
         """Set a timer for N seconds from now."""
         run_at = datetime.now() + timedelta(seconds=seconds)
-        return self.add_reminder(message=message, run_at=run_at)
+        res = self.add_reminder(
+            message=message,
+            run_at=run_at,
+            timer_type="timer",
+            total_seconds=seconds
+        )
+        res["message"] = f"Timer set for {seconds} seconds ({message})"
+        return res
+
+    def set_alarm(self, time_str: str, message: str = "Alarm") -> Dict[str, Any]:
+        """Set an alarm for a specific clock time (e.g. '7:00 AM', '19:30', '8am')."""
+        try:
+            import re
+            now = datetime.now()
+            clean_time = time_str.strip().lower()
+
+            target_hour = None
+            target_min = 0
+
+            # Match 12-hour format: "7:30 am", "7:30pm", "7am", "7 pm"
+            ampm_match = re.match(r'^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$', clean_time)
+            if ampm_match:
+                hour = int(ampm_match.group(1))
+                minute = int(ampm_match.group(2) or 0)
+                period = ampm_match.group(3)
+                if period == "pm" and hour < 12:
+                    hour += 12
+                elif period == "am" and hour == 12:
+                    hour = 0
+                target_hour = hour
+                target_min = minute
+            else:
+                # 24-hour format: "19:30", "07:30", "7:30"
+                h24_match = re.match(r'^(\d{1,2}):(\d{2})$', clean_time)
+                if h24_match:
+                    target_hour = int(h24_match.group(1))
+                    target_min = int(h24_match.group(2))
+                else:
+                    # Bare hour: "7", "19"
+                    h_match = re.match(r'^(\d{1,2})$', clean_time)
+                    if h_match:
+                        target_hour = int(h_match.group(1))
+                        target_min = 0
+
+            if target_hour is None or not (0 <= target_hour <= 23) or not (0 <= target_min <= 59):
+                return {
+                    "success": False,
+                    "error": f"Invalid time format '{time_str}'. Supported formats: '7:00 AM', '19:30', '8am'."
+                }
+
+            run_at = now.replace(hour=target_hour, minute=target_min, second=0, microsecond=0)
+            if run_at <= now:
+                # Target time already passed today; schedule for tomorrow
+                run_at += timedelta(days=1)
+
+            res = self.add_reminder(message=message, run_at=run_at, timer_type="alarm")
+            res["message"] = f"Alarm set for {run_at.strftime('%A, %b %d at %I:%M %p')}"
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     def list_reminders(self) -> List[Dict[str, Any]]:
-        """List all upcoming active reminders."""
+        """List all upcoming active reminders with full countdown telemetry."""
         jobs = []
+        now = datetime.now()
+        active_job_ids = set()
         for job in self.scheduler.get_jobs():
+            active_job_ids.add(job.id)
+            meta = self._job_metadata.get(job.id, {})
+            is_paused = meta.get("is_paused", False)
+            next_run = job.next_run_time
+
+            if is_paused:
+                rem = meta.get("remaining_seconds", 0)
+            elif next_run:
+                next_run_naive = next_run.replace(tzinfo=None) if next_run.tzinfo else next_run
+                rem = max(0, int((next_run_naive - now).total_seconds()))
+            else:
+                rem = 0
+
+            tot = meta.get("total_seconds", rem)
             jobs.append({
                 "id": job.id,
-                "next_run_time": job.next_run_time.isoformat() if job.next_run_time else None,
-                "message": job.args[1] if len(job.args) > 1 else ""
+                "next_run_time": next_run.isoformat() if next_run else None,
+                "run_at": next_run.isoformat() if next_run else None,
+                "message": meta.get("message") or (job.args[1] if len(job.args) > 1 else ""),
+                "created_at": meta.get("created_at"),
+                "total_seconds": max(tot, rem),
+                "remaining_seconds": rem,
+                "timer_type": meta.get("timer_type", "timer"),
+                "is_paused": is_paused
             })
+
+        # Purge stale metadata
+        for j_id in list(self._job_metadata.keys()):
+            if j_id not in active_job_ids:
+                self._job_metadata.pop(j_id, None)
+
         return jobs
+
+    def _find_job(self, target: Optional[str] = None) -> Optional[Any]:
+        """Find an active job by ID, label, or get the most recent active job."""
+        jobs = self.scheduler.get_jobs()
+        if not jobs:
+            return None
+        if not target or target.strip().lower() in ("active", "current", "timer", "alarm", "this"):
+            # Return latest added job
+            return jobs[-1]
+
+        t_clean = target.strip().lower()
+        for j in jobs:
+            if j.id == target:
+                return j
+            meta = self._job_metadata.get(j.id, {})
+            msg = (meta.get("message") or (j.args[1] if len(j.args) > 1 else "")).lower()
+            if t_clean in msg or t_clean in j.id.lower():
+                return j
+        return jobs[-1]
+
+    def cancel_timer(self, target: Optional[str] = None) -> Dict[str, Any]:
+        """Cancel an active timer/alarm by target label, ID, or cancel the active one."""
+        jobs = self.scheduler.get_jobs()
+        if not jobs:
+            return {"success": False, "message": "No active timers or alarms are currently running."}
+
+        t_clean = (target or "").strip().lower()
+        if t_clean == "all":
+            count = len(jobs)
+            for j in jobs:
+                self.cancel_reminder(j.id)
+            return {"success": True, "message": f"Cancelled all {count} active timers."}
+
+        job = self._find_job(target)
+        if not job:
+            return {"success": False, "message": f"Could not find an active timer matching '{target}'."}
+
+        job_id = job.id
+        meta = self._job_metadata.get(job_id, {})
+        label = meta.get("message") or "Timer"
+        return self.cancel_reminder(job_id)
+
+    def pause_timer(self, target: Optional[str] = None) -> Dict[str, Any]:
+        """Pause a running timer/alarm countdown."""
+        job = self._find_job(target)
+        if not job:
+            return {"success": False, "message": "No active timers found to pause."}
+
+        meta = self._job_metadata.get(job.id, {})
+        if meta.get("is_paused"):
+            return {"success": True, "message": f"Timer '{meta.get('message', 'Timer')}' is already paused."}
+
+        now = datetime.now()
+        next_run = job.next_run_time
+        if next_run:
+            next_run_naive = next_run.replace(tzinfo=None) if next_run.tzinfo else next_run
+            rem = max(0, int((next_run_naive - now).total_seconds()))
+        else:
+            rem = meta.get("remaining_seconds", 0)
+
+        try:
+            job.pause()
+            meta["is_paused"] = True
+            meta["remaining_seconds"] = rem
+            self._job_metadata[job.id] = meta
+
+            try:
+                from backend.server.websocket_manager import broadcast_sync
+                broadcast_sync("timer_paused", {"id": job.id, "remaining_seconds": rem, "is_paused": True})
+            except Exception:
+                pass
+
+            return {
+                "success": True,
+                "job_id": job.id,
+                "message": f"Paused timer '{meta.get('message', 'Timer')}' with {rem} seconds remaining.",
+                "remaining_seconds": rem,
+                "is_paused": True
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def resume_timer(self, target: Optional[str] = None) -> Dict[str, Any]:
+        """Resume a paused timer/alarm countdown."""
+        job = self._find_job(target)
+        if not job:
+            return {"success": False, "message": "No active timers found to resume."}
+
+        meta = self._job_metadata.get(job.id, {})
+        if not meta.get("is_paused"):
+            return {"success": True, "message": f"Timer '{meta.get('message', 'Timer')}' is already running."}
+
+        rem = max(1, meta.get("remaining_seconds", 60))
+        new_run_at = datetime.now() + timedelta(seconds=rem)
+
+        try:
+            job.modify(next_run_time=new_run_at)
+            job.resume()
+            meta["is_paused"] = False
+            meta["run_at"] = new_run_at.isoformat()
+            self._job_metadata[job.id] = meta
+
+            try:
+                from backend.server.websocket_manager import broadcast_sync
+                broadcast_sync("timer_resumed", {
+                    "id": job.id,
+                    "run_at": new_run_at.isoformat(),
+                    "remaining_seconds": rem,
+                    "is_paused": False
+                })
+            except Exception:
+                pass
+
+            return {
+                "success": True,
+                "job_id": job.id,
+                "message": f"Resumed timer '{meta.get('message', 'Timer')}'. {rem} seconds remaining.",
+                "remaining_seconds": rem,
+                "run_at": new_run_at.isoformat(),
+                "is_paused": False
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     def cancel_reminder(self, job_id: str) -> Dict[str, Any]:
         """Cancel a reminder by job ID."""
         try:
             self.scheduler.remove_job(job_id)
-            return {"success": True, "message": f"Cancelled reminder {job_id}"}
+            meta = self._job_metadata.pop(job_id, {})
+            label = meta.get("message") or "Timer"
+            try:
+                from backend.server.websocket_manager import broadcast_sync
+                broadcast_sync("timer_cancelled", {"id": job_id})
+            except Exception:
+                pass
+            return {"success": True, "message": f"Cancelled {label}."}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
 
 # Global instance
 assistant_scheduler = AssistantScheduler()
+
+# Module-level convenience wrappers
+def set_timer(message: str, seconds: int) -> Dict[str, Any]:
+    return assistant_scheduler.set_timer(message=message, seconds=seconds)
+
+def set_alarm(time_str: str, message: str = "Alarm") -> Dict[str, Any]:
+    return assistant_scheduler.set_alarm(time_str=time_str, message=message)
+
+def list_reminders() -> List[Dict[str, Any]]:
+    return assistant_scheduler.list_reminders()
+
+def cancel_reminder(job_id: str) -> Dict[str, Any]:
+    return assistant_scheduler.cancel_reminder(job_id=job_id)
+
+def cancel_timer(target: Optional[str] = None) -> Dict[str, Any]:
+    return assistant_scheduler.cancel_timer(target=target)
+
+def pause_timer(target: Optional[str] = None) -> Dict[str, Any]:
+    return assistant_scheduler.pause_timer(target=target)
+
+def resume_timer(target: Optional[str] = None) -> Dict[str, Any]:
+    return assistant_scheduler.resume_timer(target=target)
 
 
 def register_scheduler_tools(bridge: Any) -> None:
@@ -118,6 +393,56 @@ def register_scheduler_tools(bridge: Any) -> None:
             "required": ["message", "seconds"]
         },
         handler=assistant_scheduler.set_timer,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="set_alarm",
+        description="Set an alarm for a specific clock time (e.g. '7:00 AM', '18:30') with an alert message",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "time_str": {"type": "string", "description": "Target clock time such as '7:00 AM', '19:30', or '8am'"},
+                "message": {"type": "string", "description": "Alarm label or reminder message", "default": "Alarm"}
+            },
+            "required": ["time_str"]
+        },
+        handler=assistant_scheduler.set_alarm,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="cancel_timer",
+        description="Cancel or stop a running timer, alarm, or countdown. Optionally pass timer name or omit to cancel active timer.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Optional name, message, ID of the timer, or 'all'", "default": "active"}
+            }
+        },
+        handler=assistant_scheduler.cancel_timer,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="pause_timer",
+        description="Pause an active running countdown timer.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Optional name or ID of the timer to pause", "default": "active"}
+            }
+        },
+        handler=assistant_scheduler.pause_timer,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="resume_timer",
+        description="Resume a paused countdown timer.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Optional name or ID of the timer to resume", "default": "active"}
+            }
+        },
+        handler=assistant_scheduler.resume_timer,
         server_name="scheduler"
     )
     bridge.register_manual_tool(

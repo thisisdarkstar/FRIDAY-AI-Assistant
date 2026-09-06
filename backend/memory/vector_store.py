@@ -104,6 +104,41 @@ class VectorMemoryStore:
             logger.error(f"Error in vector search: {e}")
             return []
 
+    def embed_openrouter(self, texts: List[str], model: str = "liquid/lfm-2.5-embedding-350m:free") -> Optional[List[List[float]]]:
+        """Generate dense embeddings using OpenRouter API."""
+        try:
+            import requests
+            openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
+            if not openrouter_key:
+                logger.warning("OPENROUTER_API_KEY not configured for OpenRouter embeddings.")
+                return None
+
+            resp = requests.post(
+                url="https://openrouter.ai/api/v1/embeddings",
+                headers={
+                    "Authorization": f"Bearer {openrouter_key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://friday-ai.local",
+                    "X-OpenRouter-Title": "FRIDAY AI Assistant"
+                },
+                json={
+                    "model": model,
+                    "input": texts if len(texts) > 1 else texts[0],
+                    "encoding_format": "float"
+                },
+                timeout=15.0
+            )
+
+            if resp.status_code == 200:
+                data = resp.json()
+                if "data" in data and isinstance(data["data"], list):
+                    return [item["embedding"] for item in data["data"]]
+            else:
+                logger.error(f"OpenRouter embedding error ({resp.status_code}): {resp.text}")
+        except Exception as e:
+            logger.error(f"Error calling OpenRouter embeddings: {e}")
+        return None
+
 
 # Global instance
 vector_store = VectorMemoryStore()

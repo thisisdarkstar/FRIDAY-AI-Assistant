@@ -10,6 +10,10 @@ Supports:
 import warnings
 warnings.filterwarnings("ignore")
 
+from dotenv import load_dotenv
+load_dotenv(override=True)
+
+import backend.logging_config
 import argparse
 import asyncio
 import logging

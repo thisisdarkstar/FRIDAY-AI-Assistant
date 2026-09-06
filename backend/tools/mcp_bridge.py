@@ -18,10 +18,13 @@ class MCPToolDefinition(BaseModel):
     description: str
     input_schema: Dict[str, Any] = Field(default_factory=dict)
     server_name: str = "default"
+    environment: str = "desktop_ui"
+    risk_level: str = "safe"
+    verification_strategy: str = "generic"
 
 
 class MCPBridge:
-    """Manages connections to standard MCP servers and registers tools."""
+    """Manages connections to standard MCP servers, registers tools, and enforces safety boundaries."""
 
     def __init__(self, config_path: Optional[str] = None):
         self.config_path = config_path or os.getenv("MCP_CONFIG_PATH", "data/mcp_config.json")
@@ -51,21 +54,59 @@ class MCPBridge:
             except Exception as e:
                 logger.error(f"Error initializing MCP server '{name}': {e}", exc_info=True)
 
-    def register_manual_tool(self, name: str, description: str, input_schema: Dict[str, Any], handler: Any, server_name: str = "internal") -> None:
-        """Register an internal or custom tool into the MCP bridge."""
+    def register_manual_tool(
+        self,
+        name: str,
+        description: str,
+        input_schema: Dict[str, Any],
+        handler: Any,
+        server_name: str = "internal",
+        environment: str = "desktop_ui",
+        risk_level: str = "safe",
+        verification_strategy: str = "generic"
+    ) -> None:
+        """Register an internal or custom tool into the MCP bridge with semantic metadata."""
+        from backend.tools.contracts import TOOL_CONTRACTS
+        contract = TOOL_CONTRACTS.get(name)
+        if contract:
+            env_val = contract.environment.value
+            risk_val = contract.risk_level.value
+            ver_val = contract.verification_strategy
+        else:
+            env_val = environment
+            risk_val = risk_level
+            ver_val = verification_strategy
+
         self.tools[name] = MCPToolDefinition(
             name=name,
             description=description,
             input_schema=input_schema,
             server_name=server_name,
+            environment=env_val,
+            risk_level=risk_val,
+            verification_strategy=ver_val
         )
         setattr(self, f"_handler_{name}", handler)
 
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute a tool by name with arguments."""
+        """Execute a tool by name with arguments and safety policy evaluation."""
         if name not in self.tools:
             return {"success": False, "error": f"Tool '{name}' not found in MCP registry."}
 
+        # 1. Central Safety Policy Boundary Evaluation
+        try:
+            from backend.server.policy import safety_policy, PolicyDecision
+            decision, reason = safety_policy.evaluate(name, arguments)
+            if decision == PolicyDecision.DENY:
+                logger.warning(f"[Safety Policy] Action BLOCKED for '{name}': {reason}")
+                return {"success": False, "error": reason, "blocked_by_policy": True}
+            if decision == PolicyDecision.CONFIRMATION_REQUIRED:
+                logger.info(f"[Safety Policy] Action REQUIRES CONFIRMATION for '{name}': {reason}")
+                return {"success": False, "error": reason, "requires_confirmation": True}
+        except Exception as ex:
+            logger.debug(f"[Safety Policy] Warning evaluating safety policy: {ex}")
+
+        # 2. Tool Execution
         tool_def = self.tools[name]
         handler = getattr(self, f"_handler_{name}", None)
         if handler:
@@ -74,7 +115,16 @@ class MCPBridge:
                     result = await handler(**arguments)
                 else:
                     result = handler(**arguments)
-                return {"success": True, "result": result}
+
+                output = {"success": True, "result": result}
+                if isinstance(result, dict):
+                    # Merge top-level keys like 'message', 'error', 'success' for clean caller inspection
+                    for k, v in result.items():
+                        if k not in output:
+                            output[k] = v
+                    if result.get("success") is False:
+                        output["success"] = False
+                return output
             except Exception as e:
                 logger.exception(f"Error calling MCP tool '{name}': {e}")
                 return {"success": False, "error": str(e)}

@@ -17,6 +17,9 @@ class SileroVoiceDetector:
         self.threshold = threshold
         self.model = None
         self._is_speaking = False
+        self._phrase_buffer = []
+        self._silence_chunks = 0
+        self._has_speech = False
         self._init_model()
 
     def _init_model(self) -> None:
@@ -29,13 +32,47 @@ class SileroVoiceDetector:
             self.model = None
 
     def reset_states(self) -> None:
-        """Reset recurrent states of the VAD model between utterances."""
+        """Reset recurrent states and phrase buffers."""
         if self.model and hasattr(self.model, "reset_states"):
             try:
                 self.model.reset_states()
             except Exception:
                 pass
         self._is_speaking = False
+        self._phrase_buffer = []
+        self._silence_chunks = 0
+        self._has_speech = False
+
+    def is_speech_chunk(self, audio_chunk: np.ndarray) -> bool:
+        """Alias for process_chunk to check if an audio chunk has active voice."""
+        return self.process_chunk(audio_chunk)
+
+    def feed_audio_chunk(self, audio_chunk: np.ndarray) -> Optional[np.ndarray]:
+        """
+        Buffer continuous audio frames. Returns the concatenated phrase numpy array
+        when speech followed by 0.75s of silence is detected.
+        """
+        is_speech = self.process_chunk(audio_chunk)
+        
+        if is_speech:
+            self._has_speech = True
+            self._silence_chunks = 0
+            self._phrase_buffer.append(audio_chunk)
+        elif self._has_speech:
+            self._silence_chunks += 1
+            self._phrase_buffer.append(audio_chunk)
+            
+            # ~0.75 seconds of silence after speech (approx 24 chunks of 32ms)
+            if self._silence_chunks >= 24:
+                if len(self._phrase_buffer) >= 15: # At least ~0.5s of total speech
+                    phrase = np.concatenate(self._phrase_buffer)
+                    self.reset_states()
+                    return phrase
+                else:
+                    self.reset_states()
+                    return None
+
+        return None
 
     def process_chunk(self, audio_chunk: np.ndarray, on_speech_onset: Optional[Callable[[], None]] = None) -> bool:
         """
