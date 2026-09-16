@@ -52,13 +52,18 @@ class GoalVerifier:
             if not world.browser.is_available:
                 return False
             curr_url = world.browser.active_tab_url.lower()
+            if "|" in target:
+                return any(t.strip().lower() in curr_url for t in target.split("|"))
             return target.lower() in curr_url
 
         # 2. Window Active Match
         if p_type == "window_active":
             if not world.active_window or not world.active_window.title:
                 return False
-            return target.lower() in world.active_window.title.lower()
+            curr_win_title = world.active_window.title.lower()
+            if "|" in target:
+                return any(t.strip().lower() in curr_win_title for t in target.split("|"))
+            return target.lower() in curr_win_title
 
         # 3. UI Element Visibility
         if p_type == "ui_element_visible":

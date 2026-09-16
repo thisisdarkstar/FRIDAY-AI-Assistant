@@ -97,6 +97,24 @@ class MemoryStore:
                 cursor.execute("ALTER TABLE custom_providers ADD COLUMN models_json TEXT DEFAULT '[]'")
             except sqlite3.OperationalError:
                 pass
+
+            # Playbooks: Reusable parameterized skills synthesized from successful execution traces
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS playbooks (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    intent_pattern TEXT NOT NULL,
+                    description TEXT,
+                    parameters_schema TEXT NOT NULL,
+                    steps_template TEXT NOT NULL,
+                    terminal_predicates TEXT,
+                    usage_count INTEGER DEFAULT 0,
+                    success_count INTEGER DEFAULT 0,
+                    average_duration_ms INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
             conn.commit()
 
     # --- Profile Methods ---
@@ -494,6 +512,116 @@ class MemoryStore:
             conn.commit()
             return cursor.rowcount > 0
 
+    # --- Playbook & Autonomous Skill Methods ---
+
+    def save_playbook(
+        self,
+        name: str,
+        intent_pattern: str,
+        parameters_schema: Dict[str, Any],
+        steps_template: List[Dict[str, Any]],
+        description: str = "",
+        terminal_predicates: Optional[List[Dict[str, Any]]] = None,
+        playbook_id: Optional[str] = None
+    ) -> str:
+        """Store or update a parameterized execution playbook."""
+        import uuid
+        p_id = playbook_id or f"pb_{uuid.uuid4().hex[:8]}"
+        now = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO playbooks (
+                    id, name, intent_pattern, description, parameters_schema,
+                    steps_template, terminal_predicates, usage_count, success_count,
+                    average_duration_ms, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    intent_pattern = excluded.intent_pattern,
+                    description = excluded.description,
+                    parameters_schema = excluded.parameters_schema,
+                    steps_template = excluded.steps_template,
+                    terminal_predicates = excluded.terminal_predicates,
+                    updated_at = excluded.updated_at
+            """, (
+                p_id,
+                name,
+                intent_pattern,
+                description,
+                json.dumps(parameters_schema),
+                json.dumps(steps_template),
+                json.dumps(terminal_predicates or []),
+                now,
+                now
+            ))
+            conn.commit()
+        return p_id
+
+    def get_playbook(self, playbook_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a playbook by ID."""
+        with self._get_connection() as conn:
+            row = conn.cursor().execute(
+                "SELECT * FROM playbooks WHERE id = ?", (playbook_id,)
+            ).fetchone()
+            if row:
+                return self._row_to_playbook(row)
+        return None
+
+    def list_playbooks(self) -> List[Dict[str, Any]]:
+        """List all compiled playbooks."""
+        with self._get_connection() as conn:
+            rows = conn.cursor().execute(
+                "SELECT * FROM playbooks ORDER BY usage_count DESC, updated_at DESC"
+            ).fetchall()
+            return [self._row_to_playbook(r) for r in rows]
+
+    def delete_playbook(self, playbook_id: str) -> bool:
+        """Delete a playbook by ID."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM playbooks WHERE id = ?", (playbook_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def increment_playbook_stats(self, playbook_id: str, duration_ms: int, success: bool = True) -> None:
+        """Increment execution statistics and update rolling average duration."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            row = cursor.execute(
+                "SELECT usage_count, success_count, average_duration_ms FROM playbooks WHERE id = ?",
+                (playbook_id,)
+            ).fetchone()
+            if row:
+                u_cnt = row["usage_count"] + 1
+                s_cnt = row["success_count"] + (1 if success else 0)
+                old_avg = row["average_duration_ms"] or duration_ms
+                new_avg = int((old_avg * (u_cnt - 1) + duration_ms) / u_cnt)
+                now = datetime.now(timezone.utc).isoformat()
+                cursor.execute("""
+                    UPDATE playbooks
+                    SET usage_count = ?, success_count = ?, average_duration_ms = ?, updated_at = ?
+                    WHERE id = ?
+                """, (u_cnt, s_cnt, new_avg, now, playbook_id))
+                conn.commit()
+
+    def _row_to_playbook(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "intent_pattern": row["intent_pattern"],
+            "description": row["description"] or "",
+            "parameters_schema": json.loads(row["parameters_schema"] or "{}"),
+            "steps_template": json.loads(row["steps_template"] or "[]"),
+            "terminal_predicates": json.loads(row["terminal_predicates"] or "[]"),
+            "usage_count": row["usage_count"],
+            "success_count": row["success_count"],
+            "average_duration_ms": row["average_duration_ms"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"]
+        }
+
 
 # Global instance
 memory_store = MemoryStore()
+

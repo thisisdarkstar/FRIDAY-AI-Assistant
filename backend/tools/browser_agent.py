@@ -214,7 +214,7 @@ class AntigravityBrowserAgent:
             return f'[data-friday-id="{target}"]'
         return target_str
 
-    async def click_element(self, target: Any) -> Dict[str, Any]:
+    async def click_element(self, target: Any = None, **kwargs) -> Dict[str, Any]:
         """
         Click an element using semantic locator hierarchy:
         Tier 1: Direct CSS/XPath selector or numeric Friday ID
@@ -227,12 +227,22 @@ class AntigravityBrowserAgent:
             if not page:
                 return {"success": False, "error": "Browser unavailable"}
 
-            target_str = str(target).strip()
-            selector = self._resolve_target_selector(target)
+            actual_target = target if target is not None else (
+                kwargs.get("element_id")
+                or kwargs.get("element")
+                or kwargs.get("id")
+                or kwargs.get("selector")
+                or kwargs.get("target_id")
+            )
+            if actual_target is None:
+                return {"success": False, "error": "Missing target element identifier"}
+
+            target_str = str(actual_target).strip()
+            selector = self._resolve_target_selector(actual_target)
             logger.info(f"[BrowserAgent] Semantic Click attempting target: '{target_str}' (primary selector: '{selector}')")
 
             # Special case: YouTube top search result
-            if "youtube.com/results" in page.url and (target == 1 or selector.startswith('[data-friday-id="1"]') or "video-title" in selector):
+            if "youtube.com/results" in page.url and (actual_target == 1 or selector.startswith('[data-friday-id="1"]') or "video-title" in selector):
                 yt_top = await page.query_selector("ytd-video-renderer a#video-title, a#video-title, a[href*='/watch?v=']")
                 if yt_top:
                     await yt_top.click(timeout=7000)
@@ -273,7 +283,7 @@ class AntigravityBrowserAgent:
                         await asyncio.sleep(0.5)
                         return {
                             "success": True,
-                            "message": f"Clicked element via accessible role '{role}' (name='{target_str}')",
+                            "message": f"Clicked {role} with accessible name '{target_str}'",
                             "current_url": page.url,
                             "current_title": await page.title()
                         }
@@ -284,23 +294,11 @@ class AntigravityBrowserAgent:
             try:
                 text_loc = page.get_by_text(target_str, exact=False).first
                 if await text_loc.count() > 0:
-                    # Attempt coordinate click if regular click is intercepted
-                    try:
-                        await text_loc.click(timeout=3000)
-                    except Exception:
-                        box = await text_loc.bounding_box()
-                        if box:
-                            cx = box["x"] + box["width"] / 2
-                            cy = box["y"] + box["height"] / 2
-                            logger.info(f"[BrowserAgent] Tier 4: Coordinate fallback click at ({cx:.1f}, {cy:.1f})")
-                            await page.mouse.click(cx, cy)
-                        else:
-                            raise
-
+                    await text_loc.click(timeout=3000)
                     await asyncio.sleep(0.5)
                     return {
                         "success": True,
-                        "message": f"Clicked element via visible text match '{target_str}'",
+                        "message": f"Clicked element with text '{target_str}'",
                         "current_url": page.url,
                         "current_title": await page.title()
                     }
@@ -309,28 +307,56 @@ class AntigravityBrowserAgent:
 
             return {
                 "success": False,
-                "error": f"Element not found or unclickable across all semantic tiers for target: '{target}'"
+                "error": f"Element not found or unclickable across all semantic tiers for target: '{target_str}'"
             }
 
         except Exception as e:
             logger.error(f"[BrowserAgent] Click error on '{target}': {e}")
             return {"success": False, "error": str(e)}
 
-    async def type_text(self, target: Any, text: str, press_enter: bool = False, clear: bool = True) -> Dict[str, Any]:
+    async def type_text(
+        self,
+        target: Any = None,
+        text: str = "",
+        press_enter: bool = False,
+        clear: bool = True,
+        **kwargs
+    ) -> Dict[str, Any]:
         """Type text into an input field or textarea by element ID or selector."""
         try:
             page = await self._ensure_browser()
             if not page:
                 return {"success": False, "error": "Browser unavailable"}
 
-            selector = self._resolve_target_selector(target)
-            logger.info(f"[BrowserAgent] Typing into {selector}: '{text}' (Enter: {press_enter})")
+            actual_target = target if target is not None else (
+                kwargs.get("element_id")
+                or kwargs.get("element")
+                or kwargs.get("id")
+                or kwargs.get("selector")
+                or kwargs.get("target_id")
+            )
+            actual_text = text if text else (
+                kwargs.get("text")
+                or kwargs.get("value")
+                or kwargs.get("query")
+                or kwargs.get("content")
+                or ""
+            )
+            press_enter = press_enter or kwargs.get("press_enter", False)
+            if "clear" in kwargs:
+                clear = kwargs["clear"]
+
+            if actual_target is None:
+                return {"success": False, "error": "Missing target element identifier"}
+
+            selector = self._resolve_target_selector(actual_target)
+            logger.info(f"[BrowserAgent] Typing into {selector}: '{actual_text}' (Enter: {press_enter})")
             await page.wait_for_selector(selector, timeout=7000)
 
             if clear:
                 await page.fill(selector, "")
 
-            await page.type(selector, text, delay=20)
+            await page.type(selector, actual_text, delay=20)
 
             if press_enter:
                 await page.press(selector, "Enter")
@@ -338,7 +364,7 @@ class AntigravityBrowserAgent:
 
             return {
                 "success": True,
-                "message": f"Typed '{text}' into element {target}",
+                "message": f"Typed '{actual_text}' into element {actual_target}",
                 "current_url": page.url
             }
         except Exception as e:
@@ -619,9 +645,10 @@ class AntigravityBrowserAgent:
 
     async def browse_interactive_task(
         self,
-        task_prompt: str,
+        task_prompt: Optional[str] = None,
         start_url: Optional[str] = None,
-        max_steps: int = 6
+        max_steps: int = 6,
+        **kwargs
     ) -> Dict[str, Any]:
         """
         Execute an autonomous multi-step web task using Antigravity observe-reason-act loop.
@@ -629,13 +656,35 @@ class AntigravityBrowserAgent:
         """
         from backend.agent.core import friday_agent
 
+        actual_prompt = (task_prompt or kwargs.get("task") or kwargs.get("prompt") or kwargs.get("query") or kwargs.get("instruction") or "").strip()
+        task_prompt = actual_prompt
+
         if start_url:
             await self.navigate(start_url)
         else:
             page = await self._ensure_browser()
             if not page or page.url == "about:blank":
-                # Default search if no URL provided
-                await self.navigate(f"https://www.duckduckgo.com/?q={task_prompt.replace(' ', '+')}")
+                # Intelligently resolve starting URL from task prompt
+                prompt_lower = task_prompt.lower()
+                if "youtube" in prompt_lower:
+                    await self.navigate("https://www.youtube.com")
+                elif "github" in prompt_lower:
+                    await self.navigate("https://www.github.com")
+                elif "wikipedia" in prompt_lower:
+                    await self.navigate("https://www.wikipedia.org")
+                elif "reddit" in prompt_lower:
+                    await self.navigate("https://www.reddit.com")
+                elif "amazon" in prompt_lower:
+                    await self.navigate("https://www.amazon.com")
+                else:
+                    import re
+                    clean_query = re.sub(
+                        r'^(?:please\s+)?(?:open\s+|go\s+to\s+|search\s+(?:for\s+)?|find\s+|look\s+up\s+)',
+                        '',
+                        task_prompt,
+                        flags=re.IGNORECASE
+                    ).strip()
+                    await self.navigate(f"https://www.duckduckgo.com/?q={clean_query.replace(' ', '+') or 'web'}")
 
         action_log = []
 

@@ -222,6 +222,61 @@ def install_package(package_name: str, manager: str = "pip", cwd: str = ".") -> 
         return {"success": False, "error": str(e)}
 
 
+def search_opensource_packages(query: str, platform: str = "pypi", max_results: int = 5) -> Dict[str, Any]:
+    """
+    Search for existing open-source libraries, packages, CLI tools, or MCP servers on PyPI or GitHub
+    BEFORE creating any tool from scratch. Enforces the 'Open-Source First' architectural principle.
+    """
+    try:
+        from backend.tools.search import search_web
+        clean_query = query.strip()
+        plat = platform.lower().strip()
+
+        if plat == "pypi":
+            web_q = f"site:pypi.org {clean_query}"
+        elif plat == "github":
+            web_q = f"site:github.com {clean_query} python"
+        elif plat == "mcp":
+            web_q = f"modelcontextprotocol server {clean_query} site:github.com"
+        else:
+            web_q = f"open source {clean_query} python"
+
+        search_res = search_web(web_q, max_results=max_results)
+        raw_results = search_res.get("results", [])
+
+        packages = []
+        for r in raw_results:
+            title = r.get("title", "")
+            url = r.get("url", "")
+            snippet = r.get("snippet", "")
+
+            pkg_name = None
+            if "pypi.org/project/" in url:
+                parts = url.split("pypi.org/project/")[1].strip("/").split("/")
+                if parts:
+                    pkg_name = parts[0]
+
+            packages.append({
+                "title": title,
+                "package_name": pkg_name or title.split("·")[0].strip(),
+                "url": url,
+                "summary": snippet,
+                "install_command": f"pip install {pkg_name}" if pkg_name else None
+            })
+
+        return {
+            "success": True,
+            "platform": plat,
+            "query": clean_query,
+            "packages_found": len(packages),
+            "results": packages,
+            "recommendation": "Adopt and install one of these open-source packages instead of writing a tool from scratch."
+        }
+    except Exception as e:
+        logger.error(f"Failed to search open-source packages for '{query}': {e}")
+        return {"success": False, "error": str(e), "results": []}
+
+
 # --- Surgical Code Patching ---
 
 def apply_code_patch(file_path: str, target_snippet: str, replacement_snippet: str) -> Dict[str, Any]:
@@ -590,5 +645,22 @@ def register_coding_tools(bridge: Any) -> None:
             "required": ["action"]
         },
         handler=git_quick_action,
+        server_name="coding"
+    )
+
+    # Open-Source First Discovery Tool
+    bridge.register_manual_tool(
+        name="search_opensource_packages",
+        description="Search for existing open-source libraries, packages, or MCP servers on PyPI, GitHub, or MCP registry BEFORE creating any tool from scratch. Enforces the 'Open-Source First' architectural principle.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Capability or library topic to search for (e.g. 'extract tables from pdf', 'audio manipulation', 'dns resolver')"},
+                "platform": {"type": "string", "enum": ["pypi", "github", "mcp"], "default": "pypi", "description": "Repository platform to search ('pypi', 'github', 'mcp')"},
+                "max_results": {"type": "integer", "default": 5, "description": "Maximum number of candidate packages to return"}
+            },
+            "required": ["query"]
+        },
+        handler=search_opensource_packages,
         server_name="coding"
     )

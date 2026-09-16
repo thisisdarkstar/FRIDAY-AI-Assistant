@@ -33,6 +33,7 @@ class TaskState(str, Enum):
     VERIFYING = "verifying"
     RECOVERING = "recovering"
     ACQUIRING_CAPABILITY = "acquiring_capability"
+    AWAITING_CONFIRMATION = "awaiting_confirmation"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"

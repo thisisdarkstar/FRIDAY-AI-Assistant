@@ -8,6 +8,7 @@ import asyncio
 import ctypes
 import logging
 import os
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -79,7 +80,9 @@ WEB_APP_URLS = {
     "maps": "https://maps.google.com",
     "google maps": "https://maps.google.com",
     "whatsapp web": "https://web.whatsapp.com",
-    "spotify web": "https://open.spotify.com"
+    "spotify web": "https://open.spotify.com",
+    "tube": "https://www.youtube.com",
+    "yt": "https://www.youtube.com"
 }
 
 BROWSER_EXECUTABLES = {
@@ -130,7 +133,69 @@ DESTRUCTIVE_COMMAND_KEYWORDS = [
 ]
 
 
-# --- Launch & Focus ---
+
+# --- Executable Resolution & Launch ---
+
+def resolve_app_executable(app_name_or_exe: str) -> Optional[str]:
+    """
+    Resolve full executable path on Windows using Windows Registry App Paths,
+    well-known application installation paths, and PATH.
+    """
+    if not app_name_or_exe:
+        return None
+    raw = str(app_name_or_exe).strip()
+    exe_name = raw if raw.endswith(".exe") else f"{raw}.exe"
+
+    # 1. Direct path or shutil.which
+    import shutil
+    w = shutil.which(raw) or shutil.which(exe_name)
+    if w and os.path.isfile(w):
+        return w
+
+    # 2. Windows Registry App Paths
+    try:
+        import winreg
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for subkey in (
+                rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+                rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{raw}"
+            ):
+                try:
+                    with winreg.OpenKey(root, subkey) as k:
+                        val, _ = winreg.QueryValueEx(k, "")
+                        if val and os.path.exists(val):
+                            return val
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    # 3. Known application paths
+    known_paths = [
+        # Brave
+        os.path.expandvars(r"%PROGRAMFILES%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        os.path.expandvars(r"%PROGRAMFILES(X86)%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        # Chrome
+        os.path.expandvars(r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+        # Edge
+        os.path.expandvars(r"%PROGRAMFILES(X86)%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%PROGRAMFILES%\Microsoft\Edge\Application\msedge.exe"),
+        # Firefox
+        os.path.expandvars(r"%PROGRAMFILES%\Mozilla Firefox\firefox.exe"),
+        os.path.expandvars(r"%PROGRAMFILES(X86)%\Mozilla Firefox\firefox.exe"),
+        # VS Code
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
+        os.path.expandvars(r"%PROGRAMFILES%\Microsoft VS Code\Code.exe"),
+    ]
+    for p in known_paths:
+        if os.path.exists(p) and (raw.lower() in p.lower() or exe_name.lower() in p.lower()):
+            return p
+
+    return None
+
 
 def launch_via_windows_search(app_name: str, **kwargs) -> Dict[str, Any]:
     """
@@ -164,15 +229,48 @@ def launch_via_windows_search(app_name: str, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallback: bool = True) -> Dict[str, Any]:
+def launch_app(
+    app_name_or_path: Optional[str] = None,
+    confirmed: bool = False,
+    use_search_fallback: bool = True,
+    browser: Optional[str] = None,
+    **kwargs
+) -> Dict[str, Any]:
     """
     Intelligently launch an application or web app:
+    - Targeted browser/app launch (e.g. 'open youtube on brave' or browser='brave'): Resolves browser binary and opens URL directly.
     - Web apps / URLs: Opened directly in default web browser.
     - Native apps / URI schemes: Launched via system protocol or executable.
     - Unmapped / Store apps: Launched via Windows Search (Win + S) fallback.
     """
     try:
-        raw_name = app_name_or_path.strip()
+        import re
+
+        # Support flexible argument naming from LLMs (e.g. {'app_name': 'brave', 'target_url': 'https://www.youtube.com'})
+        target_url_arg = kwargs.get("target_url") or kwargs.get("url")
+        app_name_arg = kwargs.get("app_name") or kwargs.get("app") or kwargs.get("name")
+        target_arg = kwargs.get("target")
+
+        target_browser = browser or kwargs.get("target_app")
+        target_entity = app_name_or_path or ""
+
+        if not target_entity:
+            if target_url_arg and app_name_arg:
+                target_browser = target_browser or app_name_arg
+                target_entity = target_url_arg
+            elif target_url_arg:
+                target_entity = target_url_arg
+            elif app_name_arg:
+                target_entity = app_name_arg
+            elif target_arg:
+                target_entity = target_arg
+
+        # Handle case where LLM passes app_name_or_path="brave" and target_url="https://www.youtube.com"
+        if target_url_arg and target_entity.lower() in ("brave", "chrome", "edge", "msedge", "firefox", "opera", "vivaldi"):
+            target_browser = target_entity.lower()
+            target_entity = target_url_arg
+
+        raw_name = target_entity.strip()
         clean_name = raw_name.lower()
 
         # Critical Safety Gate: Block disguised shutdown/restart/format commands
@@ -183,8 +281,77 @@ def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallba
                         "success": False,
                         "requires_confirmation": True,
                         "action": "destructive_command",
-                        "message": f"CRITICAL ACTION: The command '{app_name_or_path}' attempts a critical system action. Explicit user confirmation is required."
+                        "message": f"CRITICAL ACTION: The command '{raw_name}' attempts a critical system action. Explicit user confirmation is required."
                     }
+
+        # 0. Check for explicit targeted browser/app launch syntax: e.g. "youtube on brave", "reddit in chrome"
+        if not target_browser:
+            m_target = re.search(
+                r'^(?:open\s+|launch\s+|start\s+|run\s+)?(.+?)\s+(?:on|in|with|using)\s+([a-zA-Z0-9\s]+?)(?:\s+browser|\s+app)?$',
+                raw_name,
+                re.IGNORECASE
+            )
+            if m_target:
+                target_entity = m_target.group(1).strip()
+                target_browser = m_target.group(2).strip()
+
+        if target_browser:
+            clean_br = re.sub(r'\s+(?:browser|app)$', '', target_browser.lower()).strip()
+            # Resolve target URL if it's a web service or URL
+            target_url = None
+            clean_entity = target_entity.lower().strip()
+            if clean_entity == "tube":
+                clean_entity = "youtube"
+            if clean_entity in WEB_APP_URLS:
+                target_url = WEB_APP_URLS[clean_entity]
+            elif clean_entity.startswith(("http://", "https://", "www.")):
+                target_url = target_entity if target_entity.startswith("http") else f"https://{target_entity}"
+            elif any(clean_entity.endswith(ext) or f"{ext}/" in clean_entity for ext in (".com", ".org", ".net", ".io", ".dev", ".tv", ".ai")):
+                target_url = f"https://{target_entity}"
+
+            # Check if target_browser is a recognized browser
+            br_aliases = {
+                "brave": "brave.exe",
+                "chrome": "chrome.exe",
+                "edge": "msedge.exe",
+                "msedge": "msedge.exe",
+                "firefox": "firefox.exe",
+                "opera": "opera.exe",
+                "vivaldi": "vivaldi.exe",
+            }
+            exe_lookup = br_aliases.get(clean_br, clean_br)
+            br_exe_path = resolve_app_executable(exe_lookup) or shutil.which(exe_lookup)
+
+            if br_exe_path and target_url:
+                logger.info(f"Targeted launch: opening '{target_url}' on '{target_browser}' ({br_exe_path})")
+                launch_args = [br_exe_path]
+                if "firefox" in clean_br:
+                    launch_args.extend(["-new-tab", target_url])
+                else:
+                    # Chromium browsers (Brave, Chrome, Edge, Opera, Vivaldi) natively attach
+                    # to the existing running instance via their single-instance IPC architecture
+                    # and open as a new tab in the active window without opening a separate window.
+                    launch_args.append(target_url)
+
+                subprocess.Popen(launch_args)
+                return {
+                    "success": True,
+                    "message": f"Opened '{target_entity}' on {target_browser} browser ({target_url}) in a new tab",
+                    "target": target_url,
+                    "browser": target_browser,
+                    "executable": br_exe_path,
+                    "type": "targeted_browser"
+                }
+            elif br_exe_path and not target_url:
+                # Target is a file to open with specific app
+                subprocess.Popen([br_exe_path, target_entity])
+                return {
+                    "success": True,
+                    "message": f"Opened '{target_entity}' using '{target_browser}'",
+                    "target": target_entity,
+                    "app": target_browser,
+                    "type": "targeted_app"
+                }
 
         # 1. Web App & URL Detection
         if clean_name.startswith("http://") or clean_name.startswith("https://"):
@@ -210,9 +377,14 @@ def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallba
                 os.startfile(target)
             else:
                 subprocess.Popen(target, shell=True)
-            return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": target, "type": "native_app"}
+            return {"success": True, "message": f"Launched '{raw_name}'", "target": target, "type": "native_app"}
 
         # 3. Direct executable path or system command
+        resolved_exe = resolve_app_executable(raw_name)
+        if resolved_exe:
+            subprocess.Popen(f'"{resolved_exe}"', shell=True)
+            return {"success": True, "message": f"Launched application '{raw_name}' ({resolved_exe})", "target": resolved_exe, "type": "executable"}
+
         if os.path.exists(raw_name) or raw_name.endswith(".exe") or raw_name.endswith(".bat") or raw_name.endswith(".cmd"):
             subprocess.Popen(f'"{raw_name}"', shell=True)
             return {"success": True, "message": f"Launched executable '{raw_name}'", "target": raw_name, "type": "executable"}
@@ -224,9 +396,9 @@ def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallba
 
         return {"success": False, "error": f"Could not determine how to launch '{raw_name}'"}
     except Exception as e:
-        logger.warning(f"Direct launch failed for '{app_name_or_path}', falling back to Windows Search: {e}")
+        logger.warning(f"Direct launch failed for '{raw_name}', falling back to Windows Search: {e}")
         if use_search_fallback:
-            return launch_via_windows_search(app_name_or_path)
+            return launch_via_windows_search(raw_name)
         return {"success": False, "error": str(e)}
 
 
@@ -247,8 +419,9 @@ SEARCH_ENGINE_URLS = {
 
 def search_in_browser(query: str, engine: str = "google", **kwargs) -> Dict[str, Any]:
     """
-    Search the web directly inside the default desktop web browser.
-    Supported engines: 'google', 'youtube', 'github', 'stackoverflow', 'reddit', 'twitter', 'wikipedia', 'amazon', 'duckduckgo'.
+    Search the web directly inside the default or specified desktop web browser.
+    Supported engines/platforms: 'google', 'youtube', 'github', 'stackoverflow', 'reddit', 'twitter', 'wikipedia', 'amazon', 'duckduckgo'.
+    Supports explicit browser parameter (e.g. 'brave', 'chrome', 'edge').
     """
     try:
         import urllib.parse
@@ -256,35 +429,57 @@ def search_in_browser(query: str, engine: str = "google", **kwargs) -> Dict[str,
         if not clean_q:
             return {"success": False, "error": "Search query cannot be empty"}
 
-        eng = str(engine or kwargs.get("search_engine", "google")).strip().lower()
+        # Support flexible engine / platform / site arguments from LLM
+        raw_engine = (
+            kwargs.get("site")
+            or kwargs.get("platform")
+            or kwargs.get("engine")
+            or kwargs.get("search_engine")
+            or kwargs.get("website")
+            or kwargs.get("service")
+            or (engine if engine != "google" else None)
+            or "google"
+        )
+        eng = str(raw_engine).strip().lower()
+        if eng in ("yt", "youtube", "youtube_music", "video", "youtube.com", "www.youtube.com"):
+            eng = "youtube"
+
+        target_browser = kwargs.get("browser") or kwargs.get("target_app")
+
         template = SEARCH_ENGINE_URLS.get(eng, SEARCH_ENGINE_URLS["google"])
         encoded = urllib.parse.quote_plus(clean_q)
         target_url = template.format(query=encoded)
 
-        # Coordinate with interactive browser agent if currently active
+        # Coordinate with interactive browser agent if currently active and no specific desktop browser requested
         navigated_interactive = False
-        try:
-            import asyncio
-            from backend.tools.browser_agent import browser_agent
-            if browser_agent.active_page and not browser_agent.active_page.is_closed():
-                try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        asyncio.create_task(browser_agent.navigate(target_url))
-                        navigated_interactive = True
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        if not target_browser:
+            try:
+                import asyncio
+                from backend.tools.browser_agent import browser_agent
+                if browser_agent.active_page and not browser_agent.active_page.is_closed():
+                    try:
+                        loop = asyncio.get_event_loop()
+                        if loop.is_running():
+                            asyncio.create_task(browser_agent.navigate(target_url))
+                            navigated_interactive = True
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
         if not navigated_interactive:
-            os.startfile(target_url)
+            if target_browser:
+                # Use targeted browser (e.g. Brave) with new tab detection
+                launch_app(app_name_or_path=target_browser, target_url=target_url)
+            else:
+                os.startfile(target_url)
 
         return {
             "success": True,
-            "message": f"Opened {eng.capitalize()} search for '{clean_q}' in browser",
+            "message": f"Opened {eng.capitalize()} search for '{clean_q}' in {target_browser or 'browser'}",
             "url": target_url,
             "engine": eng,
+            "browser": target_browser,
             "interactive": navigated_interactive
         }
     except Exception as e:
@@ -437,6 +632,11 @@ def browser_tab_action(action: str = "new", url: Optional[str] = None, **kwargs)
     - 'close': Close current tab (Ctrl + W) or specific tab safely via close_browser_tab
     - 'next': Switch to next tab (Ctrl + Tab)
     - 'previous' / 'prev': Switch to previous tab (Ctrl + Shift + Tab)
+    - 'shift' / 'move': Move tab position left/right (Ctrl + Shift + PageUp / PageDown)
+    - 'jump' / 'switch_tab': Jump directly to tab index 1-9 (Ctrl + 1..9)
+    - 'mute' / 'unmute': Toggle mute on current tab (Ctrl + M)
+    - 'duplicate': Duplicate current tab in new tab
+    - 'search_tabs': Open browser tab search (Ctrl + Shift + A)
     - 'refresh' / 'reload': Refresh page (F5)
     - 'reopen': Reopen recently closed tab (Ctrl + Shift + T)
     - 'address_bar': Focus address bar (Alt + D)
@@ -466,6 +666,39 @@ def browser_tab_action(action: str = "new", url: Optional[str] = None, **kwargs)
             pyautogui.hotkey("ctrl", "shift", "tab")
             return {"success": True, "message": "Switched to previous tab"}
 
+        elif act in ("shift", "shift_tab", "move", "move_tab"):
+            direction = str(kwargs.get("direction", kwargs.get("pos", "left"))).lower()
+            if direction in ("right", "forward", "next"):
+                pyautogui.hotkey("ctrl", "shift", "pagedown")
+                return {"success": True, "message": "Moved browser tab to the right"}
+            else:
+                pyautogui.hotkey("ctrl", "shift", "pageup")
+                return {"success": True, "message": "Moved browser tab to the left"}
+
+        elif act in ("jump", "jump_tab", "switch_tab", "go_to_tab"):
+            raw_idx = kwargs.get("index", kwargs.get("tab_index", 1))
+            try:
+                idx = int(raw_idx)
+            except Exception:
+                idx = 1
+            idx = max(1, min(9, idx))
+            pyautogui.hotkey("ctrl", str(idx))
+            return {"success": True, "message": f"Switched to browser tab {idx}", "index": idx}
+
+        elif act in ("mute", "mute_tab", "unmute", "unmute_tab"):
+            pyautogui.hotkey("ctrl", "m")
+            return {"success": True, "message": "Toggled mute on current browser tab"}
+
+        elif act in ("duplicate", "duplicate_tab", "clone_tab"):
+            pyautogui.hotkey("alt", "d")
+            time.sleep(0.15)
+            pyautogui.hotkey("alt", "enter")
+            return {"success": True, "message": "Duplicated current browser tab"}
+
+        elif act in ("search_tabs", "tab_search"):
+            pyautogui.hotkey("ctrl", "shift", "a")
+            return {"success": True, "message": "Opened browser tab search"}
+
         elif act in ("refresh", "reload"):
             pyautogui.press("f5")
             return {"success": True, "message": "Refreshed browser page"}
@@ -479,10 +712,49 @@ def browser_tab_action(action: str = "new", url: Optional[str] = None, **kwargs)
             return {"success": True, "message": "Focused browser address bar"}
 
         else:
-            return {"success": False, "error": f"Unknown tab action: '{action}'. Supported: new, close, next, prev, refresh, reopen, address_bar"}
+            return {"success": False, "error": f"Unknown tab action: '{action}'. Supported: new, close, next, prev, shift, jump, mute, duplicate, search_tabs, refresh, reopen, address_bar"}
     except Exception as e:
         logger.error(f"Error performing browser tab action: {e}")
         return {"success": False, "error": str(e)}
+
+
+def show_desktop() -> Dict[str, Any]:
+    """Minimize all open windows and show desktop (Win + D)."""
+    try:
+        pyautogui.hotkey("win", "d")
+        return {"success": True, "message": "Toggled Show Desktop (minimized/restored all windows)"}
+    except Exception as e:
+        logger.error(f"Error toggling show desktop: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def robust_activate_window(hwnd: int) -> bool:
+    """
+    Forcefully bring a window to foreground even if Windows 11 foreground lock is active.
+    Uses AttachThreadInput to bypass LockSetForegroundWindow restrictions.
+    """
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        cur_thread_id = kernel32.GetCurrentThreadId()
+        fg_hwnd = user32.GetForegroundWindow()
+        fg_thread_id = user32.GetWindowThreadProcessId(fg_hwnd, None)
+
+        if fg_thread_id != cur_thread_id:
+            user32.AttachThreadInput(cur_thread_id, fg_thread_id, True)
+
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        user32.BringWindowToTop(hwnd)
+
+        if fg_thread_id != cur_thread_id:
+            user32.AttachThreadInput(cur_thread_id, fg_thread_id, False)
+
+        return True
+    except Exception as e:
+        logger.debug(f"robust_activate_window failed: {e}")
+        return False
 
 
 def open_file_with_app(file_path: str, app_name_or_path: str) -> Dict[str, Any]:
@@ -546,7 +818,14 @@ def focus_window(title_keyword: str, **kwargs) -> Dict[str, Any]:
 
         if target.isMinimized:
             target.restore()
-        target.activate()
+
+        hwnd = getattr(target, "_hWnd", None)
+        activated = False
+        if hwnd:
+            activated = robust_activate_window(hwnd)
+
+        if not activated:
+            target.activate()
 
         return {"success": True, "message": f"Focused window: '{target.title}'", "title": target.title}
     except Exception as e:
@@ -1224,10 +1503,13 @@ def register_app_tools(bridge: Any) -> None:
     """Register application and window management tools into MCP bridge."""
     bridge.register_manual_tool(
         name="launch_app",
-        description="Launch an application by name (notepad, calc, chrome, vscode, spotify, youtube) or executable path",
+        description="Launch an application by name (notepad, calc, chrome, vscode, spotify, youtube) or executable path, with optional target browser",
         input_schema={
             "type": "object",
-            "properties": {"app_name_or_path": {"type": "string"}},
+            "properties": {
+                "app_name_or_path": {"type": "string", "description": "Application name, website, or executable"},
+                "browser": {"type": "string", "description": "Optional target browser to open in (e.g. 'brave', 'chrome', 'edge', 'firefox')"}
+            },
             "required": ["app_name_or_path"]
         },
         handler=launch_app,
@@ -1265,21 +1547,30 @@ def register_app_tools(bridge: Any) -> None:
     )
     bridge.register_manual_tool(
         name="browser_tab_action",
-        description="Perform browser tab actions: 'new' (Ctrl+T with optional url), 'close' (Ctrl+W), 'next' (Ctrl+Tab), 'prev' (Ctrl+Shift+Tab), 'refresh' (F5), 'reopen' (Ctrl+Shift+T), 'address_bar' (Alt+D)",
+        description="Perform browser tab actions: 'new' (Ctrl+T), 'close' (Ctrl+W), 'next' (Ctrl+Tab), 'prev' (Ctrl+Shift+Tab), 'shift' (Ctrl+Shift+PgUp/PgDn), 'jump' (Ctrl+1..9), 'mute' (Ctrl+M), 'duplicate', 'search_tabs' (Ctrl+Shift+A), 'refresh' (F5), 'reopen' (Ctrl+Shift+T), 'address_bar' (Alt+D)",
         input_schema={
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["new", "close", "next", "prev", "refresh", "reopen", "address_bar"],
+                    "enum": ["new", "close", "next", "prev", "shift", "jump", "mute", "duplicate", "search_tabs", "refresh", "reopen", "address_bar"],
                     "default": "new",
                     "description": "Browser tab action to perform"
                 },
-                "url": {"type": "string", "description": "Optional URL to navigate to if action is 'new'"}
+                "url": {"type": "string", "description": "Optional URL to navigate to if action is 'new'"},
+                "direction": {"type": "string", "enum": ["left", "right"], "description": "Direction to move tab if action is 'shift'"},
+                "index": {"type": "integer", "description": "Tab index 1-9 if action is 'jump'"}
             },
             "required": ["action"]
         },
         handler=browser_tab_action,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="show_desktop",
+        description="Minimize all open windows and show the desktop (Win + D), or restore windows if already on desktop",
+        input_schema={"type": "object", "properties": {}},
+        handler=show_desktop,
         server_name="apps"
     )
     bridge.register_manual_tool(

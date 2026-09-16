@@ -1847,3 +1847,118 @@ def test_acoustic_echo_filter():
     time.sleep(0.15)
     assert filter_instance_short.is_echo("weather today is sunny") is False
 
+
+def test_search_opensource_packages():
+    """Verify search_opensource_packages adheres to Open-Source First principle and finds packages."""
+    from backend.tools.coding import search_opensource_packages
+    from backend.tools.mcp_bridge import mcp_bridge
+
+    assert "search_opensource_packages" in mcp_bridge.tools
+
+    # Test with mocked search_web to verify package parsing
+    from unittest.mock import patch
+    fake_web_results = {
+        "success": True,
+        "results": [
+            {
+                "title": "pypdf · PyPI",
+                "url": "https://pypi.org/project/pypdf/",
+                "snippet": "A pure-python PDF library capable of splitting, merging, cropping, and transforming the pages of PDF files."
+            },
+            {
+                "title": "pdfplumber · PyPI",
+                "url": "https://pypi.org/project/pdfplumber/",
+                "snippet": "Plumb a PDF for detailed information about each text character, rectangle, and line."
+            }
+        ]
+    }
+
+    with patch("backend.tools.search.search_web", return_value=fake_web_results):
+        res = search_opensource_packages("pdf extraction", platform="pypi")
+        assert res["success"] is True
+        assert res["packages_found"] == 2
+        assert res["results"][0]["package_name"] == "pypdf"
+        assert res["results"][0]["install_command"] == "pip install pypdf"
+        assert "pypdf.org" in res["results"][0]["url"] or "pypi.org" in res["results"][0]["url"]
+        assert "recommendation" in res
+
+
+def test_echo_filter_legitimate_command_with_action_verb():
+    """Verify echo filter does NOT suppress legitimate user commands containing action verbs and new tokens."""
+    from backend.voice.echo_filter import AcousticEchoFilter
+    filter_instance = AcousticEchoFilter()
+    filter_instance.record_speech("Playing Cocomelon on YouTube for you now.")
+
+    # User command has action verb 'play' and novel parameters 'brave', 'browser'
+    cmd = "Play Cocomelon on YouTube Brave browser."
+    assert filter_instance.is_echo(cmd) is False
+
+    # Another command with action verb and novel tokens
+    cmd2 = "Play Tiki Tiki Phonk on YouTube"
+    assert filter_instance.is_echo(cmd2) is False
+
+    # Verbatim exact repetition of speech chunk should still be detected as echo if speech was identical
+    exact_echo = "Playing Cocomelon on YouTube for you now."
+    assert filter_instance.is_echo(exact_echo) is True
+
+
+def test_search_in_browser_site_parameter():
+    """Verify search_in_browser accepts site='youtube' and normalizes to YouTube search."""
+    from backend.tools.apps import search_in_browser
+    from unittest.mock import patch
+
+    with patch("os.startfile"):
+        res = search_in_browser(query="meal", site="youtube")
+        assert res["success"] is True
+        assert res["engine"] == "youtube"
+        assert "youtube.com/results?search_query=meal" in res["url"]
+
+
+def test_mcp_bridge_colon_and_youtube_aliases():
+    """Verify MCP bridge handles colon notation and youtube:play aliases."""
+    import asyncio
+    from backend.tools.mcp_bridge import mcp_bridge
+    from unittest.mock import patch
+
+    with patch("os.startfile"):
+        res = asyncio.run(mcp_bridge.call_tool("youtube:play", {"query": "Cocomelon"}))
+        assert res["success"] is True
+        assert "Searched and playing 'Cocomelon' on YouTube" in res.get("message", "")
+
+
+def test_browser_agent_kwargs_tolerance():
+    """Verify browser agent click_element and type_text accept element_id without error."""
+    import asyncio
+    from backend.tools.browser_agent import browser_agent
+    from unittest.mock import AsyncMock, patch
+
+    fake_page = AsyncMock()
+    fake_page.url = "https://www.youtube.com"
+    fake_page.wait_for_selector = AsyncMock()
+    fake_page.type = AsyncMock()
+    fake_page.press = AsyncMock()
+    fake_page.click = AsyncMock()
+
+    with patch.object(browser_agent, "_ensure_browser", return_value=fake_page):
+        with patch.object(browser_agent, "_resolve_target_selector", return_value="[data-friday-id='4']"):
+            # type_text with element_id
+            res_type = asyncio.run(browser_agent.type_text(element_id=4, text="Cocomelon", press_enter=True))
+            assert res_type["success"] is True
+
+            # click_element with element_id
+            fake_page.query_selector = AsyncMock(return_value=None)
+            res_click = asyncio.run(browser_agent.click_element(element_id=4))
+            assert res_click["success"] is True
+
+
+def test_classify_intent_ambiguous_noun():
+    """Verify isolated single-word nouns without verbs are classified as AMBIGUOUS_NOUN."""
+    from backend.agent.core import FridayAgentCore
+    agent = FridayAgentCore()
+    assert agent._classify_intent("Octopus.") == "AMBIGUOUS_NOUN"
+    assert agent._classify_intent("meal") == "AMBIGUOUS_NOUN"
+    assert agent._classify_intent("Play Cocomelon") == "STANDARD"
+    assert agent._classify_intent("stop") == "CANCELLATION"
+
+
+

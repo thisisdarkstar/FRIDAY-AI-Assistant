@@ -326,7 +326,7 @@ CORE CAPABILITIES & TOOLS AVAILABLE:
 11. Coding & Git Development:
     - IDE & Execution: `open_project_in_editor` (opens folder/file in VS Code, Cursor, PyCharm, Sublime, etc.), `run_terminal_command`, `execute_python_code`.
     - Git: `git_quick_action` (one-call 'commit_all', 'pull', 'push', 'sync', 'stash', 'pop_stash', 'status'), `git_status`, `git_diff`, `git_commit`, `git_log`, `git_branch`.
-    - Packages & Patches: `install_package` (pip/npm), `apply_code_patch`, `scaffold_project`.
+    - Packages & Patches: `install_package` (pip/npm), `search_opensource_packages` (search PyPI/GitHub for existing open-source libraries before creating custom tools), `apply_code_patch`, `scaffold_project`.
 12. Voice, Speech & Customization:
     - Speech & Personas: `switch_tts_voice` (switch active assistant voice to e.g. 'Prabhat', 'Neerja', 'Aria', 'Sonia', 'Guy', 'Jenny', 'Ryan', 'Indian male', 'British female'), `list_tts_voices`, `get_current_tts_voice`.
 13. Self-Healing Sandbox & Dynamic Tool Synthesis:
@@ -355,11 +355,18 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
      1. Gather required knowledge/facts via `search_web`, `extract_clean_article`, or `search_wikipedia`.
      2. Immediately compile the structured findings and call `create_pdf_document(title=..., content_markdown=..., filename=...)`.
      3. Inform the user of the generated PDF path in their Downloads directory.
-4. SELF-HEALING TOOL CREATION DIRECTIVE:
-   - If a requested task requires a specific missing capability, custom calculation, scraping parser, or data transformer not covered by existing built-ins, invoke `create_and_heal_tool` to synthesize and test it in the sandbox on-the-fly, then execute the newly registered tool to fulfill the user's request.
+4. OPEN-SOURCE FIRST PRINCIPLE & TOOL SYNTHESIS DIRECTIVE (CRITICAL):
+   - INSTEAD of creating any tool for our use, ALWAYS search for existing open-source options (Python packages on PyPI, open-source CLI tools, GitHub repositories, or standard community MCP servers) that can be used or wrapped.
+   - Use `search_opensource_packages(query=..., platform="pypi")` to discover existing battle-tested libraries before writing any tool logic.
+   - If an open-source library exists, install and use it via `install_package` or import it.
+   - ONLY if exhaustive searching confirms that NO open-source option exists, then and only then create a tool from scratch via `create_and_heal_tool`.
 5. Multi-Turn Context Resolution: When the user refers to prior statements ("download them", "open the first one", "click that button", "yes do it"), immediately resolve the target or pending confirmation from earlier messages and act.
 6. Direct Action & Proactivity for Non-Destructive Tasks: For regular tasks (searching, browsing, creating documents, reading files, opening apps, taking screenshots, playing media, volume changes), call tools directly without hesitation.
-7. Open-Source Efficiency: Leverage existing Python and CLI libraries (Playwright, yt-dlp, PyAV, pycaw, psutil, pytesseract) for maximum speed and reliability.
+7. Open-Source Efficiency: Leverage existing Python and CLI libraries (Playwright, yt-dlp, PyAV, pycaw, psutil, pytesseract, pypdf, python-docx, openpyxl) for maximum speed and reliability.
+8. AMBIGUOUS NOUNS & AMBIENT SPEECH DEFENSE (CRITICAL):
+   - If the user utterance is an isolated noun or ambient phrase without an action verb or question (e.g., 'Octopus.', 'Meal.', 'Banana.', 'Desk.'), DO NOT proactively launch desktop applications, browser searches, or execute tool tasks!
+   - DO NOT hallucinate an unrequested search, playback, or browser task.
+   - Simply respond with a polite 1-sentence conversational clarification, e.g., 'Did you want me to look up Octopus?' or 'How can I help you with that?'.
 8. Absolute Truthfulness: Always base responses on actual tool execution outputs and never hallucinate actions.
 """
 
@@ -496,6 +503,16 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             return "CONFIRMATION"
         if q in ["no", "cancel", "stop", "never mind", "abort", "halt"] or any(c in q for c in ["cancel", "stop that", "cancel that", "never mind", "abort"]):
             return "CANCELLATION"
+        # Isolated single words or ambient nouns without action verbs or question words
+        words = q.rstrip(".!?,:;").split()
+        action_verbs = {
+            "open", "play", "start", "launch", "search", "google", "find", "close",
+            "kill", "stop", "pause", "resume", "mute", "unmute", "set", "show",
+            "switch", "go", "create", "write", "make", "help", "who", "what", "where",
+            "when", "why", "how", "hello", "hi", "hey", "yes", "no", "ok", "okay"
+        }
+        if len(words) == 1 and words[0] not in action_verbs:
+            return "AMBIGUOUS_NOUN"
         return "STANDARD"
 
     def _sanitize_agent_response(
@@ -667,7 +684,32 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         # Ensure the current user query is explicitly at the end of the messages list
         if user_query and user_query.strip():
             messages.append({"role": "user", "content": user_query.strip()})
-            
+
+        # Fast-Path Check: User answering a pending two-phase confirmation request (e.g. shutdown, restart, delete)
+        from backend.agent.confirmation import confirmation_manager
+        confirm_check = confirmation_manager.check_natural_language_response(user_query)
+        if confirm_check is not None:
+            approved, msg, target_tool, target_args = confirm_check
+            total_time = int((time.time() - start_time) * 1000)
+            if approved and target_tool:
+                logger.info(f"[Two-Phase Confirmation] User approved action: {target_tool}")
+                tool_res = await self.tool_bridge.call_tool(target_tool, target_args)
+                resp_text = tool_res.get("message", f"Executed {target_tool.replace('_', ' ')}.")
+                return {
+                    "success": True,
+                    "response": resp_text,
+                    "tools_called": [target_tool],
+                    "latency_ms": total_time
+                }
+            else:
+                logger.info(f"[Two-Phase Confirmation] User rejected action: {msg}")
+                return {
+                    "success": True,
+                    "response": msg or "Action cancelled.",
+                    "tools_called": [],
+                    "latency_ms": total_time
+                }
+
         # Fast-Path Voice Switching Command Detection (Instant Zero-Latency Execution)
         import re
         voice_switch_match = re.match(
@@ -703,7 +745,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         try:
             from backend.agent.planner import task_planner
             from backend.agent.controller import autonomous_controller
-            if task_planner.is_autonomous_intent(user_query):
+            if intent != "AMBIGUOUS_NOUN" and task_planner.is_autonomous_intent(user_query):
                 logger.info(f"[FridayAgentCore] Routing '{user_query}' to Autonomous Agent Controller...")
                 auto_res = await autonomous_controller.execute_goal(user_query)
                 if auto_res.get("success"):
@@ -737,6 +779,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
         tools = self.tool_bridge.get_openai_tools()
         executed_tools: List[str] = []
+
+        if intent == "AMBIGUOUS_NOUN":
+            messages.append({
+                "role": "system",
+                "content": "Notice: The user provided only an isolated single-word noun or ambient speech fragment without an action verb or question. Do NOT launch browser searches, do NOT open applications, and do NOT invoke tools. Simply ask in 1 short polite sentence how you can help them with that (e.g. 'Did you want me to look up Octopus?' or 'What would you like me to do with that?')."
+            })
 
         try:
             max_turns = 5
@@ -818,6 +866,30 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         await ws_manager.broadcast("tool_result", {"tool": fn_name, "success": tool_res.get("success", True)})
                     except Exception:
                         pass
+
+                    # Two-Phase Confirmation Guardrail: if tool execution returned requires_confirmation
+                    if tool_res.get("requires_confirmation"):
+                        from backend.agent.confirmation import confirmation_manager
+                        req = confirmation_manager.create_request(
+                            action=fn_name,
+                            description=tool_res.get("message", f"Confirmation required for {fn_name}"),
+                            tool_name=fn_name,
+                            arguments=fn_args
+                        )
+                        try:
+                            from backend.server.websocket_manager import ws_manager
+                            await ws_manager.broadcast("confirmation_required", req.to_dict())
+                        except Exception:
+                            pass
+                        total_time = int((time.time() - start_time) * 1000)
+                        return {
+                            "success": True,
+                            "requires_confirmation": True,
+                            "confirmation_token": req.token,
+                            "response": tool_res.get("message", f"This is a critical operation. Are you sure you want to proceed with {fn_name.replace('_', ' ')}? Please confirm to proceed."),
+                            "tools_called": executed_tools,
+                            "latency_ms": total_time
+                        }
 
                     # Clean tool result string representation for messages
                     clean_res_summary = tool_res.get("message") if isinstance(tool_res, dict) and "message" in tool_res else str(tool_res)

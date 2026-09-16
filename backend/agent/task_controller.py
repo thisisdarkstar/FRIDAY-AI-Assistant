@@ -340,6 +340,31 @@ class TaskController:
                 step.error = str(ex)
                 step.status = TaskStatus.FAILED
 
+            # Two-Phase Confirmation Intercept
+            if isinstance(step.result, dict) and step.result.get("requires_confirmation"):
+                from backend.agent.confirmation import confirmation_manager
+                req = confirmation_manager.create_request(
+                    action=step.action_name,
+                    description=step.result.get("message", f"Confirmation required for {step.action_name}"),
+                    tool_name=step.action_name,
+                    arguments=step.arguments
+                )
+                task.transition_to(TaskState.AWAITING_CONFIRMATION, {
+                    "step_id": step.id,
+                    "action": step.action_name,
+                    "confirmation_token": req.token,
+                    "message": step.result.get("message")
+                })
+                await self._broadcast_state_change(task, {"confirmation_required": True, "token": req.token})
+                logger.info(f"[TaskController] [{task.task_id}] Step '{step.id}' is awaiting user confirmation (Token: {req.token}).")
+                return {
+                    "success": False,
+                    "requires_confirmation": True,
+                    "confirmation_token": req.token,
+                    "task_id": task.task_id,
+                    "message": step.result.get("message", "Confirmation required.")
+                }
+
             # 3. Waiting for observation (DOM settling & visual render)
             task.transition_to(TaskState.WAITING_FOR_OBSERVATION, {"step_id": step.id})
             await self._broadcast_state_change(task)
@@ -418,6 +443,16 @@ class TaskController:
             task.transition_to(TaskState.COMPLETED, {"duration_ms": duration_ms})
             await self._broadcast_state_change(task)
             logger.info(f"[TaskController] [{task.task_id}] Task COMPLETED successfully in {duration_ms}ms.")
+
+            # Autonomous Skill Learning: Compile successful trace into a Playbook in memory
+            try:
+                from backend.agent.skill_compiler import skill_compiler
+                compiled_id = skill_compiler.compile_from_task(task)
+                if compiled_id:
+                    logger.info(f"[TaskController] Compiled task into reusable Playbook: '{compiled_id}'")
+            except Exception as ex:
+                logger.debug(f"[TaskController] Playbook compilation error: {ex}")
+
             return {
                 "success": True,
                 "task_id": task.task_id,

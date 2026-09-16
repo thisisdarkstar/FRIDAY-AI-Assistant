@@ -127,17 +127,19 @@ class AcousticEchoFilter:
         if not input_tokens:
             return False
 
-        # Phase 8 — Protect short commands from false echo suppression:
-        # Commands with <= 3 meaningful words (e.g. "open youtube", "stop", "cancel", "status", "who are you")
-        # should NEVER be rejected based merely on sharing 1-2 words with assistant speech.
+        # Imperative command action verbs that denote explicit user command intent
+        command_verbs = {
+            "open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute",
+            "close", "launch", "search", "find", "start", "switch", "go",
+            "navigate", "show", "run", "set"
+        }
+        has_command_verb = any(w in command_verbs for w in input_tokens)
+
+        # Protect short commands from false echo suppression:
         is_short_command = len(input_tokens) <= 3
-        if is_short_command:
-            # Common short command action words
-            action_words = {"open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute", "close", "what", "how", "who", "time"}
-            if any(w in action_words for w in input_tokens):
-                # Only mark as echo if it is an exact substring match of at least 12 characters
-                # against recent speech (e.g. "opening youtube for you" is NOT equal to "open youtube")
-                return self._check_exact_substring(norm_input, min_len=12)
+        if is_short_command and (has_command_verb or any(w in {"what", "who", "time"} for w in input_tokens)):
+            # Only mark as echo if it is an exact verbatim substring match of at least 12 characters
+            return self._check_exact_substring(norm_input, min_len=12)
 
         now = time.time()
         self._purge_expired(now)
@@ -145,11 +147,13 @@ class AcousticEchoFilter:
         input_bigrams = _extract_ngrams(input_tokens, 2)
         input_token_set = set(input_tokens)
 
-        # Check against active TTS session if currently speaking
+        # Check against active TTS session
+        tts_active = False
         active_chunk = ""
         try:
             from backend.voice.tts_session import tts_session_manager
-            if tts_session_manager.is_speaking():
+            tts_active = tts_session_manager.is_speaking()
+            if tts_active:
                 active_chunk = tts_session_manager.get_currently_playing_chunk()
         except Exception:
             pass
@@ -162,6 +166,23 @@ class AcousticEchoFilter:
                     return True
 
         for spoken_norm, spoken_tokens, spoken_token_set, spoken_bigrams, spoken_time in self._spoken_history:
+            # Check for novel discriminative tokens that assistant never uttered
+            novel_tokens = [
+                t for t in input_tokens
+                if t not in spoken_token_set and not any(_stems_match(t, st) for st in spoken_token_set)
+            ]
+            novel_ratio = len(novel_tokens) / float(len(input_tokens))
+
+            # If the user utterance contains an action command verb AND introduces novel parameters
+            # (e.g. 'play cocomelon on youtube brave browser' -> 'brave', 'browser'),
+            # it is a genuine user command / barge-in correction, NOT speaker feedback.
+            if has_command_verb and (len(novel_tokens) >= 1 or novel_ratio >= 0.20):
+                continue
+
+            # For non-command utterances, only skip if >= 40% of tokens are completely novel and >= 3 novel tokens
+            if not has_command_verb and novel_ratio >= 0.40 and len(novel_tokens) >= 3:
+                continue
+
             # 1. Direct Substring Check:
             # Is the transcribed text contained within the spoken sentence?
             if len(norm_input) >= 8 and norm_input in spoken_norm:
@@ -172,8 +193,8 @@ class AcousticEchoFilter:
                 return True
 
             # 2. Bigram Alignment:
-            # If at least 2 bigrams match (e.g. "doomsday trailer", "info on nati"), strong evidence of speaker feedback
-            if input_bigrams and spoken_bigrams:
+            # If multiple bigrams match (e.g. 'doomsday trailer', 'info nati'), strong evidence of speaker bleed
+            if input_bigrams and spoken_bigrams and not has_command_verb:
                 bigram_overlap = input_bigrams & spoken_bigrams
                 if len(bigram_overlap) >= 2 or (len(input_bigrams) == 1 and len(bigram_overlap) == 1 and not is_short_command):
                     logger.info(
@@ -191,17 +212,22 @@ class AcousticEchoFilter:
                 if t in spoken_token_set:
                     matches += 1
                 else:
-                    # Phonetic/stem check for STT phoneme drift
                     if any(_stems_match(t, st) for st in spoken_token_set):
                         matches += 1
 
             overlap_ratio = matches / float(len(input_tokens))
 
-            # Dynamic threshold: for longer inputs, >= 38% overlap is echo; for shorter inputs, require stricter match
-            req_overlap = 0.50 if is_short_command else overlap_threshold
-            req_matches = 3 if not is_short_command else 2
+            # When TTS is not actively playing, require near-exact overlap (>= 0.80) to avoid false positives
+            # When TTS is actively playing, require at least 0.70 overlap
+            if tts_active:
+                req_overlap = max(0.70, overlap_threshold)
+            else:
+                req_overlap = 0.80
 
-            if matches >= req_matches and overlap_ratio >= req_overlap:
+            req_matches = 3 if not is_short_command else 2
+            max_allowed_novel = 0 if is_short_command else 1
+
+            if matches >= req_matches and overlap_ratio >= req_overlap and len(novel_tokens) <= max_allowed_novel:
                 logger.info(
                     f"[EchoClassifier] Echo detected via token overlap "
                     f"({matches}/{len(input_tokens)} words = {overlap_ratio:.2f} >= {req_overlap}): "

@@ -46,32 +46,35 @@ async def analyze_screen(prompt: str = "Describe what is on the screen and ident
         provider = os.getenv("LLM_PROVIDER", "ollama").lower()
 
         if groq_api_key and groq_api_key != "your_groq_api_key_here":
-            from groq import AsyncGroq
-            client = AsyncGroq(api_key=groq_api_key)
-            vision_model = "llama-3.2-11b-vision-preview"
+            try:
+                from groq import AsyncGroq
+                client = AsyncGroq(api_key=groq_api_key)
+                vision_model = os.getenv("GROQ_VISION_MODEL", "llama-3.2-90b-vision-preview")
 
-            logger.info(f"Analyzing screen with Groq Vision ({vision_model})...")
-            chat_completion = await client.chat.completions.create(
-                model=vision_model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/jpeg;base64,{b64_image}"
+                logger.info(f"Analyzing screen with Groq Vision ({vision_model})...")
+                chat_completion = await client.chat.completions.create(
+                    model=vision_model,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": f"data:image/jpeg;base64,{b64_image}"
+                                    }
                                 }
-                            }
-                        ]
-                    }
-                ],
-                temperature=0.2,
-                max_completion_tokens=1024
-            )
-            analysis = chat_completion.choices[0].message.content or ""
-            return {"success": True, "analysis": analysis, "model": vision_model}
+                            ]
+                        }
+                    ],
+                    temperature=0.2,
+                    max_completion_tokens=1024
+                )
+                analysis = chat_completion.choices[0].message.content or ""
+                return {"success": True, "analysis": analysis, "model": vision_model}
+            except Exception as groq_err:
+                logger.warning(f"Groq vision analysis failed ({groq_err}), falling back to alternative vision provider...")
 
         # Fallback to local Ollama vision endpoint
         from openai import AsyncOpenAI

@@ -27,6 +27,7 @@ from backend.tools.media_processor import register_media_processor_tools
 from backend.tools.telemetry import register_telemetry_tools
 from backend.tools.notifications import register_notification_tools
 from backend.tools.research import register_research_tools
+from backend.tools.email_engine import register_email_tools
 from backend.tools.voice_tools import register_voice_tools
 from backend.sandbox.tools import register_sandbox_tools
 
@@ -42,6 +43,7 @@ def init_tool_registry(bridge: MCPBridge = mcp_bridge) -> MCPBridge:
     register_scheduler_tools(bridge)
     register_search_tools(bridge)
     register_research_tools(bridge)
+    register_email_tools(bridge)
     register_browser_tools(bridge)
     register_crawler_tools(bridge)
     register_document_tools(bridge)

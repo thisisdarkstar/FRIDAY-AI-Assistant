@@ -926,6 +926,175 @@ def draft_and_paste_document(content: str, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def merge_pdf_documents(input_paths: List[str], output_path: str, **kwargs) -> Dict[str, Any]:
+    """
+    Merge multiple PDF files in order into a single unified PDF document.
+    """
+    try:
+        if not input_paths or not isinstance(input_paths, list):
+            return {"success": False, "error": "input_paths must be a non-empty list of PDF paths"}
+
+        norm_output = os.path.abspath(os.path.expanduser(output_path))
+        os.makedirs(os.path.dirname(norm_output), exist_ok=True)
+
+        writer = pypdf.PdfWriter()
+        valid_paths = []
+        for p in input_paths:
+            norm_p = os.path.abspath(os.path.expanduser(p))
+            if not os.path.exists(norm_p):
+                writer.close()
+                return {"success": False, "error": f"Input PDF not found: {p}"}
+            writer.append(norm_p)
+            valid_paths.append(norm_p)
+
+        with open(norm_output, "wb") as f_out:
+            writer.write(f_out)
+        writer.close()
+
+        return {
+            "success": True,
+            "output_path": norm_output,
+            "merged_count": len(valid_paths),
+            "source_files": valid_paths,
+            "message": f"Successfully merged {len(valid_paths)} PDF(s) into {os.path.basename(norm_output)}"
+        }
+    except Exception as e:
+        logger.error(f"Error merging PDFs: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def split_pdf_document(file_path: str, page_ranges: List[Any], output_dir: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Split a PDF document into multiple PDFs by page ranges (1-indexed, e.g. ['1-3', '4-5', 6]).
+    """
+    try:
+        norm_path = os.path.abspath(os.path.expanduser(file_path))
+        if not os.path.exists(norm_path):
+            return {"success": False, "error": f"PDF file not found: {file_path}"}
+
+        reader = pypdf.PdfReader(norm_path)
+        total_pages = len(reader.pages)
+        if total_pages == 0:
+            return {"success": False, "error": "PDF contains no pages"}
+
+        target_dir = os.path.abspath(os.path.expanduser(output_dir)) if output_dir else os.path.dirname(norm_path)
+        os.makedirs(target_dir, exist_ok=True)
+        base_name = os.path.splitext(os.path.basename(norm_path))[0]
+
+        created_files = []
+        for pr in page_ranges:
+            pr_str = str(pr).strip()
+            if "-" in pr_str:
+                parts = pr_str.split("-")
+                start_p = int(parts[0])
+                end_p = int(parts[1])
+                pages_to_extract = list(range(start_p, end_p + 1))
+            else:
+                pages_to_extract = [int(pr_str)]
+
+            writer = pypdf.PdfWriter()
+            for p_num in pages_to_extract:
+                if 1 <= p_num <= total_pages:
+                    writer.add_page(reader.pages[p_num - 1])
+                else:
+                    return {"success": False, "error": f"Page number {p_num} out of bounds (1-{total_pages})"}
+
+            out_file = os.path.join(target_dir, f"{base_name}_part_{pr_str.replace(' ', '')}.pdf")
+            with open(out_file, "wb") as f_out:
+                writer.write(f_out)
+            created_files.append(out_file)
+
+        return {
+            "success": True,
+            "source_file": norm_path,
+            "created_files": created_files,
+            "total_parts": len(created_files),
+            "message": f"Successfully split {os.path.basename(norm_path)} into {len(created_files)} files"
+        }
+    except Exception as e:
+        logger.error(f"Error splitting PDF {file_path}: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def append_to_word_document(file_path: str, content: str, heading: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Append text, bullet items, numbered lists, or new sections to an existing Microsoft Word (.docx) document.
+    """
+    try:
+        norm_path = os.path.abspath(os.path.expanduser(file_path))
+        if not os.path.exists(norm_path):
+            return {"success": False, "error": f"Word document not found: {file_path}"}
+
+        doc = docx.Document(norm_path)
+
+        if heading:
+            doc.add_heading(heading, level=2)
+
+        for line in str(content).splitlines():
+            line_str = line.strip()
+            if not line_str:
+                continue
+            if line_str.startswith(("- ", "* ", "+ ")):
+                doc.add_paragraph(line_str[2:], style='List Bullet')
+            elif re.match(r'^\d+\.\s+', line_str):
+                text_part = re.sub(r'^\d+\.\s+', '', line_str)
+                doc.add_paragraph(text_part, style='List Number')
+            else:
+                doc.add_paragraph(line_str)
+
+        doc.save(norm_path)
+        return {
+            "success": True,
+            "file_path": norm_path,
+            "message": f"Successfully appended content to {os.path.basename(norm_path)}"
+        }
+    except Exception as e:
+        logger.error(f"Error appending to Word document {file_path}: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def append_spreadsheet_rows(file_path: str, rows_data: List[Dict[str, Any]], sheet_name: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Append rows (as list of dictionaries) to an existing CSV or Excel (.xlsx) spreadsheet.
+    """
+    try:
+        norm_path = os.path.abspath(os.path.expanduser(file_path))
+        if not os.path.exists(norm_path):
+            return {"success": False, "error": f"Spreadsheet not found: {file_path}"}
+
+        if not isinstance(rows_data, list) or len(rows_data) == 0:
+            return {"success": False, "error": "rows_data must be a non-empty list of dictionary rows"}
+
+        if norm_path.lower().endswith(".csv"):
+            new_df = pd.DataFrame(rows_data)
+            new_df.to_csv(norm_path, mode="a", header=False, index=False)
+        elif norm_path.lower().endswith((".xlsx", ".xls")):
+            import openpyxl
+            wb = openpyxl.load_workbook(norm_path)
+            ws = wb[sheet_name] if (sheet_name and sheet_name in wb.sheetnames) else wb.active
+            headers = [cell.value for cell in ws[1]] if ws.max_row >= 1 else []
+            if not headers:
+                headers = list(rows_data[0].keys())
+                ws.append(headers)
+
+            for row_dict in rows_data:
+                row_vals = [row_dict.get(h, "") for h in headers]
+                ws.append(row_vals)
+            wb.save(norm_path)
+        else:
+            return {"success": False, "error": f"Unsupported spreadsheet format: {file_path}"}
+
+        return {
+            "success": True,
+            "file_path": norm_path,
+            "rows_appended": len(rows_data),
+            "message": f"Successfully appended {len(rows_data)} rows to {os.path.basename(norm_path)}"
+        }
+    except Exception as e:
+        logger.error(f"Error appending to spreadsheet {file_path}: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def register_document_tools(bridge: Any) -> None:
     """Register Document analysis and creation tools into MCP bridge."""
     bridge.register_manual_tool(
@@ -1068,3 +1237,99 @@ def register_document_tools(bridge: Any) -> None:
         handler=draft_and_paste_document,
         server_name="documents"
     )
+    bridge.register_manual_tool(
+        name="merge_pdf_documents",
+        description="Merge multiple PDF files in ordered sequence into a single unified PDF file",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "input_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of absolute or relative paths to the PDF files to merge"
+                },
+                "output_path": {
+                    "type": "string",
+                    "description": "Path where the merged PDF should be saved"
+                }
+            },
+            "required": ["input_paths", "output_path"]
+        },
+        handler=merge_pdf_documents,
+        server_name="documents"
+    )
+    bridge.register_manual_tool(
+        name="split_pdf_document",
+        description="Split a PDF document into multiple PDFs by page ranges (e.g. ['1-3', '4-5'])",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "file_path": {
+                    "type": "string",
+                    "description": "Path to the source PDF file to split"
+                },
+                "page_ranges": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Page ranges to split into individual files (e.g. ['1-2', '3-5'])"
+                },
+                "output_dir": {
+                    "type": "string",
+                    "description": "Optional directory to save split PDFs"
+                }
+            },
+            "required": ["file_path", "page_ranges"]
+        },
+        handler=split_pdf_document,
+        server_name="documents"
+    )
+    bridge.register_manual_tool(
+        name="append_to_word_document",
+        description="Append text, bullet points, or new sections to an existing Microsoft Word (.docx) document",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "file_path": {
+                    "type": "string",
+                    "description": "Path to existing .docx file"
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Text content to append (supports bullet points starting with - or *)"
+                },
+                "heading": {
+                    "type": "string",
+                    "description": "Optional section heading to insert before the content"
+                }
+            },
+            "required": ["file_path", "content"]
+        },
+        handler=append_to_word_document,
+        server_name="documents"
+    )
+    bridge.register_manual_tool(
+        name="append_spreadsheet_rows",
+        description="Append rows of data (list of dictionaries) to an existing CSV or Excel (.xlsx) spreadsheet",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "file_path": {
+                    "type": "string",
+                    "description": "Path to existing CSV or Excel file"
+                },
+                "rows_data": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "List of row dictionaries to append"
+                },
+                "sheet_name": {
+                    "type": "string",
+                    "description": "Optional sheet name for Excel workbooks"
+                }
+            },
+            "required": ["file_path", "rows_data"]
+        },
+        handler=append_spreadsheet_rows,
+        server_name="documents"
+    )
+

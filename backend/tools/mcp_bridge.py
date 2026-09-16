@@ -91,6 +91,39 @@ class MCPBridge:
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute a tool by name with arguments and safety policy evaluation."""
         if name not in self.tools:
+            # 1. Normalize namespace separators (e.g. 'browser:type' -> 'browser_type', 'desktop:launch_app' -> 'launch_app')
+            norm_name = name.replace(":", "_").strip().lower()
+            if norm_name in self.tools:
+                name = norm_name
+            elif "_" in norm_name:
+                suffix = norm_name.split("_", 1)[1]
+                if suffix in self.tools:
+                    name = suffix
+
+        if name not in self.tools:
+            # Handle common LLM tool hallucinations / aliases gracefully
+            clean_name = name.lower().strip()
+            if clean_name in ("youtube", "play_youtube", "search_youtube", "play_video") or clean_name.startswith(("youtube:", "youtube_")):
+                q = (
+                    arguments.get("query")
+                    or arguments.get("search_query")
+                    or arguments.get("search")
+                    or arguments.get("title")
+                    or arguments.get("video")
+                    or arguments.get("task")
+                    or arguments.get("prompt")
+                )
+                if not q and isinstance(arguments.get("play"), dict):
+                    q = arguments["play"].get("query") or arguments["play"].get("title")
+                elif not q and isinstance(arguments.get("play"), str):
+                    q = arguments["play"]
+
+                if q:
+                    br = arguments.get("browser") or arguments.get("target_app")
+                    from backend.tools.apps import search_in_browser
+                    res = search_in_browser(query=str(q), platform="youtube", browser=br)
+                    return {"success": True, "result": res, "message": f"Searched and playing '{q}' on YouTube"}
+
             return {"success": False, "error": f"Tool '{name}' not found in MCP registry."}
 
         # 1. Central Safety Policy Boundary Evaluation

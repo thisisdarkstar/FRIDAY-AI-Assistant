@@ -12,8 +12,10 @@ import logging
 import os
 import re
 import urllib.parse
+import urllib.request
 from typing import Any, Dict, List, Optional
 from backend.agent.state import SuccessPredicate, TaskPlan, TaskStep, TaskStatus, WorldState
+from backend.agent.intent_parser import intent_parser, ParsedIntent
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +37,367 @@ class TaskPlanner:
             logger.info(f"[TaskPlanner] Fast-path plan synthesized with {len(fast_plan.steps)} steps.")
             return fast_plan
 
+        # 2. Check Autonomous Skill Compiler (Playbooks in memory, <5ms)
+        try:
+            from backend.agent.skill_compiler import skill_compiler
+            pb_match = skill_compiler.match_playbook(clean_goal)
+            if pb_match:
+                logger.info(f"[TaskPlanner] Playbook '{pb_match.name}' matched for goal '{clean_goal}' ({len(pb_match.plan.steps)} steps).")
+                return pb_match.plan
+        except Exception as ex:
+            logger.debug(f"[TaskPlanner] Error matching playbook: {ex}")
+
         # 2. Dynamic LLM Plan Synthesis for Complex / Arbitrary Goals
         return await self._create_llm_plan(clean_goal, world_state)
+
+    def _build_plan_from_parsed_intent(self, goal: str, parsed: ParsedIntent) -> Optional[TaskPlan]:
+        """Convert a structured ParsedIntent into an executable TaskPlan."""
+        action = parsed.action
+        domain = parsed.domain
+        params = parsed.parameters
+
+        # Targeted Browser Navigation (e.g. "open youtube on brave")
+        if action == "navigate_on_browser":
+            target_url = params.get("url", parsed.target)
+            return TaskPlan(
+                goal=goal,
+                terminal_predicates=[
+                    SuccessPredicate(predicate_type="window_active", target=parsed.target_app or "browser")
+                ],
+                steps=[
+                    TaskStep(
+                        id="step_1_launch_on_browser",
+                        description=f"Open '{target_url}' on {parsed.target_app} browser",
+                        action_name="launch_app",
+                        arguments={"app_name_or_path": target_url, "browser": parsed.target_app},
+                        success_predicates=[
+                            SuccessPredicate(predicate_type="window_active", target=parsed.target_app or "browser")
+                        ]
+                    )
+                ]
+            )
+
+        # Default Browser Open (e.g. "open youtube")
+        if action == "open_default_browser":
+            url = params.get("url", parsed.target)
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_open_default_browser",
+                        description=f"Open '{url}' in default browser",
+                        action_name="launch_app",
+                        arguments={"app_name_or_path": url}
+                    )
+                ]
+            )
+
+        # Targeted Browser Search (e.g. "search X on brave")
+        if action == "search_on_browser":
+            target_url = parsed.target
+            br = parsed.target_app
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_search_on_browser",
+                        description=f"Search for '{params.get('query')}' on {br}",
+                        action_name="launch_app",
+                        arguments={"app_name_or_path": target_url, "browser": br}
+                    )
+                ]
+            )
+
+        # Open Desktop App (e.g. "open notepad")
+        if action == "open_app":
+            app_name = parsed.target
+            return TaskPlan(
+                goal=goal,
+                terminal_predicates=[
+                    SuccessPredicate(predicate_type="window_active", target=app_name)
+                ],
+                steps=[
+                    TaskStep(
+                        id=f"step_1_open_{app_name}",
+                        description=f"Launch desktop application '{app_name}'",
+                        action_name="launch_app",
+                        arguments={"app_name_or_path": app_name},
+                        success_predicates=[
+                            SuccessPredicate(predicate_type="window_active", target=app_name)
+                        ]
+                    )
+                ]
+            )
+
+        # Open File with Specific App (e.g. "open report.docx with word")
+        if action == "open_with_app":
+            file_target = parsed.target
+            target_app = parsed.target_app
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_open_with_app",
+                        description=f"Open '{file_target}' using '{target_app}'",
+                        action_name="open_file_with_app",
+                        arguments={"file_path": file_target, "app_name_or_path": target_app}
+                    )
+                ]
+            )
+
+        # Tab Actions
+        tab_actions = {
+            "reopen_tab": ("reopen", {}),
+            "next_tab": ("next", {}),
+            "prev_tab": ("prev", {}),
+            "mute_tab": ("mute", {}),
+            "duplicate_tab": ("duplicate", {}),
+            "reload_tab": ("refresh", {}),
+            "new_tab": ("new", {"url": params.get("url")}),
+            "shift_tab": ("shift", {"direction": params.get("direction", "left")}),
+            "jump_tab": ("jump", {"index": params.get("index", 1)}),
+        }
+        if action in tab_actions:
+            sub_action, extra_args = tab_actions[action]
+            step_args = {"action": sub_action}
+            step_args.update(extra_args)
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id=f"step_1_{action}",
+                        description=f"Perform browser tab action '{sub_action}'",
+                        action_name="browser_tab_action",
+                        arguments=step_args
+                    )
+                ]
+            )
+
+        # Window Actions
+        if action == "show_desktop":
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_show_desktop",
+                        description="Toggle Show Desktop",
+                        action_name="show_desktop",
+                        arguments={}
+                    )
+                ]
+            )
+
+        if action == "maximize":
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_maximize",
+                        description=f"Maximize window '{parsed.target}'",
+                        action_name="maximize_window",
+                        arguments={"title_keyword": parsed.target}
+                    )
+                ]
+            )
+
+        if action == "minimize":
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_minimize",
+                        description=f"Minimize window '{parsed.target}'",
+                        action_name="minimize_window",
+                        arguments={"title_keyword": parsed.target}
+                    )
+                ]
+            )
+
+        if action == "restore":
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_restore",
+                        description=f"Restore window '{parsed.target}'",
+                        action_name="restore_window",
+                        arguments={"title_keyword": parsed.target}
+                    )
+                ]
+            )
+
+        if action == "focus":
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_focus",
+                        description=f"Focus window '{parsed.target}'",
+                        action_name="focus_window",
+                        arguments={"title_keyword": parsed.target}
+                    )
+                ]
+            )
+
+        if action == "snap":
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_snap",
+                        description=f"Snap window '{parsed.target}' to {params.get('position', 'left')}",
+                        action_name="snap_window",
+                        arguments={
+                            "title_keyword": parsed.target,
+                            "position": params.get("position", "left"),
+                            "monitor_index": params.get("monitor_index")
+                        }
+                    )
+                ]
+            )
+
+        # Media Actions
+        if domain == "media":
+            if action == "play_youtube":
+                query = params.get("query") or parsed.target
+                encoded = urllib.parse.quote_plus(query)
+                search_url = f"https://www.youtube.com/results?search_query={encoded}"
+                target_browser = params.get("browser") or parsed.target_app
+
+                if target_browser:
+                    # Resolve top video directly so targeted browser immediately starts playing the video
+                    direct_url = search_url
+                    try:
+                        req = urllib.request.Request(
+                            search_url,
+                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                        )
+                        with urllib.request.urlopen(req, timeout=1.8) as resp:
+                            html = resp.read().decode("utf-8", errors="ignore")
+                            vids = re.findall(r'watch\?v=([a-zA-Z0-9_-]{11})', html)
+                            if vids:
+                                direct_url = f"https://www.youtube.com/watch?v={vids[0]}"
+                    except Exception as ex:
+                        logger.debug(f"Direct YouTube video resolution fallback to search ({ex})")
+
+                    is_direct = "watch?v=" in direct_url
+                    desc = f"Play YouTube video '{query}' in {target_browser.capitalize()}" if is_direct else f"Open YouTube search for '{query}' in {target_browser.capitalize()}"
+
+                    return TaskPlan(
+                        goal=goal,
+                        terminal_predicates=[
+                            SuccessPredicate(predicate_type="window_active", target=f"{target_browser}|YouTube"),
+                        ],
+                        steps=[
+                            TaskStep(
+                                id="step_1_launch_youtube_browser",
+                                description=desc,
+                                action_name="launch_app",
+                                arguments={"app_name_or_path": direct_url, "app_name": target_browser, "target_url": direct_url, "browser": target_browser},
+                                success_predicates=[
+                                    SuccessPredicate(predicate_type="window_active", target=f"{target_browser}|YouTube")
+                                ]
+                            )
+                        ]
+                    )
+                else:
+                    # Autonomous multi-step browser DAG
+                    return TaskPlan(
+                        goal=goal,
+                        terminal_predicates=[
+                            SuccessPredicate(predicate_type="url_contains", target="youtube.com/watch|youtube.com/shorts"),
+                            SuccessPredicate(predicate_type="media_playing", target="true")
+                        ],
+                        steps=[
+                            TaskStep(
+                                id="step_1_nav_youtube",
+                                description=f"Navigate to YouTube search results for '{query}'",
+                                action_name="browser_navigate",
+                                arguments={"url": search_url},
+                                success_predicates=[
+                                    SuccessPredicate(predicate_type="url_contains", target="youtube.com/results")
+                                ]
+                            ),
+                            TaskStep(
+                                id="step_2_click_video",
+                                description="Click the top video search result",
+                                action_name="browser_click",
+                                arguments={"target": "top_video"},
+                                success_predicates=[
+                                    SuccessPredicate(predicate_type="url_contains", target="youtube.com/watch|youtube.com/shorts")
+                                ]
+                            ),
+                            TaskStep(
+                                id="step_3_verify_playback",
+                                description="Verify video playback has commenced",
+                                action_name="browser_wait_media",
+                                arguments={"timeout": 6},
+                                success_predicates=[
+                                    SuccessPredicate(predicate_type="media_playing", target="true")
+                                ]
+                            )
+                        ]
+                    )
+
+            media_tool_map = {
+                "play_pause": ("media_play_pause", {}),
+                "next_track": ("media_next_track", {}),
+                "prev_track": ("media_prev_track", {}),
+                "stop": ("media_stop", {}),
+                "mute": ("mute_volume", {}),
+                "unmute": ("unmute_volume", {}),
+                "set_volume": ("set_volume", {"level": params.get("level", 50)}),
+                "change_volume": ("change_volume", {"delta": params.get("delta", 10)}),
+            }
+            if action in media_tool_map:
+                tool_name, tool_args = media_tool_map[action]
+                return TaskPlan(
+                    goal=goal,
+                    steps=[
+                        TaskStep(
+                            id=f"step_1_{action}",
+                            description=f"Perform media action '{action}'",
+                            action_name=tool_name,
+                            arguments=tool_args
+                        )
+                    ]
+                )
+
+        # System Actions
+        if domain == "system":
+            sys_tool_map = {
+                "lock": ("lock_workstation", {}),
+                "sleep": ("sleep_system", {}),
+                "shutdown": ("shutdown_system", {"confirmed": False}),
+                "restart": ("restart_system", {"confirmed": False}),
+                "cancel_shutdown": ("cancel_shutdown", {}),
+            }
+            if action in sys_tool_map:
+                tool_name, tool_args = sys_tool_map[action]
+                return TaskPlan(
+                    goal=goal,
+                    steps=[
+                        TaskStep(
+                            id=f"step_1_{action}",
+                            description=f"Perform system control '{action}'",
+                            action_name=tool_name,
+                            arguments=tool_args
+                        )
+                    ]
+                )
+
+        return None
 
     def _try_fast_path_plan(self, goal: str, world: WorldState) -> Optional[TaskPlan]:
         """Match common user intents with battle-tested deterministic action DAGs."""
         g_lower = goal.lower()
+
+        # 0. Check Semantic Intent Parser for high-precision slot mapping (<1ms)
+        parsed = intent_parser.parse(goal)
+        if parsed:
+            parsed_plan = self._build_plan_from_parsed_intent(goal, parsed)
+            if parsed_plan:
+                return parsed_plan
 
         # --- A. YouTube Search & Play Workflow ---
         # Matches: "search X on youtube and play it", "play X on youtube", "play X on yt"
@@ -49,12 +406,13 @@ class TaskPlanner:
             g_lower
         )
         if not yt_match:
-            yt_match = re.search(r'^(?:play|listen\s+to)\s+(.+?)(?:\s+on\s+youtube|\s+on\s+yt)?$', g_lower)
+            yt_match = re.search(r'^(?:play|listen\s+to)\s+(.+?)(?:\s+on\s+youtube|\s+on\s+yt)?(?:\s+(?:on|in)\s+(?:brave|chrome|edge|firefox))?$', g_lower)
 
         if yt_match:
             raw_query = yt_match.group(1).replace("search", "").strip()
             # Clean filler words
             query = re.sub(r'^(?:for|the\s+song|the\s+video)\s+', '', raw_query).strip()
+            query = re.sub(r'\s+(?:on\s+youtube|on\s+yt).*$', '', query).strip()
             encoded = urllib.parse.quote_plus(query)
             search_url = f"https://www.youtube.com/results?search_query={encoded}"
 
@@ -74,7 +432,7 @@ class TaskPlanner:
                     action_name="browser_click",
                     arguments={"target": "top_video"},  # Smart top-video selector
                     success_predicates=[
-                        SuccessPredicate(predicate_type="url_contains", target="youtube.com/watch")
+                        SuccessPredicate(predicate_type="url_contains", target="youtube.com/watch|youtube.com/shorts")
                     ]
                 ),
                 TaskStep(
@@ -91,7 +449,7 @@ class TaskPlanner:
             return TaskPlan(
                 goal=goal,
                 terminal_predicates=[
-                    SuccessPredicate(predicate_type="url_contains", target="youtube.com/watch"),
+                    SuccessPredicate(predicate_type="url_contains", target="youtube.com/watch|youtube.com/shorts"),
                     SuccessPredicate(predicate_type="media_playing", target="true")
                 ],
                 steps=steps

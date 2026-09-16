@@ -34,10 +34,16 @@ class RecoveryManager:
         # If the step targets a browser or specific app, verify that window is active
         target_hint = step.arguments.get("window_title") or step.arguments.get("app_name") or ""
         if not target_hint and step.action_name.startswith("browser_"):
-            target_hint = "chrome"
+            target_hint = step.arguments.get("browser") or "browser"
 
         if target_hint and world.active_window:
-            if target_hint.lower() not in world.active_window.title.lower():
+            act_title = world.active_window.title.lower()
+            if target_hint == "browser":
+                is_browser_foreground = any(b in act_title for b in ("brave", "chrome", "edge", "firefox", "opera", "vivaldi", "browser"))
+                if is_browser_foreground:
+                    target_hint = ""  # Already in an active browser window, no need to refocus
+
+            if target_hint and target_hint.lower() not in act_title:
                 logger.info(f"[Recovery Reflex] Target '{target_hint}' is not foreground (active: '{world.active_window.title}'). Refocusing...")
                 try:
                     from backend.tools.apps import focus_window

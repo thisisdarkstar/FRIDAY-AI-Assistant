@@ -89,11 +89,26 @@ def click_ui_element_by_name(element_name: str, control_type: Optional[str] = No
             target.Click()
             return {
                 "success": True,
+                "grounding_strategy": "uia",
                 "message": f"Clicked UI element '{clean_name}' ({getattr(target, 'ControlTypeName', 'Control')})",
                 "element_name": clean_name
             }
 
-        return {"success": False, "error": f"UI element '{clean_name}' not found in active window"}
+        # Fallback to OCR visual text detection across the screen if UIA tree doesn't expose it
+        try:
+            from backend.tools.vision import click_text_on_screen
+            ocr_res = click_text_on_screen(text_query=clean_name)
+            if ocr_res.get("success"):
+                return {
+                    "success": True,
+                    "grounding_strategy": "ocr_fallback",
+                    "message": f"Clicked '{clean_name}' via visual OCR grounding at ({ocr_res.get('clicked_x')}, {ocr_res.get('clicked_y')})",
+                    "element_name": clean_name
+                }
+        except Exception as ocr_err:
+            logger.debug(f"OCR fallback failed: {ocr_err}")
+
+        return {"success": False, "error": f"UI element '{clean_name}' not found in active window or visual screen"}
     except Exception as e:
         logger.error(f"Error clicking UI element: {e}")
         return {"success": False, "error": str(e)}

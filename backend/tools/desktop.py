@@ -310,6 +310,121 @@ def media_stop() -> Dict[str, Any]:
     return {"success": success, "message": "Stopped media playback"}
 
 
+def get_audio_mixer_sessions(**kwargs) -> Dict[str, Any]:
+    """List all running desktop applications with active audio streams and their volume levels."""
+    try:
+        from pycaw.pycaw import AudioUtilities
+        sessions = AudioUtilities.GetAllSessions()
+        results = []
+        for s in sessions:
+            p = s.Process
+            p_name = p.name() if p else "System"
+            vol = int(round(s.SimpleAudioVolume.GetMasterVolume() * 100))
+            is_muted = bool(s.SimpleAudioVolume.GetMute())
+            results.append({
+                "process_name": p_name,
+                "pid": p.pid if p else None,
+                "volume": vol,
+                "is_muted": is_muted
+            })
+        return {"success": True, "count": len(results), "sessions": results}
+    except Exception as e:
+        logger.error(f"Error getting audio mixer sessions: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def set_app_volume(app_name: str, level: int, **kwargs) -> Dict[str, Any]:
+    """Set the audio volume (0-100) of a specific application (e.g. 'spotify', 'chrome', 'brave')."""
+    try:
+        from pycaw.pycaw import AudioUtilities
+        target = app_name.lower().replace(".exe", "").strip()
+        target_vol = max(0, min(100, int(level))) / 100.0
+        sessions = AudioUtilities.GetAllSessions()
+        matched = []
+        for s in sessions:
+            p = s.Process
+            if p and target in p.name().lower():
+                s.SimpleAudioVolume.SetMasterVolume(target_vol, None)
+                matched.append(p.name())
+        if matched:
+            return {
+                "success": True,
+                "app": app_name,
+                "level": int(level),
+                "matched_processes": matched,
+                "message": f"Volume for {app_name} set to {level}%"
+            }
+        return {"success": False, "error": f"No active audio session found for application '{app_name}'"}
+    except Exception as e:
+        logger.error(f"Error setting app volume for {app_name}: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def get_now_playing(**kwargs) -> Dict[str, Any]:
+    """
+    Detect currently playing media track and playback state from active Windows media players
+    (Spotify, YouTube in Chrome/Brave/Edge, VLC, Windows Media Player, etc.).
+    """
+    try:
+        import pygetwindow as gw
+        windows = gw.getAllWindows()
+
+        # 1. Check Spotify
+        for w in windows:
+            title = w.title.strip()
+            if not title:
+                continue
+            if " - Spotify" in title or title.endswith("Spotify Free") or title.endswith("Spotify Premium"):
+                clean_title = title.replace(" - Spotify", "").replace("Spotify Free", "").replace("Spotify Premium", "").strip()
+                if clean_title and clean_title != "Spotify":
+                    parts = clean_title.split(" - ", 1)
+                    artist = parts[0] if len(parts) > 1 else "Unknown"
+                    track = parts[1] if len(parts) > 1 else parts[0]
+                    return {
+                        "success": True,
+                        "is_playing": True,
+                        "app": "Spotify",
+                        "title": track,
+                        "artist": artist,
+                        "raw_title": title
+                    }
+
+        # 2. Check Browser YouTube / Media tabs in window titles
+        for w in windows:
+            title = w.title.strip()
+            if not title:
+                continue
+            if " - YouTube" in title or "YouTube - " in title:
+                clean_title = title.replace(" - YouTube", "").replace("YouTube - ", "")
+                for browser in ["Google Chrome", "Brave", "Microsoft Edge", "Firefox"]:
+                    clean_title = clean_title.replace(f" - {browser}", "").strip()
+                return {
+                    "success": True,
+                    "is_playing": True,
+                    "app": "YouTube",
+                    "title": clean_title,
+                    "raw_title": title
+                }
+            if " - VLC media player" in title:
+                clean_title = title.replace(" - VLC media player", "").strip()
+                return {
+                    "success": True,
+                    "is_playing": True,
+                    "app": "VLC",
+                    "title": clean_title,
+                    "raw_title": title
+                }
+
+        return {
+            "success": True,
+            "is_playing": False,
+            "message": "No active media playback title detected in foreground media players"
+        }
+    except Exception as e:
+        logger.error(f"Error querying now playing: {e}")
+        return {"success": False, "error": str(e)}
+
+
 # --- Screenshots ---
 
 def take_screenshot(save_path: Optional[str] = None) -> Dict[str, Any]:
@@ -524,6 +639,34 @@ def register_desktop_tools(bridge: Any) -> None:
         description="Stop active media playback",
         input_schema={"type": "object", "properties": {}},
         handler=media_stop,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="get_now_playing",
+        description="Detect currently playing song, video, artist, and playback state from active media players (Spotify, YouTube, VLC)",
+        input_schema={"type": "object", "properties": {}},
+        handler=get_now_playing,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="get_audio_mixer_sessions",
+        description="List all running applications with active audio streams and their individual volume levels",
+        input_schema={"type": "object", "properties": {}},
+        handler=get_audio_mixer_sessions,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="set_app_volume",
+        description="Set the audio volume (0-100) of a specific running application (e.g. 'spotify', 'chrome', 'brave')",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "app_name": {"type": "string", "description": "Application name (e.g. 'spotify', 'chrome', 'brave')"},
+                "level": {"type": "integer", "description": "Volume percentage (0-100)"}
+            },
+            "required": ["app_name", "level"]
+        },
+        handler=set_app_volume,
         server_name="system"
     )
 
