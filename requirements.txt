@@ -1,7 +1,7 @@
 faster-whisper==1.2.1
 numpy>=1.26.0
 sounddevice>=0.4.6,<0.6.0
-openai>=1.100.0,<1.110.0
+openai>=1.100.0
 python-dotenv>=1.0.0,<1.2.0
 requests>=2.31.0,<2.33.0
 ddgs
@@ -28,3 +28,14 @@ kokoro-onnx>=0.6.0
 lancedb>=0.37.0
 fastembed>=0.8.0
 pipecat-ai>=0.0.100
+setuptools<72.0.0
+pypdf
+python-docx
+pandas
+matplotlib
+soundfile
+uiautomation
+trafilatura
+nest_asyncio
+pytesseract
+yt-dlp
