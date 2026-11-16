@@ -584,10 +584,256 @@ class TaskPlanner:
                 ]
             )
 
+        # --- Fast Path: File Search ---
+        file_search_match = re.match(r'^(?:search\s+(?:for\s+)?files?\s+(?:named\s+|matching\s+|with\s+name\s+)?|find\s+files?\s+(?:named\s+)?)(.+)$', g_lower)
+        if file_search_match:
+            pat = file_search_match.group(1).strip()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_search_files",
+                        description=f"Search for files matching '{pat}'",
+                        action_name="search_files",
+                        arguments={"pattern": pat, "directory": "."},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Contacts Search ---
+        contact_search_match = re.match(r'^(?:search|find)\s+contacts?\s+(.+)$', g_lower)
+        if contact_search_match:
+            c_name = contact_search_match.group(1).strip()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_search_contacts",
+                        description=f"Search contacts for '{c_name}'",
+                        action_name="search_contacts",
+                        arguments={"query": c_name},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Playlist Search ---
+        playlist_match = re.match(r'^(?:search\s+(?:for\s+)?|find\s+)(?:a\s+)?(.+?)\s+playlists?$', g_lower) or \
+                         re.match(r'^(?:search|find)\s+playlists?\s+(?:for\s+)?(.+)$', g_lower)
+        if playlist_match:
+            p_query = playlist_match.group(1).strip()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_search_playlists",
+                        description=f"Search for '{p_query}' playlist",
+                        action_name="search_playlists",
+                        arguments={"query": p_query},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Ping Host ---
+        ping_match = re.match(r'^ping\s+([a-zA-Z0-9.\-]+)(?:\s+to\s+check\s+connectivity|\s+test|\s+check)?', g_lower)
+        if ping_match:
+            target_host = ping_match.group(1).strip()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_ping_host",
+                        description=f"Ping host '{target_host}'",
+                        action_name="ping_host",
+                        arguments={"host": target_host, "count": 4},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: TCP Port Status ---
+        port_match = re.search(r'\b(?:port\s+(\d+)|is\s+port\s+(\d+)\s+open|check\s+port\s+(\d+))\b', g_lower)
+        if port_match and not any(k in g_lower for k in ("google", "browser")):
+            port_num = int(next(p for p in port_match.groups() if p is not None))
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_check_port",
+                        description=f"Check TCP port {port_num} status",
+                        action_name="check_port_status",
+                        arguments={"port": port_num},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Network Interfaces & Telemetry ---
+        if any(k in g_lower for k in ("network adapters", "network interfaces", "show network adapters", "ip address", "ip addresses", "show ip")):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_network_interfaces",
+                        description="Get network adapter IP addresses and telemetry",
+                        action_name="get_network_interfaces",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Wi-Fi & Network Status ---
+        if any(k in g_lower for k in ("wifi status", "wifi network", "wireless status", "check wifi")):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_wifi_status",
+                        description="Check network and Wi-Fi adapter status",
+                        action_name="get_network_status",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Window-Targeted Screenshot ---
+        win_shot_match = re.search(r'^(?:take\s+(?:a\s+)?)?(?:capture\s+)?screenshot\s+(?:of\s+)?([a-zA-Z0-9_\s]+?)\s+window$', g_lower) or \
+                         re.search(r'^(?:capture\s+)?window\s+screenshot\s+(?:of\s+)?([a-zA-Z0-9_\s]+)$', g_lower)
+        if win_shot_match:
+            w_title = win_shot_match.group(1).strip()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_window_screenshot",
+                        description=f"Capture screenshot of '{w_title}' window",
+                        action_name="capture_window_screenshot",
+                        arguments={"window_title": w_title},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: OCR Screen Text Extraction ---
+        if any(k in g_lower for k in ("extract text from screen", "screen using ocr", "ocr screen", "extract text ocr", "read text on screen using ocr")):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_extract_ocr",
+                        description="Extract visible screen text via local OCR",
+                        action_name="extract_text_ocr",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Browser Tab Listing ---
+        if any(k in g_lower for k in ("list open browser tabs", "list browser tabs", "show browser tabs", "open browser tabs")):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_list_browser_tabs",
+                        description="List open browser tabs and URLs",
+                        action_name="browser_list_tabs",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Scroll Page ---
+        scroll_match = re.search(r'^scroll\s+(down|up)(?:\s+(?:the\s+)?page)?$', g_lower)
+        if scroll_match:
+            direction = scroll_match.group(1).lower()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id=f"step_1_scroll_{direction}",
+                        description=f"Scroll page {direction}",
+                        action_name="scroll_page",
+                        arguments={"direction": direction, "amount": 500},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Lock Screen ---
+        if g_lower in ("lock the screen", "lock screen", "lock pc", "lock computer", "lock workstation"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_lock_workstation",
+                        description="Lock the Windows workstation screen",
+                        action_name="lock_workstation",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: List Open Windows ---
+        if any(k in g_lower for k in ("list all open windows", "list open windows", "show open windows", "list windows")):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_list_windows",
+                        description="List all open desktop windows",
+                        action_name="list_windows",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Desktop Notification ---
+        notif_match = re.search(r'^(?:send|show|trigger)\s+(?:a\s+)?desktop\s+notification(?:\s+(?:saying|with\s+message|titled|with\s+text))?\s+(.+)$', g_lower)
+        if notif_match:
+            n_msg = notif_match.group(1).strip()
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_desktop_notification",
+                        description=f"Send desktop notification: '{n_msg}'",
+                        action_name="send_desktop_notification",
+                        arguments={"message": n_msg, "title": "FRIDAY AI"},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Read PDF ---
+        pdf_match = re.search(r'^(?:read|extract)\s+(?:text\s+from\s+)?(?:the\s+)?pdf(?:\s+document)?(?:\s+(.+))?$', g_lower)
+        if pdf_match:
+            pdf_path = (pdf_match.group(1) or "").strip()
+            args = {"file_path": pdf_path} if pdf_path else {"file_path": "document.pdf"}
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_read_pdf",
+                        description=f"Read text from PDF '{pdf_path or 'document'}'",
+                        action_name="read_pdf",
+                        arguments=args,
+                        max_retries=0
+                    )
+                ]
+            )
+
         # --- F. Web Search Workflow ---
         # Matches: "search google for X", "google X", "search for X"
         search_match = re.match(r'^(?:search\s+google\s+for|google|search\s+for|search)\s+(.+)$', g_lower)
-        if search_match:
+        if search_match and not any(k in g_lower for k in ("files", "contact", "contacts", "playlist", "port", "ping")):
             q = search_match.group(1).strip()
             encoded_q = urllib.parse.quote_plus(q)
             return TaskPlan(
@@ -1286,12 +1532,20 @@ print("Scaffolded FastAPI app and tests successfully.")
                     logger.warning("[TaskPlanner] Blocking alt+f4 hotkey in deterministic plan.")
                     return None
                 keys = [k.strip() for k in combo.split("+") if k.strip()]
-                step = TaskStep(
-                    id=f"{step_id}_hotkey_{combo}",
-                    description=f"Press hotkey combination '{combo}'",
-                    action_name="press_hotkey",
-                    arguments={"keys": keys}
-                )
+                if len(keys) == 1 and keys[0].lower() in ("enter", "return", "tab", "esc", "escape", "space", "backspace", "delete", "up", "down", "left", "right"):
+                    step = TaskStep(
+                        id=f"{step_id}_press_{keys[0].lower()}",
+                        description=f"Press key '{keys[0]}'",
+                        action_name="press_key",
+                        arguments={"key": keys[0].lower()}
+                    )
+                else:
+                    step = TaskStep(
+                        id=f"{step_id}_hotkey_{combo}",
+                        description=f"Press hotkey combination '{combo}'",
+                        action_name="press_hotkey",
+                        arguments={"keys": keys}
+                    )
                 steps.append(step)
                 continue
 

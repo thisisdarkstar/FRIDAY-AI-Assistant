@@ -280,8 +280,15 @@ class FridayNeuralRouter:
                 matched_rule="neural_desktop_intent",
             )
         elif tool == "browser_tab_action":
-            action = str(args.get("action", "close")).lower()
-            if action == "close":
+            action = str(args.get("action", "")).lower()
+            if not action and ("list" in raw_text.lower() or "show" in raw_text.lower()):
+                action = "list"
+            elif not action:
+                action = "close"
+
+            if action == "list":
+                canonical = "browser browser_list_tabs"
+            elif action == "close":
                 canonical = "window close_browser_tab"
             elif action == "new":
                 canonical = "window open_new_browser_tab"

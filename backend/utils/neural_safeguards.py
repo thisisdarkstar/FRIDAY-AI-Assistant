@@ -157,6 +157,9 @@ ACTION_PATTERNS = [
     (r"\b(?:close|quit|kill|exit)\s+([a-zA-Z0-9_\s]+)", "close_app", lambda m: {"name": m.group(1).strip()}),
     (r"\b(?:what(?:\'s|\s+is)?\s+(?:the\s+)?time|what\s+time\s+is\s+it|current\s+time)\b", "get_current_time", lambda m: {}),
     (r"\b(?:what(?:\'s|\s+is)?\s+(?:the\s+)?date|what\s+date\s+is\s+it|today(?:\'s)?\s+date)\b", "get_current_time", lambda m: {}),
+    (r"^\s*(?:type|write|insert)\s+(?:text\s+)?['\"]?(.+?)['\"]?\s*$", "type_text", lambda m: {"text": m.group(1).strip("'\"")}),
+    (r"\bpress\s+(?:the\s+)?([a-zA-Z0-9_\-]+)\s+key\b", "press_key", lambda m: {"key": m.group(1).strip().lower()}),
+    (r"\b(?:lock\s+(?:the\s+)?(?:screen|pc|workstation|computer))\b", "lock_workstation", lambda m: {}),
 ]
 
 
