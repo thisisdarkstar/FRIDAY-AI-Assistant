@@ -906,11 +906,11 @@ def _find_all_windows(title_keyword: str) -> List[Any]:
         return []
 
 
-def focus_window(title_keyword: str, **kwargs) -> Dict[str, Any]:
+def focus_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
     """Find and bring an open window to the foreground by title keyword."""
     try:
         ensure_interactive_desktop()
-        kw = title_keyword if title_keyword is not None else kwargs.get("name", kwargs.get("app_name", ""))
+        kw = title_keyword if title_keyword else kwargs.get("name") or kwargs.get("app_name") or kwargs.get("app") or kwargs.get("title") or "active"
         target = _find_window(str(kw))
         if not target:
             return {"success": False, "error": f"No open window found matching '{kw}'"}
@@ -1148,12 +1148,13 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
 
 # --- Window Geometry & Snapping ---
 
-def maximize_window(title_keyword: str) -> Dict[str, Any]:
+def maximize_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
     """Maximize a window matching title keyword, or active/recently minimized window."""
     global _LAST_MINIMIZED_HWND
     try:
         ensure_interactive_desktop()
-        clean_kw = (title_keyword or "").lower().strip()
+        kw = title_keyword if title_keyword else kwargs.get("name") or kwargs.get("app_name") or kwargs.get("app") or kwargs.get("title") or "active"
+        clean_kw = str(kw).lower().strip()
         target = None
 
         # If user says "maximize" / "maximize window" without a specific app, and a window was recently minimized
@@ -1165,10 +1166,10 @@ def maximize_window(title_keyword: str) -> Dict[str, Any]:
                     _LAST_MINIMIZED_HWND = None
 
         if not target:
-            target = _find_window(title_keyword)
+            target = _find_window(str(kw))
 
         if not target:
-            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+            return {"success": False, "error": f"Window '{kw}' not found"}
 
         if target.isMinimized:
             target.restore()
@@ -1178,14 +1179,15 @@ def maximize_window(title_keyword: str) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def minimize_window(title_keyword: str) -> Dict[str, Any]:
+def minimize_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
     """Minimize a window matching title keyword."""
     global _LAST_MINIMIZED_HWND
     try:
         ensure_interactive_desktop()
-        target = _find_window(title_keyword)
+        kw = title_keyword if title_keyword else kwargs.get("name") or kwargs.get("app_name") or kwargs.get("app") or kwargs.get("title") or "active"
+        target = _find_window(str(kw))
         if not target:
-            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+            return {"success": False, "error": f"Window '{kw}' not found"}
         target.minimize()
         _LAST_MINIMIZED_HWND = getattr(target, "_hWnd", None)
         return {"success": True, "message": f"Minimized window '{target.title}'"}
@@ -1193,12 +1195,13 @@ def minimize_window(title_keyword: str) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def restore_window(title_keyword: str) -> Dict[str, Any]:
+def restore_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
     """Restore a minimized or maximized window matching title keyword."""
     global _LAST_MINIMIZED_HWND
     try:
         ensure_interactive_desktop()
-        clean_kw = (title_keyword or "").lower().strip()
+        kw = title_keyword if title_keyword else kwargs.get("name") or kwargs.get("app_name") or kwargs.get("app") or kwargs.get("title") or "active"
+        clean_kw = str(kw).lower().strip()
         target = None
 
         if clean_kw in ("active", "current", "this", "it", "", "none"):
@@ -1209,10 +1212,10 @@ def restore_window(title_keyword: str) -> Dict[str, Any]:
                     _LAST_MINIMIZED_HWND = None
 
         if not target:
-            target = _find_window(title_keyword)
+            target = _find_window(str(kw))
 
         if not target:
-            return {"success": False, "error": f"Window '{title_keyword}' not found"}
+            return {"success": False, "error": f"Window '{kw}' not found"}
         target.restore()
         return {"success": True, "message": f"Restored window '{target.title}'"}
     except Exception as e:
