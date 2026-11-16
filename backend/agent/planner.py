@@ -768,6 +768,17 @@ print("Scaffolded FastAPI app and tests successfully.")
                 steps.append(step)
                 continue
 
+            if action_raw == "window restore_window" or action_raw.startswith("window restore_app_by_name"):
+                target_win = target or "active"
+                step = TaskStep(
+                    id=f"{step_id}_restore",
+                    description=f"Restore window '{target_win}'",
+                    action_name="restore_window",
+                    arguments={"title_keyword": target_win}
+                )
+                steps.append(step)
+                continue
+
             if action_raw.startswith("window switch_to_app"):
                 step = TaskStep(
                     id=f"{step_id}_switch_app",
@@ -827,8 +838,8 @@ print("Scaffolded FastAPI app and tests successfully.")
                 step = TaskStep(
                     id=f"{step_id}_mute",
                     description="Mute system volume",
-                    action_name="set_volume",
-                    arguments={"level": 0}
+                    action_name="mute_volume",
+                    arguments={}
                 )
                 steps.append(step)
                 continue
@@ -837,8 +848,8 @@ print("Scaffolded FastAPI app and tests successfully.")
                 step = TaskStep(
                     id=f"{step_id}_unmute",
                     description="Unmute system volume",
-                    action_name="set_volume",
-                    arguments={"level": 50}
+                    action_name="unmute_volume",
+                    arguments={}
                 )
                 steps.append(step)
                 continue
@@ -850,6 +861,16 @@ print("Scaffolded FastAPI app and tests successfully.")
                     description=f"Set brightness to {bright}%",
                     action_name="set_brightness",
                     arguments={"level": bright}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system get_brightness":
+                step = TaskStep(
+                    id=f"{step_id}_brightness_get",
+                    description="Get current display brightness",
+                    action_name="get_brightness",
+                    arguments={}
                 )
                 steps.append(step)
                 continue

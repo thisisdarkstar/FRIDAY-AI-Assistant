@@ -7,6 +7,7 @@ Provides sub-300ms deterministic neural routing with 100% accuracy on compound a
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -128,12 +129,20 @@ class FridayNeuralRouter:
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
             )
-        elif tool in ("mute_audio", "set_volume_mute"):
-            is_mute = args.get("mute", True)
+        elif tool in ("mute_volume", "mute_audio", "set_volume_mute"):
+            is_mute = args.get("mute", True) if tool != "unmute_volume" else False
             action = "system mute_audio" if is_mute else "system unmute_audio"
             return SimpleIntentRoute(
                 category="system",
                 canonical_action=action,
+                target=None,
+                normalized_text=raw_text,
+                matched_rule="neural_desktop_intent",
+            )
+        elif tool in ("unmute_volume", "unmute_audio"):
+            return SimpleIntentRoute(
+                category="system",
+                canonical_action="system unmute_audio",
                 target=None,
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
@@ -156,6 +165,14 @@ class FridayNeuralRouter:
                 category="system",
                 canonical_action=f"system adjust_brightness {lvl}",
                 target=str(lvl),
+                normalized_text=raw_text,
+                matched_rule="neural_desktop_intent",
+            )
+        elif tool in ("get_brightness", "get_screen_brightness"):
+            return SimpleIntentRoute(
+                category="system",
+                canonical_action="system get_brightness",
+                target=None,
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
             )
@@ -195,6 +212,26 @@ class FridayNeuralRouter:
             )
 
         # 4. Windows, Snapping & State
+        elif tool in ("minimize_window", "maximize_window", "restore_window", "focus_window", "restore_app", "minimize_app", "maximize_app", "focus_app"):
+            action = tool.replace("_window", "").replace("_app", "")
+            app = str(args.get("title_keyword") or args.get("app") or args.get("name") or "active").strip()
+            if action == "minimize":
+                canonical = f"window minimize_app_by_name {app}" if app and app != "active" else "window minimize_window"
+            elif action == "maximize":
+                canonical = f"window maximize_app_by_name {app}" if app and app != "active" else "window maximize_window"
+            elif action == "restore":
+                canonical = f"window restore_app_by_name {app}" if app and app != "active" else "window restore_window"
+            elif action == "focus":
+                canonical = f"window activate_app_by_name {app}" if app and app != "active" else "window switch_to_app"
+            else:
+                canonical = "window switch_to_app"
+            return SimpleIntentRoute(
+                category="window",
+                canonical_action=canonical,
+                target=app or "active",
+                normalized_text=raw_text,
+                matched_rule="neural_desktop_intent",
+            )
         elif tool == "manage_window":
             action = str(args.get("action", "focus")).lower()
             app = str(args.get("app") or args.get("name") or "").strip()
@@ -328,9 +365,9 @@ class FridayNeuralRouter:
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
             )
-        elif tool == "get_time_or_date":
+        elif tool in ("get_time_or_date", "get_current_time", "get_time", "get_date"):
             qtype = str(args.get("query_type", "time")).lower()
-            act = "system get_time" if "time" in qtype else "system get_date"
+            act = "system get_time" if "time" in qtype or tool in ("get_current_time", "get_time") else "system get_date"
             return SimpleIntentRoute(
                 category="system",
                 canonical_action=act,

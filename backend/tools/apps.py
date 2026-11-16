@@ -681,6 +681,7 @@ def open_file_with_app(file_path: str, app_name_or_path: str) -> Dict[str, Any]:
 def list_windows() -> Dict[str, Any]:
     """Enumerate all open, visible Windows with titles and geometry."""
     try:
+        ensure_interactive_desktop()
         windows = []
         raw_windows = []
         try:
@@ -688,6 +689,8 @@ def list_windows() -> Dict[str, Any]:
             raw_windows = gw.getAllWindows()
         except Exception as gw_err:
             logger.debug(f"pygetwindow.getAllWindows failed ({gw_err}); using win32gui fallback")
+
+        if not raw_windows:
             try:
                 import win32gui
                 def _enum_cb(hwnd, extra):
@@ -697,8 +700,8 @@ def list_windows() -> Dict[str, Any]:
                             extra.append(_PyGetWindowAdapter(hwnd))
                     return True
                 win32gui.EnumWindows(_enum_cb, raw_windows)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(f"win32gui.EnumWindows fallback failed: {e}")
 
         for w in raw_windows:
             try:
@@ -741,6 +744,47 @@ class _PyGetWindowAdapter:
         self.title = win32gui.GetWindowText(hwnd) or ""
 
     @property
+    def left(self) -> int:
+        import win32gui
+        rect = win32gui.GetWindowRect(self._hWnd)
+        return rect[0]
+
+    @property
+    def top(self) -> int:
+        import win32gui
+        rect = win32gui.GetWindowRect(self._hWnd)
+        return rect[1]
+
+    @property
+    def right(self) -> int:
+        import win32gui
+        rect = win32gui.GetWindowRect(self._hWnd)
+        return rect[2]
+
+    @property
+    def bottom(self) -> int:
+        import win32gui
+        rect = win32gui.GetWindowRect(self._hWnd)
+        return rect[3]
+
+    @property
+    def width(self) -> int:
+        import win32gui
+        rect = win32gui.GetWindowRect(self._hWnd)
+        return max(0, rect[2] - rect[0])
+
+    @property
+    def height(self) -> int:
+        import win32gui
+        rect = win32gui.GetWindowRect(self._hWnd)
+        return max(0, rect[3] - rect[1])
+
+    @property
+    def isActive(self) -> bool:
+        import win32gui
+        return bool(win32gui.GetForegroundWindow() == self._hWnd)
+
+    @property
     def isMinimized(self) -> bool:
         import win32gui
         return bool(win32gui.IsIconic(self._hWnd))
@@ -776,6 +820,14 @@ class _PyGetWindowAdapter:
     def close(self):
         import win32gui, win32con
         win32gui.PostMessage(self._hWnd, win32con.WM_CLOSE, 0, 0)
+
+    def moveTo(self, x: int, y: int):
+        import win32gui
+        win32gui.MoveWindow(self._hWnd, x, y, self.width, self.height, True)
+
+    def resizeTo(self, w: int, h: int):
+        import win32gui
+        win32gui.MoveWindow(self._hWnd, self.left, self.top, w, h, True)
 
     def __repr__(self):
         return f"<Win32WindowAdapter hwnd={self._hWnd} title={self.title!r}>"
@@ -858,13 +910,20 @@ def _find_window(title_keyword: str):
                 t = (win32gui.GetWindowText(h) or "").strip()
                 if not t:
                     return True
+                if not (win32gui.IsWindowVisible(h) or win32gui.IsIconic(h)):
+                    return True
+                if any(ign in t.lower() for ign in ("gdi+ window", "program manager", "default ime", "msctfime ui")):
+                    return True
                 t_lower = t.lower()
                 if clean_kw in t_lower:
                     found_hwnds.append(h)
                     return False  # Stop early on first exact title match
                 return True
 
-            win32gui.EnumWindows(enum_cb, None)
+            try:
+                win32gui.EnumWindows(enum_cb, None)
+            except Exception:
+                pass
             if found_hwnds:
                 return _PyGetWindowAdapter(found_hwnds[0])
 
@@ -894,11 +953,20 @@ def _find_all_windows(title_keyword: str) -> List[Any]:
 
             def enum_cb(h, _):
                 t = (win32gui.GetWindowText(h) or "").strip()
-                if t and clean_kw in t.lower() and (win32gui.IsWindowVisible(h) or win32gui.IsIconic(h)):
+                if not t:
+                    return True
+                if not (win32gui.IsWindowVisible(h) or win32gui.IsIconic(h)):
+                    return True
+                if any(ign in t.lower() for ign in ("gdi+ window", "program manager", "default ime", "msctfime ui")):
+                    return True
+                if clean_kw in t.lower():
                     hwnds.append(h)
                 return True
 
-            win32gui.EnumWindows(enum_cb, None)
+            try:
+                win32gui.EnumWindows(enum_cb, None)
+            except Exception:
+                pass
             return [_PyGetWindowAdapter(h) for h in hwnds]
 
         return []
@@ -912,6 +980,10 @@ def focus_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
         ensure_interactive_desktop()
         kw = title_keyword if title_keyword else kwargs.get("name") or kwargs.get("app_name") or kwargs.get("app") or kwargs.get("title") or "active"
         target = _find_window(str(kw))
+        if not target and _LAST_MINIMIZED_HWND and os.name == "nt":
+            import win32gui
+            if win32gui.IsWindow(_LAST_MINIMIZED_HWND):
+                target = _PyGetWindowAdapter(_LAST_MINIMIZED_HWND)
         if not target:
             return {"success": False, "error": f"No open window found matching '{kw}'"}
 
@@ -1168,6 +1240,12 @@ def maximize_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
         if not target:
             target = _find_window(str(kw))
 
+        if not target and _LAST_MINIMIZED_HWND and os.name == "nt":
+            import win32gui
+            if win32gui.IsWindow(_LAST_MINIMIZED_HWND) and win32gui.IsIconic(_LAST_MINIMIZED_HWND):
+                target = _PyGetWindowAdapter(_LAST_MINIMIZED_HWND)
+                _LAST_MINIMIZED_HWND = None
+
         if not target:
             return {"success": False, "error": f"Window '{kw}' not found"}
 
@@ -1213,6 +1291,12 @@ def restore_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
 
         if not target:
             target = _find_window(str(kw))
+
+        if not target and _LAST_MINIMIZED_HWND and os.name == "nt":
+            import win32gui
+            if win32gui.IsWindow(_LAST_MINIMIZED_HWND) and win32gui.IsIconic(_LAST_MINIMIZED_HWND):
+                target = _PyGetWindowAdapter(_LAST_MINIMIZED_HWND)
+                _LAST_MINIMIZED_HWND = None
 
         if not target:
             return {"success": False, "error": f"Window '{kw}' not found"}
@@ -1367,9 +1451,15 @@ def snap_window(
         else:
             return {"success": False, "error": f"Unknown snap position: '{position}'"}
 
-        target.moveTo(nx, ny)
-        target.resizeTo(nw, nh)
-        target.activate()
+        hwnd = getattr(target, "_hWnd", None)
+        if hwnd:
+            import win32gui
+            win32gui.MoveWindow(hwnd, nx, ny, nw, nh, True)
+            force_foreground_window(hwnd)
+        else:
+            target.moveTo(nx, ny)
+            target.resizeTo(nw, nh)
+            target.activate()
         return {
             "success": True,
             "message": f"Snapped '{target.title}' to {pos} on monitor {target_mon['id']} ({target_mon['name']})",

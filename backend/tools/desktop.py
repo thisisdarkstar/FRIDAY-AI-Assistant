@@ -6,9 +6,11 @@ Automatically registers with MCP bridge.
 """
 
 import ctypes
+import json
 import logging
 import os
 import subprocess
+import sys
 import time
 import urllib.parse
 from typing import Any, Dict, Optional
@@ -127,15 +129,42 @@ def get_volume_status() -> Dict[str, Any]:
 
 # --- Display & Brightness Tools ---
 
-def set_brightness(level: int) -> Dict[str, Any]:
-    """Set display brightness level (0-100)."""
+def set_brightness(level: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+    """Set display brightness level (0-100). Accepts level, brightness, percent, or value."""
     try:
-        import screen_brightness_control as sbc
-        target = max(0, min(100, level))
-        sbc.set_brightness(target)
-        return {"success": True, "message": f"Brightness set to {target}%", "level": target}
+        raw = level if level is not None else kwargs.get("brightness", kwargs.get("percent", kwargs.get("value", kwargs.get("val", 70))))
+        target = max(0, min(100, int(raw)))
+        cmd = [
+            sys.executable, "-c",
+            f"import screen_brightness_control as sbc; sbc.set_brightness({target})"
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
+        if res.returncode == 0:
+            return {"success": True, "message": f"Brightness set to {target}%", "level": target}
+        return {"success": False, "error": res.stderr.strip() or "Failed to set brightness"}
     except Exception as e:
         logger.error(f"Error setting brightness: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def get_brightness() -> Dict[str, Any]:
+    """Get display brightness level percentage across connected monitors."""
+    try:
+        cmd = [
+            sys.executable, "-c",
+            "import screen_brightness_control as sbc, json; print(json.dumps(sbc.get_brightness()))"
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if res.returncode == 0 and res.stdout.strip():
+            vals = json.loads(res.stdout.strip())
+            if isinstance(vals, list):
+                valid = [v for v in vals if v is not None]
+                avg = int(sum(valid) / len(valid)) if valid else 50
+                return {"success": True, "level": avg, "displays": vals, "message": f"Current brightness is {avg}%"}
+            return {"success": True, "level": int(vals), "message": f"Current brightness is {int(vals)}%"}
+        return {"success": False, "error": res.stderr.strip() or "Failed to get brightness"}
+    except Exception as e:
+        logger.error(f"Error getting brightness: {e}")
         return {"success": False, "error": str(e)}
 
 
@@ -436,12 +465,32 @@ def search_playlists(query: str, platform: str = "spotify", **kwargs) -> Dict[st
 def take_screenshot(save_path: Optional[str] = None) -> Dict[str, Any]:
     """Capture a screenshot of the entire screen."""
     try:
-        import pyautogui
+        from backend.tools.vision import _attach_interactive_desktop
+        _attach_interactive_desktop()
+        from PIL import ImageGrab
         if not save_path:
             os.makedirs("data/screenshots", exist_ok=True)
             save_path = f"data/screenshots/screen_{int(time.time())}.png"
 
-        img = pyautogui.screenshot()
+        img = None
+        try:
+            img = ImageGrab.grab(all_screens=True)
+        except Exception:
+            try:
+                img = ImageGrab.grab()
+            except Exception:
+                pass
+
+        if img is None:
+            cmd = [
+                sys.executable, "-c",
+                f"import sys, os; sys.path.insert(0, r'{os.path.abspath(os.getcwd())}'); from backend.tools.vision import _attach_interactive_desktop; _attach_interactive_desktop(); from PIL import ImageGrab; img = ImageGrab.grab(); img.save(r'{save_path}')"
+            ]
+            sub_res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if sub_res.returncode == 0 and os.path.exists(save_path):
+                return {"success": True, "message": f"Screenshot saved to {save_path}", "path": save_path}
+            raise RuntimeError(sub_res.stderr.strip() or "Screen grab failed")
+
         img.save(save_path)
         return {"success": True, "message": f"Screenshot saved to {save_path}", "path": save_path}
     except Exception as e:
@@ -523,7 +572,21 @@ def register_desktop_tools(bridge: Any) -> None:
         server_name="system"
     )
     bridge.register_manual_tool(
+        name="mute_audio",
+        description="Mute system audio",
+        input_schema={"type": "object", "properties": {}},
+        handler=mute_volume,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
         name="unmute_volume",
+        description="Unmute system audio",
+        input_schema={"type": "object", "properties": {}},
+        handler=unmute_volume,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="unmute_audio",
         description="Unmute system audio",
         input_schema={"type": "object", "properties": {}},
         handler=unmute_volume,
@@ -550,6 +613,13 @@ def register_desktop_tools(bridge: Any) -> None:
         description="Set display brightness percentage (0-100)",
         input_schema={"type": "object", "properties": {"level": {"type": "integer"}}, "required": ["level"]},
         handler=set_brightness,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="get_brightness",
+        description="Get current display brightness percentage across connected monitors",
+        input_schema={"type": "object", "properties": {}},
+        handler=get_brightness,
         server_name="system"
     )
     bridge.register_manual_tool(

@@ -491,9 +491,9 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         args["name"] = target_app
                 elif clean_tool == "get_weather" and "city" in args and "location" not in args:
                     args["location"] = args["city"]
-                elif clean_tool == "mute_audio":
-                    c["name"] = "toggle_mute"
-                elif clean_tool == "unmute_audio":
+                elif clean_tool in ("mute_audio", "mute_volume"):
+                    c["name"] = "mute_volume"
+                elif clean_tool in ("unmute_audio", "unmute_volume"):
                     c["name"] = "unmute_volume"
                 elif clean_tool in ("set_volume", "set_brightness") and "level" in args:
                     try:

@@ -41,11 +41,19 @@ TOOL_CANONICAL_MAP = {
     "organize_directory": "organize_directory_by_type",
     "organize_files": "organize_directory_by_type",
     "organize_directory_by_type": "organize_directory_by_type",
-    "change_volume": "set_volume",
+    "change_volume": "change_volume",
+    "adjust_volume": "change_volume",
     "volume_set": "set_volume",
-    "adjust_volume": "set_volume",
     "brightness_set": "set_brightness",
     "adjust_brightness": "set_brightness",
+    "get_brightness": "get_brightness",
+    "brightness_status": "get_brightness",
+    "current_brightness": "get_brightness",
+    "mute_audio": "mute_volume",
+    "mute_sound": "mute_volume",
+    "unmute_audio": "unmute_volume",
+    "unmute_sound": "unmute_volume",
+    "toggle_audio": "toggle_mute",
     "speak": "chat_response",
     "assistant_reply": "chat_response",
     "conversation": "chat_response",
@@ -60,6 +68,10 @@ TOOL_CANONICAL_MAP = {
     "open_app": "launch_app",
     "launch_application": "launch_app",
     "start_app": "launch_app",
+    "restore_app": "restore_window",
+    "minimize_app": "minimize_window",
+    "maximize_app": "maximize_window",
+    "focus_app": "focus_window",
     "get_time": "get_current_time",
     "time": "get_current_time",
     "current_time": "get_current_time",
@@ -109,8 +121,10 @@ APP_CANONICAL_MAP = {
 # Strong action trigger patterns that should NEVER be swallowed by a greeting
 ACTION_PATTERNS = [
     (r"\b(?:set|turn|change|put)\s+volume\s+(?:to\s+)?(\d+)", "set_volume", lambda m: {"level": int(m.group(1))}),
-    (r"\b(?:mute|unmute)\s+(?:audio|sound|volume)", "mute_audio", lambda m: {"mute": "unmute" not in m.group(0)}),
+    (r"\bunmute\s+(?:audio|sound|volume|system)\b", "unmute_volume", lambda m: {}),
+    (r"\bmute\s+(?:audio|sound|volume|system)\b", "mute_volume", lambda m: {}),
     (r"\b(?:set|turn|change)\s+brightness\s+(?:to\s+)?(\d+)", "set_brightness", lambda m: {"level": int(m.group(1))}),
+    (r"\b(?:what(?:\'s|\s+is)?\s+(?:the\s+)?brightness|check\s+brightness)\b", "get_brightness", lambda m: {}),
     (r"\b(?:take|grab|capture)\s+(?:a\s+)?screenshot", "take_screenshot", lambda m: {}),
     (r"\b(?:open|launch|start)\s+([a-zA-Z0-9_\s]+)", "launch_app", lambda m: {"name": m.group(1).strip()}),
     (r"\b(?:close|quit|kill|exit)\s+([a-zA-Z0-9_\s]+)", "close_app", lambda m: {"name": m.group(1).strip()}),
@@ -162,6 +176,18 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
                 args = {}
             else:
                 clean_tool = "set_system_theme"
+
+        if clean_tool == "set_brightness":
+            q_low = user_query.lower()
+            if any(w in q_low for w in ("what", "check", "current", "show", "is the")) and not any(w in q_low for w in ("set", "turn", "change", "make", "dim", "brighten", "to")):
+                clean_tool = "get_brightness"
+                args = {}
+
+        if clean_tool == "get_system_info":
+            q_low = user_query.lower()
+            if any(w in q_low for w in ("monitor", "monitors", "screen", "screens", "display", "displays")):
+                clean_tool = "get_monitors_info"
+                args = {}
 
         if clean_tool == "manage_window" and "action" in args:
             args["action"] = str(args["action"]).lower()
