@@ -1,0 +1,15 @@
+{
+  "model_type": "tcn",
+  "mel_time": 98,
+  "version": "9.3",
+  "multi_model": true,
+  "models": [
+    {
+      "wake_word": "Hey Friday",
+      "model_file": "en/hey_friday.onnx",
+      "emb_frames": 1,
+      "cons_frames": 3,
+      "language": "en"
+    }
+  ]
+}

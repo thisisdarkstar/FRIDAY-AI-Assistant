@@ -77,6 +77,7 @@ class ToolSynthRequest(BaseModel):
     description: str
     task_goal: str
     test_inputs: Optional[Dict[str, Any]] = None
+    max_attempts: Optional[int] = 3
 
 
 @tools_router.post("/api/sandbox/execute", dependencies=[Depends(verify_security_token)])
@@ -95,13 +96,15 @@ async def execute_sandboxed_code(req: SandboxExecRequest):
 @tools_router.post("/api/hermes/synthesize-tool", dependencies=[Depends(verify_security_token)])
 async def synthesize_and_heal_tool(req: ToolSynthRequest):
     """Synthesize, test-run, heal, and register a new tool dynamically."""
-    from backend.agent.core import friday_agent
+    # The request field names (task_goal / test_inputs) are the public API contract; the
+    # synthesizer's parameters are task_instructions / example_input. These were passed
+    # through unmapped, plus a non-existent `agent_core` kwarg, so every call raised TypeError.
     res = await self_healing_synthesizer.synthesize_and_heal_tool(
         tool_name=req.tool_name,
         description=req.description,
-        task_goal=req.task_goal,
-        agent_core=friday_agent,
-        test_inputs=req.test_inputs
+        task_instructions=req.task_goal,
+        example_input=req.test_inputs,
+        max_attempts=req.max_attempts or 3,
     )
     return res
 
@@ -112,6 +115,24 @@ async def list_synthesized_tools():
     from backend.sandbox.tools import list_sandboxed_tools
     res = await asyncio.to_thread(list_sandboxed_tools)
     return res
+
+
+@tools_router.post("/api/sandbox/tools/{tool_name}/approve", dependencies=[Depends(verify_security_token)])
+async def approve_synthesized_tool(tool_name: str):
+    """Explicitly approve a probationary synthesized tool for unconstrained live use (Item 4.4)."""
+    success = self_healing_synthesizer.approve_tool(tool_name)
+    if not success:
+        return {"success": False, "error": f"Tool '{tool_name}' not found in active dynamic tools."}
+    return {"success": True, "tool_name": tool_name, "status": "approved"}
+
+
+@tools_router.post("/api/sandbox/tools/{tool_name}/reject", dependencies=[Depends(verify_security_token)])
+async def reject_synthesized_tool(tool_name: str):
+    """Reject and delete a synthesized tool."""
+    success = self_healing_synthesizer.reject_tool(tool_name)
+    if not success:
+        return {"success": False, "error": f"Tool '{tool_name}' not found in active dynamic tools."}
+    return {"success": True, "tool_name": tool_name, "status": "rejected"}
 
 
 # --- Timers & Alarms Management ---
@@ -134,7 +155,7 @@ async def get_active_timers():
     return {"success": True, "timers": timers}
 
 
-@tools_router.post("/api/timers")
+@tools_router.post("/api/timers", dependencies=[Depends(verify_security_token)])
 async def create_timer(req: CreateTimerPayload):
     """Create a new countdown timer."""
     from backend.tools.scheduler import assistant_scheduler
@@ -142,7 +163,7 @@ async def create_timer(req: CreateTimerPayload):
     return res
 
 
-@tools_router.post("/api/alarms")
+@tools_router.post("/api/alarms", dependencies=[Depends(verify_security_token)])
 async def create_alarm(req: CreateAlarmPayload):
     """Create a new clock-time alarm."""
     from backend.tools.scheduler import assistant_scheduler
@@ -150,7 +171,7 @@ async def create_alarm(req: CreateAlarmPayload):
     return res
 
 
-@tools_router.delete("/api/timers/{job_id}")
+@tools_router.delete("/api/timers/{job_id}", dependencies=[Depends(verify_security_token)])
 async def delete_timer(job_id: str):
     """Cancel and delete an active timer or alarm."""
     from backend.tools.scheduler import assistant_scheduler
@@ -162,21 +183,21 @@ class TimerActionPayload(BaseModel):
     job_id: Optional[str] = "active"
 
 
-@tools_router.post("/api/timers/pause")
+@tools_router.post("/api/timers/pause", dependencies=[Depends(verify_security_token)])
 async def pause_timer_endpoint(req: TimerActionPayload):
     """Pause an active timer."""
     from backend.tools.scheduler import assistant_scheduler
     return assistant_scheduler.pause_timer(target=req.job_id)
 
 
-@tools_router.post("/api/timers/resume")
+@tools_router.post("/api/timers/resume", dependencies=[Depends(verify_security_token)])
 async def resume_timer_endpoint(req: TimerActionPayload):
     """Resume a paused timer."""
     from backend.tools.scheduler import assistant_scheduler
     return assistant_scheduler.resume_timer(target=req.job_id)
 
 
-@tools_router.post("/api/timers/cancel")
+@tools_router.post("/api/timers/cancel", dependencies=[Depends(verify_security_token)])
 async def cancel_timer_endpoint(req: TimerActionPayload):
     """Cancel an active timer by job_id or target."""
     from backend.tools.scheduler import assistant_scheduler

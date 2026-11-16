@@ -3,6 +3,7 @@ FRIDAY Async Core Server - FastAPI Gateway.
 Modular, high-performance async server coordinating WebSockets, REST domain routers, and Desktop HUD.
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 load_dotenv(override=True)
 import backend.logging_config
 from backend.server.routers import agent_router, voice_router, system_router, tools_router
-from backend.server.security import ALLOWED_ORIGINS
+from backend.server.security import ALLOWED_ORIGINS, verify_websocket_credentials
 from backend.server.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,48 @@ app.include_router(system_router)
 app.include_router(tools_router)
 
 
+# --- Background Maintenance ---
+
+MEMORY_MAINTENANCE_INTERVAL_S = float(os.getenv("FRIDAY_MEMORY_MAINTENANCE_INTERVAL_S", "21600"))  # 6h
+
+
+async def _memory_maintenance_loop():
+    """Keep conversation-history growth bounded during long-running sessions."""
+    import asyncio
+
+    from backend.memory.store import memory_store
+
+    while True:
+        try:
+            await asyncio.sleep(MEMORY_MAINTENANCE_INTERVAL_S)
+            await asyncio.to_thread(memory_store.run_maintenance)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"Periodic memory maintenance failed: {e}")
+
+
+@app.on_event("startup")
+async def _start_background_maintenance():
+    import asyncio
+
+    from backend.memory.store import memory_store
+
+    try:
+        await asyncio.to_thread(memory_store.run_maintenance)
+    except Exception as e:
+        logger.warning(f"Startup memory maintenance skipped: {e}")
+
+    app.state.maintenance_task = asyncio.create_task(_memory_maintenance_loop())
+
+
+@app.on_event("shutdown")
+async def _stop_background_maintenance():
+    task = getattr(app.state, "maintenance_task", None)
+    if task:
+        task.cancel()
+
+
 # --- HTML Presentation Layer ---
 
 @app.get("/", response_class=HTMLResponse)
@@ -97,7 +140,14 @@ async def unregister_legacy_service_worker():
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """Bidirectional WebSocket connection for live UI updates, state sync, and speech events."""
+    # This channel executes agent commands, so it is a remote-control interface for the machine.
+    # It previously accepted any local connection with no authentication at all.
+    if not verify_websocket_credentials(websocket):
+        await websocket.close(code=1008, reason="Missing or invalid session token.")
+        return
+
     await ws_manager.connect(websocket)
+    active_tasks = set()
     try:
         while True:
             data = await websocket.receive_json()
@@ -108,19 +158,44 @@ async def websocket_endpoint(websocket: WebSocket):
                 await ws_manager.send_to(websocket, "pong", {"timestamp": time.time()})
             elif event_type == "command":
                 cmd = payload.get("command", "")
+                from backend.observability import new_request_id
+                new_request_id("ws")
                 logger.info(f"Received WS command: {cmd}")
                 await ws_manager.broadcast("status", {"state": "thinking", "query": cmd})
-                
-                from backend.agent.core import friday_agent
-                result = await friday_agent.run_step(cmd)
-                response_text = result.get("response", "Done.")
-                
-                await ws_manager.broadcast("response", {
-                    "text": response_text,
-                    "status": "completed"
-                })
+
+                async def _run_ws_command(c: str):
+                    try:
+                        from backend.agent.core import friday_agent
+                        result = await friday_agent.run_step(c)
+                        response_text = result.get("response", "Done.")
+                        await ws_manager.broadcast("response", {
+                            "text": response_text,
+                            "status": "completed"
+                        })
+                    except asyncio.CancelledError:
+                        logger.info(f"WS command task for '{c}' was cancelled.")
+                        await ws_manager.broadcast("status", {"state": "cancelled", "query": c})
+                        raise
+                    except Exception as ex:
+                        logger.error(f"Error in WS command task: {ex}")
+                        await ws_manager.broadcast("response", {
+                            "text": f"Error: {ex}",
+                            "status": "error"
+                        })
+                    finally:
+                        await ws_manager.broadcast("status", {"state": "idle"})
+
+                task = asyncio.create_task(_run_ws_command(cmd))
+                active_tasks.add(task)
+                task.add_done_callback(active_tasks.discard)
     except WebSocketDisconnect:
+        for t in list(active_tasks):
+            if not t.done():
+                t.cancel()
         await ws_manager.disconnect(websocket)
     except Exception as e:
         logger.error(f"WebSocket error: {e}")
+        for t in list(active_tasks):
+            if not t.done():
+                t.cancel()
         await ws_manager.disconnect(websocket)

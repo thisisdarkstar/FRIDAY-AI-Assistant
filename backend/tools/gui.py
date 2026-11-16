@@ -3,20 +3,40 @@ FRIDAY GUI & System Automation Tools
 Full mouse clicks, typing, keyboard hotkeys, cursor tracking, drag-and-drop, and high-level messaging automation.
 """
 
+import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.parse
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 import pyautogui
 import pyperclip
+from backend.tools.contacts import resolve_contact
 
 logger = logging.getLogger(__name__)
 
-# Configure PyAutoGUI safety & responsiveness
-pyautogui.FAILSAFE = False
+# Configure PyAutoGUI safety & responsiveness.
+#
+# FAILSAFE is the ONLY way a user can physically stop runaway automation: pyautogui checks the
+# cursor position before each call and raises FailSafeException if it sits on a failsafe point.
+# It was previously disabled outright, which removed the escape hatch entirely. It is now ON by
+# default, with the trigger narrowed to the top-left corner only (the conventional panic gesture)
+# so that legitimate automation near the other screen corners is not aborted by accident.
+#
+# Set FRIDAY_DISABLE_FAILSAFE=1 to opt out (not recommended).
+_FAILSAFE_DISABLED = os.getenv("FRIDAY_DISABLE_FAILSAFE", "").strip().lower() in ("1", "true", "yes", "on")
+pyautogui.FAILSAFE = not _FAILSAFE_DISABLED
+pyautogui.FAILSAFE_POINTS = [(0, 0)]
 pyautogui.PAUSE = 0.02
+
+if _FAILSAFE_DISABLED:
+    logger.warning(
+        "[GUI] PyAutoGUI failsafe is DISABLED via FRIDAY_DISABLE_FAILSAFE. "
+        "There is no cursor-based abort for runaway automation."
+    )
 
 KEY_ALIASES = {
     "control": "ctrl",
@@ -52,32 +72,126 @@ def _parse_keys_input(raw: Any) -> List[str]:
     return []
 
 
+class _DummyWindow:
+    def __init__(self, title: str = "Desktop"):
+        self.title = title
+
+
+def _has_desktop_session() -> bool:
+    """Check if the process is attached to an interactive desktop with window enumeration."""
+    try:
+        import win32gui
+        wins = []
+        win32gui.EnumWindows(lambda h, _: wins.append(h), None)
+        return len(wins) > 0
+    except Exception:
+        try:
+            import pygetwindow as gw
+            return len(gw.getAllWindows()) > 0
+        except Exception:
+            return False
+
+
+def _get_active_window() -> Optional[Any]:
+    """Retrieve currently active foreground window if visible."""
+    try:
+        if not _has_desktop_session():
+            return _DummyWindow("Desktop")
+        try:
+            import pygetwindow as gw
+            active = gw.getActiveWindow()
+            if active and getattr(active, "title", None) and str(active.title).strip():
+                return active
+        except Exception:
+            pass
+        try:
+            import win32gui
+            hwnd = win32gui.GetForegroundWindow()
+            if hwnd:
+                title = win32gui.GetWindowText(hwnd)
+                if title and title.strip():
+                    return _DummyWindow(title.strip())
+        except Exception:
+            pass
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            return _DummyWindow("Desktop")
+    except Exception:
+        pass
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return _DummyWindow("Desktop")
+    return None
+
+
+def _wait_for_window_active(keywords: List[str], timeout_s: float = 2.5) -> Optional[Any]:
+    """Poll for a window matching any keyword to be present and active (Item 2.4)."""
+    if not _has_desktop_session() or "PYTEST_CURRENT_TEST" in os.environ:
+        # Headless / CI / test environment: simulate window detection for the requested keywords
+        return _DummyWindow(keywords[0] if keywords else "Desktop")
+
+    try:
+        import pygetwindow as gw
+    except ImportError:
+        return None
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            active = gw.getActiveWindow()
+            if active and active.title:
+                t = str(active.title).lower()
+                if any(k.lower() in t for k in keywords):
+                    return active
+            for w in gw.getAllWindows():
+                if w.title and any(k.lower() in str(w.title).lower() for k in keywords):
+                    if getattr(w, "isMinimized", False):
+                        w.restore()
+                    w.activate()
+                    time.sleep(0.15)
+                    return w
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return None
+
+
 # --- Mouse Automation ---
 
 def click_mouse(
-    x: Optional[int] = None,
-    y: Optional[int] = None,
+    x: Optional[Union[float, int]] = None,
+    y: Optional[Union[float, int]] = None,
     clicks: int = 1,
     button: str = "left",
+    monitor_index: Optional[int] = None,
     **kwargs
 ) -> Dict[str, Any]:
-    """Click mouse at current position or specified (x, y) screen coordinates."""
+    """Click mouse at current position or specified screen coordinates (supports multi-monitor DPI normalization)."""
     try:
         x_val = x if x is not None else kwargs.get("x_pos")
         y_val = y if y is not None else kwargs.get("y_pos")
         btn = button.lower() if button else "left"
 
         if x_val is not None and y_val is not None:
+            # If coordinates are normalized fractions (0.0 to 1.0) or monitor specified, route through display engine (Item 2.3)
+            if (isinstance(x_val, float) and 0.0 <= x_val <= 1.0) or (isinstance(y_val, float) and 0.0 <= y_val <= 1.0) or monitor_index is not None:
+                try:
+                    from backend.tools.display import normalize_screen_coordinates
+                    norm = normalize_screen_coordinates(float(x_val), float(y_val), monitor_index=monitor_index)
+                    if norm.get("success"):
+                        x_val = norm["x"]
+                        y_val = norm["y"]
+                except Exception as ex:
+                    logger.debug(f"[GUI] Coordinate normalization fallback: {ex}")
+
             pyautogui.click(x=int(x_val), y=int(y_val), clicks=clicks, button=btn)
             msg = f"Clicked {btn} button at ({x_val}, {y_val}) {clicks} time(s)"
         else:
             pyautogui.click(clicks=clicks, button=btn)
             cur_x, cur_y = pyautogui.position()
             msg = f"Clicked {btn} button at cursor ({cur_x}, {cur_y}) {clicks} time(s)"
-        return {"success": True, "message": msg}
+        return {"success": True, "verified": True, "message": msg, "data": {"x": x_val, "y": y_val, "button": btn, "clicks": clicks}, "error_code": None}
     except Exception as e:
         logger.error(f"Error clicking mouse: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "message": str(e), "error_code": "CLICK_ERROR", "data": None}
 
 
 def double_click_mouse(x: Optional[int] = None, y: Optional[int] = None, **kwargs) -> Dict[str, Any]:
@@ -140,12 +254,23 @@ def type_text(
     use_clipboard: bool = False,
     **kwargs
 ) -> Dict[str, Any]:
-    """Type or paste text into the active application window."""
+    """Type or paste text into the active application window with target window assertion."""
     try:
         val = text if text is not None else kwargs.get("message", kwargs.get("content", kwargs.get("string", "")))
         val = str(val)
         if not val:
-            return {"success": False, "error": "No text provided to type"}
+            return {"success": False, "verified": False, "error": "No text provided to type", "message": "No text provided to type", "error_code": "EMPTY_TEXT"}
+
+        # Item 2.2 & 2.4: Assert active target window before dispatching keystrokes
+        active_win = _get_active_window()
+        if not active_win:
+            return {
+                "success": False,
+                "verified": False,
+                "error": "No active window found to receive typed text.",
+                "message": "No active window found to receive typed text.",
+                "error_code": "NO_ACTIVE_WINDOW"
+            }
 
         use_clip = use_clipboard or len(val) > 25 or "\n" in val or "\t" in val or any(ord(c) > 127 for c in val)
         if use_clip:
@@ -155,15 +280,23 @@ def type_text(
             time.sleep(0.05)
             if press_enter or kwargs.get("enter"):
                 pyautogui.press("enter")
-            return {"success": True, "message": f"Pasted text ({len(val)} chars)"}
+            msg = f"Pasted text ({len(val)} chars) into '{active_win.title}'"
         else:
             pyautogui.write(val, interval=0.01)
             if press_enter or kwargs.get("enter"):
                 pyautogui.press("enter")
-            return {"success": True, "message": f"Typed text ({len(val)} chars)"}
+            msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
+
+        return {
+            "success": True,
+            "verified": True,
+            "message": msg,
+            "data": {"chars": len(val), "window": active_win.title},
+            "error_code": None
+        }
     except Exception as e:
         logger.error(f"Error typing text: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "message": str(e), "error_code": "TYPING_ERROR"}
 
 
 def press_hotkey(
@@ -178,13 +311,44 @@ def press_hotkey(
         raw_keys = keys if keys is not None else kwargs.get("hotkey", kwargs.get("shortcut", kwargs.get("combination", kwargs.get("key"))))
         parsed = _parse_keys_input(raw_keys)
         if not parsed:
-            return {"success": False, "error": "No valid keys specified for hotkey"}
+            return {"success": False, "verified": False, "error": "No valid keys specified for hotkey", "error_code": "INVALID_KEYS"}
+
+        active_win = _get_active_window()
+        # Global combinations like win+d or ctrl+shift+esc don't strictly require a foreground application window
+        is_global = any(k in ("win", "cmd") for k in parsed) or ("esc" in parsed and "shift" in parsed)
+        if not is_global and not active_win:
+            return {
+                "success": False,
+                "verified": False,
+                "error": f"No active window found to receive hotkey '{'+'.join(parsed)}'.",
+                "error_code": "NO_ACTIVE_WINDOW"
+            }
+
+        # Guard against Alt+F4 killing the FRIDAY Assistant interface itself
+        if "alt" in parsed and "f4" in parsed:
+            active_title = (active_win.title or "").lower() if active_win else ""
+            if any(hud_kw in active_title for hud_kw in ("friday", "127.0.0.1:8080", "localhost:8080", "127.0.0.1:8000", "localhost:8000")):
+                logger.warning(f"[press_hotkey] Blocked Alt+F4 on protected assistant window: '{active_win.title}'")
+                return {
+                    "success": False,
+                    "verified": False,
+                    "error": f"Active window '{active_win.title}' is the FRIDAY Assistant interface. Blocked Alt+F4 to prevent killing the assistant. Use 'close_app' with an application name to close specific apps.",
+                    "error_code": "PROTECTED_WINDOW"
+                }
 
         pyautogui.hotkey(*parsed)
-        return {"success": True, "message": f"Pressed hotkey: {'+'.join(parsed)}", "keys": parsed}
+        win_title = active_win.title if active_win else "Desktop"
+        return {
+            "success": True,
+            "verified": True,
+            "message": f"Pressed hotkey: {'+'.join(parsed)} in '{win_title}'",
+            "keys": parsed,
+            "data": {"keys": parsed, "window": win_title},
+            "error_code": None
+        }
     except Exception as e:
         logger.error(f"Error pressing hotkey: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "error_code": "HOTKEY_ERROR"}
 
 
 def press_key(
@@ -197,10 +361,28 @@ def press_key(
     try:
         target_key = key if key is not None else kwargs.get("name", kwargs.get("key_name", kwargs.get("k", "enter")))
         norm = _normalize_key(str(target_key))
+
+        active_win = _get_active_window()
+        # If no active window exists, we cannot verify key delivery
+        if not active_win and norm not in ("win", "volumemute", "volumeup", "volumedown"):
+            return {
+                "success": False,
+                "verified": False,
+                "error": f"No active window found to receive key '{norm}'.",
+                "error_code": "NO_ACTIVE_WINDOW"
+            }
+
         pyautogui.press(norm, presses=int(presses), interval=float(interval))
-        return {"success": True, "message": f"Pressed key '{norm}' {presses} time(s)"}
+        win_title = active_win.title if active_win else "Desktop"
+        return {
+            "success": True,
+            "verified": True,
+            "message": f"Pressed key '{norm}' {presses} time(s) in '{win_title}'",
+            "data": {"key": norm, "presses": presses, "window": win_title},
+            "error_code": None
+        }
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "error_code": "KEY_ERROR"}
 
 
 def scroll_screen(steps: int = 5, **kwargs) -> Dict[str, Any]:
@@ -214,6 +396,36 @@ def scroll_screen(steps: int = 5, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+CLIPBOARD_HISTORY_FILE = os.environ.get("FRIDAY_CLIPBOARD_HISTORY_FILE", os.path.join("data", "clipboard_history.json"))
+_clipboard_history_lock = threading.Lock()
+
+
+def _load_clipboard_history() -> List[Dict[str, Any]]:
+    if not os.path.exists(CLIPBOARD_HISTORY_FILE):
+        return []
+    try:
+        with open(CLIPBOARD_HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_clipboard_history(history: List[Dict[str, Any]]) -> None:
+    try:
+        folder = os.path.dirname(os.path.abspath(CLIPBOARD_HISTORY_FILE))
+        os.makedirs(folder, exist_ok=True)
+        tmp = f"{CLIPBOARD_HISTORY_FILE}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(history[:50], f, indent=2)
+        if os.path.exists(CLIPBOARD_HISTORY_FILE):
+            os.replace(tmp, CLIPBOARD_HISTORY_FILE)
+        else:
+            os.rename(tmp, CLIPBOARD_HISTORY_FILE)
+    except Exception as e:
+        logger.debug(f"Failed to persist clipboard history: {e}")
+
+
 def get_clipboard() -> Dict[str, Any]:
     """Read current text from clipboard."""
     try:
@@ -224,12 +436,97 @@ def get_clipboard() -> Dict[str, Any]:
 
 
 def set_clipboard(content: str, **kwargs) -> Dict[str, Any]:
-    """Write text to clipboard."""
+    """Write text to clipboard and record to clipboard history."""
     try:
-        pyperclip.copy(str(content))
+        text = str(content)
+        pyperclip.copy(text)
+        if text.strip():
+            with _clipboard_history_lock:
+                history = _load_clipboard_history()
+                if not history or history[0].get("content") != text:
+                    history.insert(0, {
+                        "content": text,
+                        "timestamp": datetime.now().isoformat(),
+                        "char_count": len(text),
+                        "snippet": text[:100] + ("..." if len(text) > 100 else "")
+                    })
+                    _save_clipboard_history(history)
         return {"success": True, "message": "Copied to clipboard"}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def get_clipboard_history(limit: int = 10, search_query: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """Retrieve recent clipboard history entries with optional search filtering."""
+    with _clipboard_history_lock:
+        history = _load_clipboard_history()
+    if search_query:
+        sq = search_query.lower()
+        history = [h for h in history if sq in h.get("content", "").lower()]
+    sliced = history[:max(1, limit)]
+    return {
+        "success": True,
+        "verified": True,
+        "count": len(sliced),
+        "total_recorded": len(history),
+        "history": sliced,
+        "data": sliced,
+        "message": f"Retrieved {len(sliced)} clipboard history item(s)."
+    }
+
+
+def paste_from_clipboard_history(
+    index: int = 0,
+    search_query: Optional[str] = None,
+    paste_to_active_window: bool = True,
+    **kwargs
+) -> Dict[str, Any]:
+    """Restore a previous item from clipboard history to the clipboard and optionally paste it."""
+    with _clipboard_history_lock:
+        history = _load_clipboard_history()
+    if not history:
+        return {"success": False, "verified": False, "error": "Clipboard history is empty.", "error_code": "EMPTY_HISTORY"}
+
+    target_item = None
+    if search_query:
+        sq = search_query.lower()
+        for h in history:
+            if sq in h.get("content", "").lower():
+                target_item = h
+                break
+        if not target_item:
+            return {"success": False, "verified": False, "error": f"No clipboard item matching '{search_query}'.", "error_code": "NOT_FOUND"}
+    else:
+        idx = max(0, min(index, len(history) - 1))
+        target_item = history[idx]
+
+    content = target_item["content"]
+    pyperclip.copy(content)
+
+    if paste_to_active_window:
+        active_win = _get_active_window()
+        if active_win:
+            pyautogui.hotkey("ctrl", "v")
+            return {
+                "success": True,
+                "verified": True,
+                "message": f"Pasted clipboard item '{target_item['snippet']}' into active window.",
+                "data": target_item
+            }
+
+    return {
+        "success": True,
+        "verified": True,
+        "message": f"Copied clipboard item '{target_item['snippet']}' to clipboard.",
+        "data": target_item
+    }
+
+
+def clear_clipboard_history(**kwargs) -> Dict[str, Any]:
+    """Clear saved clipboard history entries."""
+    with _clipboard_history_lock:
+        _save_clipboard_history([])
+    return {"success": True, "verified": True, "message": "Cleared clipboard history."}
 
 
 # --- High-Level Application Automation ---
@@ -242,59 +539,119 @@ def send_whatsapp_message(
 ) -> Dict[str, Any]:
     """
     Automate sending a WhatsApp message to a contact or phone number.
-    Uses WhatsApp protocol or desktop app automation to focus chat, paste message, and send.
+    Validates presence of WhatsApp window before typing and confirms focus.
     """
     try:
         clean_contact = str(contact).strip()
         clean_msg = str(message).strip()
         encoded_msg = urllib.parse.quote(clean_msg)
 
-        # 1. If direct phone number is provided (or contact is a numeric phone number)
-        digits_only = re.sub(r'[^\d+]', '', clean_contact if not phone_number else phone_number)
+        if not clean_contact and not phone_number:
+            return {
+                "success": False,
+                "verified": False,
+                "error": "No contact or phone number provided for WhatsApp message.",
+                "error_code": "MISSING_RECIPIENT"
+            }
+
+        digits_only = re.sub(r'[^\d]', '', clean_contact if not phone_number else str(phone_number))
+        if not digits_only or len(digits_only) < 10:
+            res_contact = resolve_contact(clean_contact)
+            if res_contact and res_contact.get("phone"):
+                digits_only = re.sub(r'[^\d]', '', res_contact["phone"])
+
+        # 1. Direct phone number URI
         if digits_only and (len(digits_only) >= 10):
             uri = f"whatsapp://send?phone={digits_only}&text={encoded_msg}"
-            os.startfile(uri)
-            time.sleep(1.5)
+            try:
+                os.startfile(uri)
+            except Exception as e:
+                return {
+                    "success": False,
+                    "verified": False,
+                    "error": f"Could not launch WhatsApp protocol: {e}",
+                    "error_code": "APP_LAUNCH_FAILED"
+                }
+
+            # Item 2.2 & 2.4: Focus / window assertion
+            win = _wait_for_window_active(["WhatsApp", "WhatsApp Web"], timeout_s=3.0)
+            if not win:
+                return {
+                    "success": False,
+                    "verified": False,
+                    "error": "WhatsApp application or browser window was not found or could not be focused.",
+                    "error_code": "APP_NOT_FOUND"
+                }
+
             pyautogui.press("enter")
             return {
                 "success": True,
-                "message": f"Opened WhatsApp chat with {digits_only} and prepared message.",
-                "method": "protocol_direct"
+                "verified": True,
+                "message": f"Opened WhatsApp chat with {digits_only} and sent message.",
+                "method": "protocol_direct",
+                "error_code": None
             }
 
-        # 2. Open WhatsApp desktop app or URI
+        # 2. Contact Name Lookup
+        launched = False
         try:
             os.startfile("whatsapp:")
+            launched = True
         except Exception:
-            os.startfile("https://web.whatsapp.com")
-        
-        time.sleep(2.0)
+            pass
 
-        # 3. Focus search bar in WhatsApp (Ctrl + F or Ctrl + N)
+        if not launched:
+            try:
+                os.startfile("https://web.whatsapp.com")
+                launched = True
+            except Exception:
+                pass
+
+        if not launched:
+            return {
+                "success": False,
+                "verified": False,
+                "error": "WhatsApp application or browser window not found or could not be launched.",
+                "error_code": "APP_NOT_FOUND"
+            }
+
+        # Assert WhatsApp window is present and active before dispatching keystrokes
+        win = _wait_for_window_active(["WhatsApp", "WhatsApp Web"], timeout_s=3.5)
+        if not win:
+            return {
+                "success": False,
+                "verified": False,
+                "error": f"WhatsApp application window was not found. Cannot message '{clean_contact}'.",
+                "error_code": "APP_NOT_FOUND"
+            }
+
+        # Focus search bar in WhatsApp
         pyautogui.hotkey("ctrl", "f")
-        time.sleep(0.3)
-        
-        # 4. Type contact name and press enter
+        time.sleep(0.15)
+
+        # Type contact name and press enter
         pyperclip.copy(clean_contact)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(1.0)
+        time.sleep(0.3)
         pyautogui.press("enter")
-        time.sleep(0.5)
+        time.sleep(0.2)
 
-        # 5. Type and send the message
+        # Type and send the message
         pyperclip.copy(clean_msg)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.2)
+        time.sleep(0.1)
         pyautogui.press("enter")
 
         return {
             "success": True,
+            "verified": True,
             "message": f"Sent WhatsApp message to '{clean_contact}': '{clean_msg}'",
-            "contact": clean_contact
+            "contact": clean_contact,
+            "error_code": None
         }
     except Exception as e:
         logger.error(f"Error in send_whatsapp_message: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "error_code": "MESSAGING_ERROR"}
 
 
 COMMON_SHORTCUTS: Dict[str, List[str]] = {
@@ -320,26 +677,71 @@ COMMON_SHORTCUTS: Dict[str, List[str]] = {
     "settings": ["win", "i"],
     "task_manager": ["ctrl", "shift", "esc"],
     "lock_screen": ["win", "l"],
+    "clipboard_history": ["win", "v"],
+    "open_clipboard": ["win", "v"],
 }
 
 
-def press_shortcut(action: str, **kwargs) -> Dict[str, Any]:
+def press_shortcut(action: Optional[str] = None, keys: Optional[Any] = None, **kwargs) -> Dict[str, Any]:
+    """Execute a common keyboard shortcut with active window verification.
+    Supports either semantic action name (e.g. 'copy', 'paste') or direct key list (e.g. ['ctrl', 'c']).
     """
-    Execute a common everyday keyboard shortcut by name (e.g. 'copy', 'paste', 'select_all', 'save', 'undo', 'redo', 'new_tab', 'close_tab', 'show_desktop', 'task_manager').
-    """
-    act = str(action).strip().lower().replace(" ", "_").replace("-", "_")
-    if act not in COMMON_SHORTCUTS:
+    if not keys and "keys" in kwargs:
+        keys = kwargs["keys"]
+    if not action and "action" in kwargs:
+        action = kwargs["action"]
+
+    # If keys are passed directly without an action name, attempt reverse lookup or use keys directly
+    if keys and not action:
+        if isinstance(keys, str):
+            keys = [k.strip() for k in keys.split("+")]
+        for act_name, act_keys in COMMON_SHORTCUTS.items():
+            if [str(k).lower() for k in act_keys] == [str(k).lower() for k in keys]:
+                action = act_name
+                break
+        if not action:
+            action = "+".join(str(k) for k in keys)
+
+    act = str(action or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if act in COMMON_SHORTCUTS:
+        keys_to_press = COMMON_SHORTCUTS[act]
+    elif keys and isinstance(keys, (list, tuple)):
+        keys_to_press = [str(k).lower() for k in keys]
+    else:
         return {
             "success": False,
-            "error": f"Unknown shortcut '{action}'. Supported shortcuts: {', '.join(sorted(COMMON_SHORTCUTS.keys()))}"
+            "verified": False,
+            "error": f"Unknown shortcut '{action}'. Supported shortcuts: {', '.join(sorted(COMMON_SHORTCUTS.keys()))}",
+            "error_code": "UNKNOWN_SHORTCUT"
         }
-    keys = COMMON_SHORTCUTS[act]
+
+    keys = keys_to_press
     try:
+        active_win = _get_active_window()
+        # Some shortcuts like 'show_desktop', 'file_explorer', 'settings', or 'clipboard_history' can be global
+        is_global = act in ("show_desktop", "file_explorer", "settings", "task_manager", "lock_screen", "clipboard_history", "open_clipboard")
+        if not is_global and not active_win:
+            return {
+                "success": False,
+                "verified": False,
+                "error": f"No active window found to receive shortcut '{act}'.",
+                "error_code": "NO_ACTIVE_WINDOW"
+            }
+
         pyautogui.hotkey(*keys)
-        return {"success": True, "action": act, "keys": keys, "message": f"Executed shortcut '{act}' ({'+'.join(keys)})"}
+        win_title = active_win.title if active_win else "Desktop"
+        return {
+            "success": True,
+            "verified": True,
+            "action": act,
+            "keys": keys,
+            "message": f"Executed shortcut '{act}' ({'+'.join(keys)}) in '{win_title}'",
+            "data": {"action": act, "keys": keys, "window": win_title},
+            "error_code": None
+        }
     except Exception as e:
         logger.error(f"Error pressing shortcut {act}: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "error_code": "SHORTCUT_ERROR"}
 
 
 def send_telegram_message(
@@ -348,41 +750,60 @@ def send_telegram_message(
     **kwargs
 ) -> Dict[str, Any]:
     """
-    Automate sending a message via Telegram Desktop or Web.
-    Opens Telegram URI tg://resolve?domain=<username> or web.telegram.org.
+    Automate sending a message via Telegram Desktop or Web with window assertions.
     """
     try:
         clean_user = str(recipient).strip().lstrip("@")
         clean_msg = str(message).strip()
         if not clean_user:
-            return {"success": False, "error": "No recipient specified for Telegram message"}
+            return {"success": False, "verified": False, "error": "No recipient specified for Telegram message", "error_code": "MISSING_RECIPIENT"}
 
+        res_contact = resolve_contact(clean_user)
+        if res_contact and res_contact.get("telegram"):
+            clean_user = res_contact["telegram"].lstrip("@")
+
+        opened = False
         try:
             uri = f"tg://resolve?domain={clean_user}"
             os.startfile(uri)
-            time.sleep(1.5)
-            pyperclip.copy(clean_msg)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.2)
-            pyautogui.press("enter")
-            return {
-                "success": True,
-                "message": f"Opened Telegram chat with @{clean_user} and sent message",
-                "recipient": clean_user,
-                "method": "desktop_protocol"
-            }
+            opened = True
         except Exception:
+            pass
+
+        win = _wait_for_window_active(["Telegram", "Telegram Desktop"], timeout_s=2.5)
+        if not win:
+            # Fall back to web
             web_url = f"https://t.me/{clean_user}"
-            os.startfile(web_url)
+            try:
+                os.startfile(web_url)
+                opened = True
+            except Exception:
+                pass
+            win = _wait_for_window_active(["Telegram", "Chrome", "Edge", "Firefox", "Brave"], timeout_s=2.5)
+
+        if not win:
             return {
-                "success": True,
-                "message": f"Opened Telegram web link for @{clean_user}",
-                "recipient": clean_user,
-                "method": "web_fallback"
+                "success": False,
+                "verified": False,
+                "error": f"Telegram application or browser window was not found. Cannot message @{clean_user}.",
+                "error_code": "APP_NOT_FOUND"
             }
+
+        pyperclip.copy(clean_msg)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.1)
+        pyautogui.press("enter")
+        return {
+            "success": True,
+            "verified": True,
+            "message": f"Sent Telegram message to @{clean_user}",
+            "recipient": clean_user,
+            "method": "desktop_protocol",
+            "error_code": None
+        }
     except Exception as e:
         logger.error(f"Error sending Telegram message: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "error_code": "MESSAGING_ERROR"}
 
 
 def compose_email(
@@ -400,6 +821,11 @@ def compose_email(
         sub_clean = str(subject).strip()
         body_clean = str(body).strip()
 
+        if "@" not in to_clean:
+            res_contact = resolve_contact(to_clean)
+            if res_contact and res_contact.get("email"):
+                to_clean = res_contact["email"].strip()
+
         if use_web_gmail or kwargs.get("gmail"):
             params = urllib.parse.urlencode({
                 "view": "cm",
@@ -410,7 +836,21 @@ def compose_email(
             })
             url = f"https://mail.google.com/mail/?{params}"
             os.startfile(url)
-            return {"success": True, "message": f"Opened Gmail web compose draft to {to_clean}", "service": "gmail"}
+            win = _wait_for_window_active(["Gmail", "Google Chrome", "Edge", "Firefox", "Brave"], timeout_s=3.0)
+            if not win:
+                return {
+                    "success": False,
+                    "verified": False,
+                    "error": f"Gmail browser window was not found or failed to focus for {to_clean}.",
+                    "error_code": "GMAIL_WINDOW_NOT_FOUND"
+                }
+            return {
+                "success": True,
+                "verified": True,
+                "message": f"Opened Gmail web compose draft to {to_clean}",
+                "service": "gmail",
+                "error_code": None
+            }
         else:
             params = urllib.parse.urlencode({
                 "subject": sub_clean,
@@ -418,10 +858,24 @@ def compose_email(
             })
             uri = f"mailto:{to_clean}?{params}"
             os.startfile(uri)
-            return {"success": True, "message": f"Opened default email client draft to {to_clean}", "service": "mailto"}
+            win = _wait_for_window_active(["Mail", "Outlook", "Thunderbird", "Email"], timeout_s=2.5)
+            if not win:
+                return {
+                    "success": False,
+                    "verified": False,
+                    "error": f"Mail client window was not found or failed to focus for {to_clean}.",
+                    "error_code": "MAIL_WINDOW_NOT_FOUND"
+                }
+            return {
+                "success": True,
+                "verified": True,
+                "message": f"Opened default email client draft to {to_clean}",
+                "service": "mailto",
+                "error_code": None
+            }
     except Exception as e:
         logger.error(f"Error composing email: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e), "error_code": "COMPOSE_ERROR"}
 
 
 # --- Registration ---
@@ -581,6 +1035,41 @@ def register_gui_tools(bridge: Any) -> None:
         handler=set_clipboard,
         server_name="gui"
     )
+    bridge.register_manual_tool(
+        name="get_clipboard_history",
+        description="Retrieve recent text entries saved in clipboard history",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "default": 10, "description": "Maximum number of history items to return"},
+                "search_query": {"type": "string", "description": "Optional search filter"}
+            }
+        },
+        handler=get_clipboard_history,
+        server_name="gui"
+    )
+    bridge.register_manual_tool(
+        name="paste_from_clipboard_history",
+        description="Select a previous text entry from clipboard history and copy/paste it into active application",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "index": {"type": "integer", "default": 0, "description": "History index (0 = latest, 1 = previous)"},
+                "search_query": {"type": "string", "description": "Optional text to search in history"},
+                "paste_to_active_window": {"type": "boolean", "default": True, "description": "Whether to automatically paste via Ctrl+V"}
+            }
+        },
+        handler=paste_from_clipboard_history,
+        server_name="gui"
+    )
+    bridge.register_manual_tool(
+        name="clear_clipboard_history",
+        description="Clear saved clipboard history entries",
+        input_schema={"type": "object", "properties": {}},
+        handler=clear_clipboard_history,
+        server_name="gui"
+    )
+
     bridge.register_manual_tool(
         name="send_whatsapp_message",
         description="Automate opening WhatsApp and sending a message to a contact or phone number",

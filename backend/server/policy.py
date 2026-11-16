@@ -31,6 +31,12 @@ class SafetyPolicyEngine:
         "delete_file": "Permanent File Deletion",
         "delete_directory": "Directory Deletion",
         "kill_process": "Process Termination",
+        "send_whatsapp_message": "Send WhatsApp Message",
+        "send_telegram_message": "Send Telegram Message",
+        "compose_email": "Compose/Send Email",
+        "execute_sandboxed_python": "Execute Sandboxed Python Code",
+        "create_and_heal_tool": "Create Dynamic Tool",
+        "git_commit": "Git Commit",
     }
 
     PROTECTED_SYSTEM_DIRECTORIES = [
@@ -72,19 +78,19 @@ class SafetyPolicyEngine:
         clean_name = str(tool_name).strip().lower()
         args = arguments or {}
 
-        # 1. Check Protected Directory Boundaries for Deletion Tools
-        if clean_name in ("delete_file", "delete_directory"):
+        # 1. Check Protected Directory Boundaries for Deletion & Reorganization Tools
+        if clean_name in ("delete_file", "delete_directory", "organize_directory_by_type"):
             raw_path = str(args.get("file_path") or args.get("directory_path") or args.get("path") or "").strip()
             if raw_path:
                 norm_path = os.path.abspath(os.path.expanduser(os.path.expandvars(raw_path))).lower()
 
-                # Deny deletion of root directories or system folders
+                # Deny deletion or reorganization of root directories or system folders
                 if self.is_protected_directory(norm_path):
-                    return PolicyDecision.DENY, f"Action blocked: Cannot delete path within protected system directory or drive root: '{raw_path}'"
+                    return PolicyDecision.DENY, f"Action blocked: Cannot modify or organize path within protected system directory or drive root: '{raw_path}'"
 
-                # Deny self-deletion of project workspace root
+                # Deny self-deletion or reorganization of project workspace root
                 if norm_path == self.workspace_root or norm_path == os.path.dirname(self.workspace_root):
-                    return PolicyDecision.DENY, "Action blocked: Cannot delete active project repository root directory."
+                    return PolicyDecision.DENY, "Action blocked: Cannot delete or reorganize active project repository root directory."
 
         # 2. Check Protected Process Termination Boundaries
         if clean_name in ("kill_process", "close_app"):
@@ -115,7 +121,68 @@ class SafetyPolicyEngine:
                     f"Action '{clean_name}' ({op_label}) requires explicit user confirmation before execution."
                 )
 
+        # 4. Git write operations gating via git_quick_action
+        if clean_name == "git_quick_action":
+            act = str(args.get("action") or "").strip().lower().replace(" ", "_").replace("-", "_")
+            if act in ("commit_all", "commit", "push", "sync", "reset", "checkout"):
+                if not bool(args.get("confirmed", False)):
+                    return (
+                        PolicyDecision.CONFIRMATION_REQUIRED,
+                        f"Git action '{act}' modifies repository history or remote state and requires explicit user confirmation."
+                    )
+
+        # 5. Overwrite Protection for Existing Files
+        if clean_name == "write_file":
+            raw_path = str(args.get("path") or args.get("file_path") or "").strip()
+            if raw_path:
+                norm_path = os.path.abspath(os.path.expanduser(os.path.expandvars(raw_path)))
+                if os.path.exists(norm_path):
+                    if not bool(args.get("confirmed", False)):
+                        return (
+                            PolicyDecision.CONFIRMATION_REQUIRED,
+                            f"Action blocked: Overwriting existing file '{raw_path}' requires explicit user confirmation."
+                        )
+
+        # 6. Central gating for terminal command execution (defense-in-depth).
+        # Even though run_terminal_command performs its own keyword check, we re-evaluate here
+        # so destructive shell commands are caught at the policy boundary regardless of caller.
+        if clean_name == "run_terminal_command":
+            command = str(args.get("command") or "")
+            if command and self._is_destructive_command(command):
+                if not bool(args.get("confirmed", False)):
+                    return (
+                        PolicyDecision.CONFIRMATION_REQUIRED,
+                        f"Terminal command appears destructive or high-risk and requires explicit confirmation: '{command[:120]}'"
+                    )
+
+        # 7. Probationary Promotion Flow for Dynamically Synthesized Tools (Item 4.4)
+        try:
+            from backend.sandbox.self_healing import self_healing_synthesizer
+            if self_healing_synthesizer.is_tool_probationary(clean_name):
+                is_confirmed = bool(args.get("confirmed", False))
+                if not is_confirmed:
+                    return (
+                        PolicyDecision.CONFIRMATION_REQUIRED,
+                        f"Action blocked: Dynamically synthesized tool '{clean_name}' is in probationary status and requires user approval before live execution."
+                    )
+        except Exception as e:
+            logger.debug(f"[PolicyEngine] Error evaluating probationary status for '{clean_name}': {e}")
+
         return PolicyDecision.ALLOW, "Approved by safety policy engine"
+
+    def _is_destructive_command(self, command: str) -> bool:
+        """Detect destructive/high-risk shell commands (deletion, RCE chains, disk/registry/service tampering)."""
+        try:
+            from backend.tools.coding import DESTRUCTIVE_COMMAND_KEYWORDS, DESTRUCTIVE_COMMAND_PATTERNS
+            low = command.lower()
+            if any(kw in low for kw in DESTRUCTIVE_COMMAND_KEYWORDS):
+                return True
+            if any(pat.search(command) for pat in DESTRUCTIVE_COMMAND_PATTERNS):
+                return True
+        except Exception:
+            # Fail-closed: if detection cannot run, treat as destructive to be safe.
+            return True
+        return False
 
 
 # Global safety policy instance

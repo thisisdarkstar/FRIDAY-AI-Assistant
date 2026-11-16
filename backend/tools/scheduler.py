@@ -3,8 +3,10 @@ FRIDAY Scheduler & Reminder Engine
 APScheduler-based persistent reminders, timers, and alarms with Windows toast notifications and TTS alerts.
 """
 
+import json
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -55,15 +57,98 @@ def _reminder_job_callback(reminder_id: str, message: str) -> None:
     except Exception:
         pass
 
+    try:
+        if 'assistant_scheduler' in globals():
+            assistant_scheduler._on_job_completed(reminder_id)
+    except Exception:
+        pass
+
 
 class AssistantScheduler:
-    """Manages scheduled background jobs, reminders, and countdown timers."""
+    """Manages scheduled background jobs, reminders, and countdown timers with persistent disk storage."""
 
-    def __init__(self):
+    def __init__(self, persistence_file: Optional[str] = None):
         self.scheduler = BackgroundScheduler(jobstores={'default': MemoryJobStore()})
         self.scheduler.start()
         self._job_metadata: Dict[str, Dict[str, Any]] = {}
-        logger.info("AssistantScheduler initialized with MemoryJobStore")
+        self._lock = threading.Lock()
+        self.persistence_file = persistence_file or os.environ.get(
+            "FRIDAY_SCHEDULER_STORE",
+            os.path.join("data", "scheduler_store.json")
+        )
+        self._load_persisted_jobs()
+        logger.info(f"AssistantScheduler initialized with persistent store at {self.persistence_file}")
+
+    def _save_persisted_jobs(self) -> None:
+        """Atomically persist current active and paused jobs to disk."""
+        if not self.persistence_file:
+            return
+        try:
+            with self._lock:
+                folder = os.path.dirname(os.path.abspath(self.persistence_file))
+                os.makedirs(folder, exist_ok=True)
+                tmp_file = f"{self.persistence_file}.tmp"
+                with open(tmp_file, "w", encoding="utf-8") as f:
+                    json.dump(self._job_metadata, f, indent=2)
+                if os.path.exists(self.persistence_file):
+                    os.replace(tmp_file, self.persistence_file)
+                else:
+                    os.rename(tmp_file, self.persistence_file)
+        except Exception as e:
+            logger.error(f"Failed to persist scheduler jobs to {self.persistence_file}: {e}")
+
+    def _load_persisted_jobs(self) -> None:
+        """Reload pending jobs from persistent storage on startup."""
+        if not self.persistence_file or not os.path.exists(self.persistence_file):
+            return
+        try:
+            with open(self.persistence_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+
+            now = datetime.now()
+            rescheduled_count = 0
+            for job_id, meta in list(data.items()):
+                run_at_str = meta.get("run_at")
+                if not run_at_str:
+                    continue
+                try:
+                    run_at = datetime.fromisoformat(run_at_str)
+                    if run_at.tzinfo is not None:
+                        run_at = run_at.replace(tzinfo=None)
+                except Exception:
+                    continue
+
+                is_paused = meta.get("is_paused", False)
+                if is_paused:
+                    # Keep paused state in metadata
+                    self._job_metadata[job_id] = meta
+                elif run_at > now:
+                    # Reschedule unexpired job
+                    self.scheduler.add_job(
+                        _reminder_job_callback,
+                        'date',
+                        run_date=run_at,
+                        args=[job_id, meta.get("message", "")],
+                        id=job_id,
+                        replace_existing=True
+                    )
+                    self._job_metadata[job_id] = meta
+                    rescheduled_count += 1
+                else:
+                    logger.info(f"Purging scheduler job {job_id} that expired while offline: {meta.get('message')}")
+
+            logger.info(f"Reloaded {rescheduled_count} active scheduler jobs from persistent store.")
+            self._save_persisted_jobs()
+        except Exception as e:
+            logger.error(f"Error loading persisted scheduler jobs: {e}")
+
+    def _on_job_completed(self, job_id: str) -> None:
+        """Callback to remove expired job from persistent metadata."""
+        if job_id in self._job_metadata:
+            self._job_metadata.pop(job_id, None)
+            self._save_persisted_jobs()
 
     def add_reminder(
         self,
@@ -94,6 +179,7 @@ class AssistantScheduler:
             "timer_type": timer_type
         }
         self._job_metadata[job_id] = meta
+        self._save_persisted_jobs()
 
         # Broadcast live event to HUD
         try:
@@ -278,6 +364,7 @@ class AssistantScheduler:
             meta["is_paused"] = True
             meta["remaining_seconds"] = rem
             self._job_metadata[job.id] = meta
+            self._save_persisted_jobs()
 
             try:
                 from backend.server.websocket_manager import broadcast_sync
@@ -314,6 +401,7 @@ class AssistantScheduler:
             meta["is_paused"] = False
             meta["run_at"] = new_run_at.isoformat()
             self._job_metadata[job.id] = meta
+            self._save_persisted_jobs()
 
             try:
                 from backend.server.websocket_manager import broadcast_sync
@@ -342,6 +430,7 @@ class AssistantScheduler:
         try:
             self.scheduler.remove_job(job_id)
             meta = self._job_metadata.pop(job_id, {})
+            self._save_persisted_jobs()
             label = meta.get("message") or "Timer"
             try:
                 from backend.server.websocket_manager import broadcast_sync

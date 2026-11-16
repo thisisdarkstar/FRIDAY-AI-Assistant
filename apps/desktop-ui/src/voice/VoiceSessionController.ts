@@ -1,5 +1,6 @@
 import { VoiceSession, VoiceState } from './types';
 import { echoDetector } from './EchoDetector';
+import { stopSpeechAndTask } from '../api';
 
 export interface VoiceSessionControllerOptions {
   onStateChange: (state: VoiceState) => void;
@@ -21,6 +22,13 @@ export class VoiceSessionController {
   private isRecognizing: boolean = false;
   private options: VoiceSessionControllerOptions;
   private isMounted: boolean = true;
+  private silenceTimer: any = null;
+  private sleepTimer: any = null;
+  private isAwake: boolean = false;
+  private lastDispatchedText: string = '';
+  private lastDispatchedTime: number = 0;
+  private lastWakeTime: number = 0;
+  private wakeTtlMs: number = 12000; // 12 seconds conversational dialogue window
 
   constructor(options: VoiceSessionControllerOptions) {
     this.options = options;
@@ -60,9 +68,6 @@ export class VoiceSessionController {
 
     recognizer.onspeechstart = () => {
       console.log('[VoiceSessionController] Speech detected by microphone.');
-      if (this.session.ttsPlaying) {
-        this.triggerBargeIn('speech_start_event');
-      }
     };
 
     recognizer.onresult = (event: any) => {
@@ -115,13 +120,66 @@ export class VoiceSessionController {
     return true;
   }
 
+  public getIsAwake(): boolean {
+    return this.isAwake;
+  }
+
+  public setAwake(awake: boolean): void {
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
+
+    this.isAwake = awake;
+    if (awake) {
+      this.lastWakeTime = Date.now();
+      // Start 12s countdown to sleep
+      this.sleepTimer = setTimeout(() => {
+        if (this.session.state !== 'SPEAKING' && this.session.state !== 'PROCESSING') {
+          console.log('[VoiceSessionController] Conversational window expired (~12s). Returning to sleep.');
+          this.setAwake(false);
+        }
+      }, this.wakeTtlMs);
+
+      if (!this.session.ttsPlaying && this.session.state !== 'PROCESSING') {
+        this.updateState('LISTENING');
+      }
+    } else {
+      console.log('[VoiceSessionController] FRIDAY is now in STANDBY (sleeping). Awaiting wake word.');
+      if (!this.session.ttsPlaying && this.session.state !== 'PROCESSING') {
+        this.updateState('IDLE');
+      }
+    }
+  }
+
+  public renewWakeWindow(): void {
+    if (this.isAwake) {
+      this.lastWakeTime = Date.now();
+      if (this.sleepTimer) {
+        clearTimeout(this.sleepTimer);
+      }
+      this.sleepTimer = setTimeout(() => {
+        if (this.session.state !== 'SPEAKING' && this.session.state !== 'PROCESSING') {
+          console.log('[VoiceSessionController] Conversational window expired (~12s). Returning to sleep.');
+          this.setAwake(false);
+        }
+      }, this.wakeTtlMs);
+    }
+  }
+
   public async setVoiceActive(active: boolean): Promise<void> {
     this.session.listening = active;
     if (active) {
       // Explicitly check/request microphone access to ensure permission dialog triggers
       try {
         if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
           stream.getTracks().forEach((track) => track.stop());
         }
       } catch (micErr) {
@@ -142,8 +200,15 @@ export class VoiceSessionController {
           console.warn('[VoiceSessionController] start error:', e);
         }
       }
-      this.updateState(this.session.ttsPlaying ? 'SPEAKING' : 'LISTENING');
+      // Start in STANDBY (sleeping), awaiting wake word
+      this.setAwake(false);
+      this.updateState('IDLE');
     } else {
+      this.setAwake(false);
+      if (this.silenceTimer) {
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = null;
+      }
       if (this.recognizer && this.isRecognizing) {
         try {
           this.recognizer.stop();
@@ -156,54 +221,245 @@ export class VoiceSessionController {
   }
 
   /**
+   * Fast command dispatcher with de-duplication guard.
+   * Strips optional wake words and prevents duplicate execution across interim silence vs isFinal.
+   */
+  private dispatchVoiceCommand(rawText: string, matchedPrefix: string | null = null): void {
+    const text = (rawText || '').trim();
+    if (!text) return;
+
+    const now = Date.now();
+    const textLower = text.toLowerCase().trim();
+    const lastLower = (this.lastDispatchedText || '').toLowerCase().trim();
+
+    // Guard against duplicate execution across interim debounce, isFinal, or rapid repeated voice dispatches
+    if (
+      this.lastDispatchedText &&
+      now - this.lastDispatchedTime < 3500 &&
+      (textLower === lastLower ||
+        textLower.startsWith(lastLower) ||
+        lastLower.startsWith(textLower) ||
+        (textLower.includes(lastLower) && lastLower.length > 5) ||
+        (lastLower.includes(textLower) && textLower.length > 5))
+    ) {
+      console.log('[VoiceSessionController] Duplicate speech event ignored:', text);
+      return;
+    }
+
+    this.lastDispatchedText = text;
+    this.lastDispatchedTime = now;
+
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+
+    this.options.onTranscriptChange('');
+
+    // Ensure state is awake and active dialogue window is renewed
+    this.setAwake(true);
+
+    if (matchedPrefix) {
+      const lower = text.toLowerCase();
+      const prefixIdx = lower.indexOf(matchedPrefix);
+      let command = '';
+      if (prefixIdx !== -1) {
+        command = text.substring(prefixIdx + matchedPrefix.length).replace(/^[,\s.!?-]+/, '').trim();
+      }
+      if (!command) {
+        // User spoke ONLY the wake word ("Hey Friday" / "Friday")
+        // Dispatch wake greeting so backend responds "Yes, Boss?" and stays awake in active listening
+        console.log('[VoiceSessionController] Wake word alone detected. Dispatching wake greeting.');
+        this.options.onVoiceCommand('Hey Friday');
+      } else {
+        // User spoke "Hey Friday, <command>"
+        console.log('[VoiceSessionController] Wake word + command detected. Dispatching command:', command);
+        this.options.onVoiceCommand(command);
+      }
+    } else {
+      // Natural conversational follow-up (already awake)
+      console.log('[VoiceSessionController] Follow-up voice turn dispatched:', text);
+      this.options.onVoiceCommand(text);
+    }
+
+    // Briefly abort SpeechRecognition to flush interim buffers for next turn
+    try {
+      this.recognizer?.abort();
+    } catch (_) {}
+  }
+
+  /**
    * Continuous STT Handler:
    * Handles user speech concurrently while TTS or agent tasks are running.
    */
   private handleIncomingSpeech(text: string, isFinal: boolean): void {
     const cleanLower = text.toLowerCase().trim();
 
-    // 1. Fast Stop Phrase Handling
-    const stopWords = ['stop', 'shut up', 'be quiet', 'cancel', 'halt', 'quiet', 'silence', 'pause'];
-    const isStopWord = stopWords.some(
-      (s) => cleanLower === s || cleanLower.endsWith(` ${s}`) || cleanLower.startsWith(`${s} `)
-    );
+    // 1. Fast Stop Phrase Handling (Immediate Hard Stop / Queue & Task Purge)
+    const hardStopWords = [
+      'stop',
+      'shut up',
+      'be quiet',
+      'cancel',
+      'halt',
+      'quiet',
+      'silence',
+      'never mind',
+      'nevermind',
+      'forget it',
+      "that's enough",
+      'thats enough',
+      'that is enough',
+      'enough',
+      "okay that's enough",
+      "ok that's enough",
+      'okay stop',
+      'ok stop',
+      'stop talking',
+      'please stop',
+      "alright that's enough",
+      'that will do',
+      "that'll do",
+      'hush',
+      'shh',
+      'shut down',
+      'cut it out',
+      'stop it',
+    ];
+    const isHardStop =
+      hardStopWords.some(
+        (s) => cleanLower === s || cleanLower.endsWith(` ${s}`) || cleanLower.startsWith(`${s} `) || cleanLower.includes(` ${s} `)
+      ) || /\b(that'?s enough|that is enough|stop talking|be quiet|shut up)\b/i.test(cleanLower);
 
-    if (isStopWord) {
-      console.log('[VoiceSessionController] Fast stop phrase recognized:', cleanLower);
+    if (isHardStop) {
+      console.log('[VoiceSessionController] Fast hard stop recognized:', cleanLower);
+      if (this.silenceTimer) {
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = null;
+      }
       this.triggerBargeIn('stop_phrase');
       this.options.onTranscriptChange('');
       return;
     }
 
-    // 2. Dual-Layer Echo Gate
+    // 1.5 Pause Words Handling (Silence audio instantly, but allow command to reach backend for bookmarking)
+    const pauseWords = ['pause', 'hold on', 'wait a second', 'wait a minute', 'hold up'];
+    const isPauseWord = pauseWords.some(
+      (p) => cleanLower === p || cleanLower.startsWith(`${p} `) || cleanLower.endsWith(` ${p}`)
+    );
+    if (isPauseWord && this.session.ttsPlaying) {
+      console.log('[VoiceSessionController] Pause phrase over active speech. Silencing speakers.');
+      this.triggerBargeIn('pause_phrase');
+    }
+
+    // 2. Explicit Sleep Phrase Handling
+    const sleepPhrases = ['go to sleep', 'sleep friday', 'goodbye friday', 'bye friday', 'standby friday', 'friday sleep'];
+    const isSleepPhrase = sleepPhrases.some((p) => cleanLower === p || cleanLower.includes(p));
+    if (isSleepPhrase && this.isAwake) {
+      console.log('[VoiceSessionController] Explicit sleep phrase recognized. Going to sleep.');
+      this.setAwake(false);
+      this.options.onTranscriptChange('');
+      return;
+    }
+
+    // 3. Dual-Layer Echo Gate
     const echoEval = echoDetector.evaluate(text, this.session.ttsPlaying);
     if (echoEval.isEcho) {
       // Discard speaker echo silently
       return;
     }
 
-    // 3. Audio-level Barge-In: User is speaking genuine words over active TTS
-    if (this.session.ttsPlaying) {
-      console.log('[VoiceSessionController] User barged in over TTS:', text);
-      this.triggerBargeIn('speech_onset');
+    // 5. Wake Word Matching
+    const wakePrefixes = ['hey friday', 'hi friday', 'ok friday', 'okay friday', 'friday', 'yo friday', 'hello friday'];
+    let matchedPrefix: string | null = null;
+    const normalized = cleanLower.replace(/[,\.:!?-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+    for (const prefix of wakePrefixes) {
+      if (normalized === prefix || normalized.startsWith(prefix + ' ')) {
+        matchedPrefix = prefix;
+        break;
+      }
     }
 
-    // 4. Update Transcript Visualizer
-    this.options.onTranscriptChange(text);
+    if (!matchedPrefix) {
+      for (const prefix of wakePrefixes) {
+        const idx = normalized.indexOf(prefix);
+        if (idx !== -1 && (idx === 0 || normalized[idx - 1] === ' ')) {
+          matchedPrefix = prefix;
+          break;
+        }
+      }
+    }
 
-    // 5. Final Dispatch
+    // 6. Strict Gate Check: Wake Word vs Active Dialogue Window
+    const now = Date.now();
+    const isWithinActiveWindow = this.isAwake && (now - this.lastWakeTime < this.wakeTtlMs);
+
+    // Audio-level Barge-In: If TTS is active, barge-in is ONLY permitted if:
+    // a) An explicit wake word was detected ("Hey Friday"), OR
+    // b) User is in an active conversational window.
+    // Random headphone bleed or background noise without a wake word must NEVER interrupt TTS!
+    if (this.session.ttsPlaying) {
+      if (!matchedPrefix && !isWithinActiveWindow) {
+        console.log('[VoiceSessionController] Mic bleed/noise while TTS playing suppressed (no wake word, not awake):', text);
+        return;
+      }
+      console.log('[VoiceSessionController] Authorized user barged in over TTS:', text);
+      this.triggerBargeIn('speech_onset');
+      this.setAwake(true);
+    }
+
+    if (matchedPrefix) {
+      // WAKE WORD DETECTED: Awaken FRIDAY and show live transcript
+      this.setAwake(true);
+      this.options.onTranscriptChange(text);
+    } else if (isWithinActiveWindow) {
+      // ALREADY AWAKE: User conversing naturally in active follow-up window
+      this.renewWakeWindow();
+      this.options.onTranscriptChange(text);
+    } else {
+      // ASLEEP & NO WAKE WORD:
+      // STRICT GATE: Ignore utterance completely! Do NOT execute commands.
+      if (this.isAwake) {
+        this.setAwake(false);
+      }
+      if (text.length > 2) {
+        this.options.onTranscriptChange('Say "Hey Friday" to wake...');
+        if (this.silenceTimer) {
+          clearTimeout(this.silenceTimer);
+        }
+        this.silenceTimer = setTimeout(() => {
+          this.options.onTranscriptChange('');
+        }, 1800);
+      }
+      return;
+    }
+
+    // 7. Final or Fast Silence-Debounced Dispatch
     if (isFinal && text.trim().length > 0) {
-      this.options.onTranscriptChange('');
-      let command = text.trim();
+      this.dispatchVoiceCommand(text, matchedPrefix);
+    } else if (text.trim().length > 0) {
+      if (this.silenceTimer) {
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = null;
+      }
 
-      // Strip optional wake word if spoken ("Friday open chrome" -> "open chrome")
-      const lower = command.toLowerCase();
-      if (lower.startsWith('hey friday')) command = command.substring(10).replace(/^[,\s]+/, '').trim();
-      else if (lower.startsWith('hi friday')) command = command.substring(9).replace(/^[,\s]+/, '').trim();
-      else if (lower.startsWith('friday')) command = command.substring(6).replace(/^[,\s]+/, '').trim();
+      const isOnlyWakeWord = Boolean(
+        matchedPrefix &&
+          (normalized === matchedPrefix ||
+            normalized.replace(matchedPrefix, '').trim().length === 0)
+      );
 
-      console.log('[VoiceSessionController] Dispatching voice command:', command || text);
-      this.options.onVoiceCommand(command || text);
+      // If user said only wake word, give them a longer window (1400ms) to speak their command.
+      // If it contains an actual command, a natural 650ms conversational pause finalizes immediately!
+      const debounceDelay = isOnlyWakeWord ? 1400 : 650;
+
+      this.silenceTimer = setTimeout(() => {
+        if (this.session.listening && this.isMounted && text.trim().length > 0) {
+          console.log('[VoiceSessionController] Silence pause detected; fast finalizing speech.');
+          this.dispatchVoiceCommand(text, matchedPrefix);
+        }
+      }, debounceDelay);
     }
   }
 
@@ -213,12 +469,16 @@ export class VoiceSessionController {
     echoDetector.setActiveTtsChunk('');
 
     // Instant HTTP abort signal to silence backend speaker audio (<100ms)
-    fetch(`${this.options.getApiBase()}/api/tts/stop`, { method: 'POST' }).catch(() => {});
+    // Only cancel background computer-use tasks if the user explicitly said a stop phrase
+    stopSpeechAndTask(reason === 'stop_phrase');
+
+    // Barge-in means user is engaged in active dialogue
+    this.setAwake(true);
 
     this.updateState('BARGE_IN');
     // Rapid transition back to LISTENING
     setTimeout(() => {
-      if (this.session.listening) {
+      if (this.session.listening && this.isAwake) {
         this.updateState('LISTENING');
       } else {
         this.updateState('IDLE');
@@ -234,6 +494,11 @@ export class VoiceSessionController {
     this.session.lastAssistantText = text;
     echoDetector.registerSpokenText(text);
     echoDetector.setActiveTtsChunk(text);
+    // Pause sleep countdown while assistant is actively speaking
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
     this.updateState('SPEAKING');
   }
 
@@ -249,7 +514,14 @@ export class VoiceSessionController {
       this.session.ttsPlaying = false;
       this.session.currentTtsSessionId = undefined;
       echoDetector.notifyTtsFinished();
-      this.updateState(this.session.listening ? 'LISTENING' : 'IDLE');
+
+      if (this.isAwake) {
+        // Assistant finished speaking -> start fresh 12s conversational window for follow-up!
+        this.renewWakeWindow();
+        this.updateState('LISTENING');
+      } else {
+        this.updateState('IDLE');
+      }
     }
   }
 
@@ -257,17 +529,37 @@ export class VoiceSessionController {
     this.session.ttsPlaying = false;
     this.session.currentTtsSessionId = undefined;
     echoDetector.notifyTtsFinished();
-    this.updateState(this.session.listening ? 'LISTENING' : 'IDLE');
+
+    if (this.isAwake) {
+      this.renewWakeWindow();
+      this.updateState('LISTENING');
+    } else {
+      this.updateState('IDLE');
+    }
+  }
+
+  public onWakeDetected(): void {
+    this.setAwake(true);
   }
 
   public onAgentProcessing(): void {
+    // Clear countdown while agent is reasoning/executing tools
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
     this.updateState('PROCESSING');
   }
 
   public onAgentCompleted(response: string): void {
     echoDetector.registerSpokenText(response);
     if (!this.session.ttsPlaying) {
-      this.updateState(this.session.listening ? 'LISTENING' : 'IDLE');
+      if (this.isAwake) {
+        this.renewWakeWindow();
+        this.updateState('LISTENING');
+      } else {
+        this.updateState('IDLE');
+      }
     }
   }
 
@@ -288,6 +580,14 @@ export class VoiceSessionController {
 
   public destroy(): void {
     this.isMounted = false;
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
     try {
       this.recognizer?.stop();
     } catch (_) {}

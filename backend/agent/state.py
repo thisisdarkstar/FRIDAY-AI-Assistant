@@ -104,7 +104,11 @@ class TaskContext(BaseModel):
     cancel_requested: bool = False
     cancellation_reason: Optional[str] = None
     last_error: Optional[str] = None
+    last_failure_type: Optional[str] = None
+    recovery_history: List[Dict[str, Any]] = Field(default_factory=list)
     state_transitions: List[Dict[str, Any]] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    history: List[Dict[str, Any]] = Field(default_factory=list)
 
     def transition_to(self, new_state: TaskState, metadata: Optional[Dict[str, Any]] = None) -> None:
         """Transition task to new state with audit history."""

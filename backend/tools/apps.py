@@ -15,6 +15,10 @@ from typing import Any, Dict, List, Optional
 import pyautogui
 import pyperclip
 import psutil
+try:
+    import pygetwindow as gw
+except ImportError:
+    gw = None
 from backend.tools.display import get_monitors_info
 from backend.memory.store import memory_store
 
@@ -58,6 +62,36 @@ APP_ALIASES = {
     "notion": "notion:",
     "obs": "obs64.exe",
     "steam": "steam:"
+}
+
+# Modern Windows 11 packaged apps AppUserModeIDs (AUMID) for reliable interactive desktop launching
+WINDOWS_PACKAGE_AUMIDS: Dict[str, str] = {
+    "notepad": r"shell:appsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+    "calculator": r"shell:appsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    "calc": r"shell:appsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    "paint": r"shell:appsFolder\Microsoft.Paint_8wekyb3d8bbwe!App",
+    "terminal": r"shell:appsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+}
+
+# Process executable names associated with applications (including UWP / store apps)
+APP_PROCESS_CANDIDATES: Dict[str, List[str]] = {
+    "settings": ["systemsettings.exe", "systemsettings"],
+    "windows settings": ["systemsettings.exe", "systemsettings"],
+    "task manager": ["taskmgr.exe", "taskmgr"],
+    "taskmgr": ["taskmgr.exe", "taskmgr"],
+    "calculator": ["calculatorapp.exe", "calc.exe"],
+    "calc": ["calc.exe", "calculatorapp.exe"],
+    "paint": ["mspaint.exe", "paint.exe"],
+    "terminal": ["windowsterminal.exe", "wt.exe"],
+    "spotify": ["spotify.exe"],
+    "whatsapp": ["whatsapp.exe"],
+    "telegram": ["telegram.exe"],
+    "discord": ["discord.exe"],
+    "slack": ["slack.exe"],
+    "teams": ["teams.exe", "msteams.exe"],
+    "steam": ["steam.exe"],
+    "obs": ["obs64.exe", "obs32.exe"],
+    "notepad": ["notepad.exe"],
 }
 
 # Popular Web Applications & Online Portals
@@ -129,6 +163,98 @@ DESTRUCTIVE_COMMAND_KEYWORDS = [
     "format ", "rmdir /s", "del /f /s", "del /s /f"
 ]
 
+_DEFAULT_DESKTOP_HANDLE = None
+
+def ensure_interactive_desktop() -> None:
+    """Ensure the calling thread is attached to the interactive 'default' desktop on WinSta0 so window APIs work."""
+    global _DEFAULT_DESKTOP_HANDLE
+    try:
+        if os.name == "nt":
+            import ctypes
+            u32 = ctypes.windll.user32
+            if not _DEFAULT_DESKTOP_HANDLE:
+                _DEFAULT_DESKTOP_HANDLE = u32.OpenDesktopW("default", 0, False, 0x01FF) # GENERIC_ALL
+            if _DEFAULT_DESKTOP_HANDLE:
+                u32.SetThreadDesktop(_DEFAULT_DESKTOP_HANDLE)
+    except Exception as e:
+        logger.debug(f"ensure_interactive_desktop notice: {e}")
+
+
+def force_foreground_window(hwnd: int) -> bool:
+    """Forcefully bring a window handle to the foreground, bypassing Windows focus locks."""
+    if not hwnd or os.name != "nt":
+        return False
+    try:
+        ensure_interactive_desktop()
+        import win32gui, win32process, win32con, ctypes
+        u32 = ctypes.windll.user32
+
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        else:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+
+        fg_hwnd = win32gui.GetForegroundWindow()
+        current_thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
+        fg_thread_id, _ = win32process.GetWindowThreadProcessId(fg_hwnd)
+        target_thread_id, _ = win32process.GetWindowThreadProcessId(hwnd)
+
+        if fg_thread_id != current_thread_id:
+            u32.AttachThreadInput(current_thread_id, fg_thread_id, True)
+        if target_thread_id != current_thread_id:
+            u32.AttachThreadInput(current_thread_id, target_thread_id, True)
+
+        u32.AllowSetForegroundWindow(-1)
+        # Unlock Windows foreground focus via simulated Alt key tap
+        u32.keybd_event(0x12, 0, 0, 0)
+        u32.keybd_event(0x12, 0, 2, 0) # KEYEVENTF_KEYUP
+        win32gui.SetForegroundWindow(hwnd)
+        win32gui.BringWindowToTop(hwnd)
+
+        if target_thread_id != current_thread_id:
+            u32.AttachThreadInput(current_thread_id, target_thread_id, False)
+        if fg_thread_id != current_thread_id:
+            u32.AttachThreadInput(current_thread_id, fg_thread_id, False)
+        return True
+    except Exception as ex:
+        logger.debug(f"force_foreground_window notice for hwnd {hwnd}: {ex}")
+        try:
+            import win32gui
+            win32gui.SetForegroundWindow(hwnd)
+            return True
+        except Exception:
+            return False
+
+
+# Window Title Keywords associated with application names
+APP_WINDOW_TITLE_KEYWORDS: Dict[str, List[str]] = {
+    "notepad": ["notepad"],
+    "calculator": ["calculator", "calc"],
+    "calc": ["calculator", "calc"],
+    "paint": ["paint", "mspaint"],
+    "terminal": ["terminal", "powershell", "command prompt", "cmd.exe"],
+    "cmd": ["command prompt", "cmd.exe"],
+    "powershell": ["powershell", "terminal"],
+    "settings": ["settings"],
+    "task manager": ["task manager", "taskmgr"],
+    "taskmgr": ["task manager", "taskmgr"],
+    "spotify": ["spotify"],
+    "whatsapp": ["whatsapp"],
+    "telegram": ["telegram"],
+    "discord": ["discord"],
+    "slack": ["slack"],
+    "teams": ["teams"],
+    "code": ["visual studio code", "vscode"],
+    "vscode": ["visual studio code", "vscode"],
+    "word": ["word"],
+    "excel": ["excel"],
+    "powerpoint": ["powerpoint"],
+    "obs": ["obs "],
+    "steam": ["steam"],
+    "explorer": ["file explorer"],
+    "files": ["file explorer"],
+}
+
 
 # --- Launch & Focus ---
 
@@ -138,6 +264,7 @@ def launch_via_windows_search(app_name: str, **kwargs) -> Dict[str, Any]:
     Universally finds any installed app (e.g. Figma, Photoshop, Steam, CapCut, Blender, Sticky Notes).
     """
     try:
+        pyautogui.FAILSAFE = False
         clean_name = str(app_name).strip()
         if not clean_name:
             return {"success": False, "error": "No app name provided"}
@@ -164,15 +291,18 @@ def launch_via_windows_search(app_name: str, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallback: bool = True) -> Dict[str, Any]:
+def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_fallback: bool = True, **kwargs) -> Dict[str, Any]:
     """
     Intelligently launch an application or web app:
+    - If application window is ALREADY OPEN, brings it to foreground (avoids duplicates).
     - Web apps / URLs: Opened directly in default web browser.
     - Native apps / URI schemes: Launched via system protocol or executable.
     - Unmapped / Store apps: Launched via Windows Search (Win + S) fallback.
     """
     try:
-        raw_name = app_name_or_path.strip()
+        raw_name = (app_name_or_path or kwargs.get("app_name") or kwargs.get("app") or kwargs.get("name") or kwargs.get("application") or "").strip()
+        if not raw_name:
+            return {"success": False, "error": "No application name or path provided to launch_app."}
         clean_name = raw_name.lower()
 
         # Critical Safety Gate: Block disguised shutdown/restart/format commands
@@ -184,6 +314,32 @@ def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallba
                         "requires_confirmation": True,
                         "action": "destructive_command",
                         "message": f"CRITICAL ACTION: The command '{app_name_or_path}' attempts a critical system action. Explicit user confirmation is required."
+                    }
+
+        # Check if caller explicitly requested a new window or instance
+        is_new_requested = (
+            kwargs.get("new_window")
+            or kwargs.get("new_instance")
+            or "new " in clean_name
+            or "another " in clean_name
+        )
+
+        # 0. App Idempotency Gate: If app window is ALREADY OPEN on desktop, focus it instead of spawning duplicates!
+        if not is_new_requested and not clean_name.startswith("http://") and not clean_name.startswith("https://") and clean_name not in WEB_APP_URLS:
+            ensure_interactive_desktop()
+            title_keywords = APP_WINDOW_TITLE_KEYWORDS.get(clean_name, [clean_name])
+            for kw in title_keywords:
+                existing_win = _find_window(kw)
+                if existing_win:
+                    win_title = existing_win.title
+                    logger.info(f"App '{clean_name}' is already running with window '{win_title}'. Bringing to foreground.")
+                    focus_window(kw)
+                    return {
+                        "success": True,
+                        "message": f"Switched to existing '{win_title}' window",
+                        "target": clean_name,
+                        "action": "focused",
+                        "title": win_title
                     }
 
         # 1. Web App & URL Detection
@@ -202,19 +358,40 @@ def launch_app(app_name_or_path: str, confirmed: bool = False, use_search_fallba
             os.startfile(target_url)
             return {"success": True, "message": f"Opened web URL: {target_url}", "target": target_url, "type": "web_url"}
 
+        # 1b. Modern Windows 11 Packaged App (AUMID) Launching
+        if clean_name in WINDOWS_PACKAGE_AUMIDS:
+            aumid = WINDOWS_PACKAGE_AUMIDS[clean_name]
+            logger.info(f"Launching Windows 11 packaged app '{clean_name}' via '{aumid}'")
+            try:
+                os.startfile(aumid)
+                _wait_and_focus_window(clean_name)
+                return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": aumid, "type": "native_app"}
+            except Exception as aumid_err:
+                logger.warning(f"AUMID launch failed for '{clean_name}': {aumid_err}, falling back to alias")
+
         # 2. Known Windows App Aliases & URI Schemes
         if clean_name in APP_ALIASES:
             target = APP_ALIASES[clean_name]
             logger.info(f"Launching alias '{clean_name}' -> '{target}'")
-            if target.endswith(":") or target.startswith("http"):
+            try:
                 os.startfile(target)
-            else:
-                subprocess.Popen(target, shell=True)
+            except Exception as e:
+                logger.warning(f"os.startfile failed for '{target}': {e}, using shell start")
+                try:
+                    subprocess.Popen(['powershell.exe', '-NoProfile', '-WindowStyle', 'Normal', '-Command', f'Start-Process "{target}"'])
+                except Exception:
+                    subprocess.Popen(target, shell=True)
+            _wait_and_focus_window(clean_name)
             return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": target, "type": "native_app"}
 
         # 3. Direct executable path or system command
         if os.path.exists(raw_name) or raw_name.endswith(".exe") or raw_name.endswith(".bat") or raw_name.endswith(".cmd"):
-            subprocess.Popen(f'"{raw_name}"', shell=True)
+            try:
+                os.startfile(raw_name)
+            except Exception as e:
+                logger.warning(f"os.startfile failed for '{raw_name}': {e}, using shell start")
+                subprocess.Popen(f'start "" "{raw_name}"', shell=True)
+            _wait_and_focus_window(clean_name)
             return {"success": True, "message": f"Launched executable '{raw_name}'", "target": raw_name, "type": "executable"}
 
         # 4. Universal Windows Start Search (Win + S) fallback for unmapped apps
@@ -504,20 +681,48 @@ def open_file_with_app(file_path: str, app_name_or_path: str) -> Dict[str, Any]:
 def list_windows() -> Dict[str, Any]:
     """Enumerate all open, visible Windows with titles and geometry."""
     try:
-        import pygetwindow as gw
         windows = []
-        for w in gw.getAllWindows():
-            if w.title and w.visible and w.width > 50 and w.height > 50:
+        raw_windows = []
+        try:
+            import pygetwindow as gw
+            raw_windows = gw.getAllWindows()
+        except Exception as gw_err:
+            logger.debug(f"pygetwindow.getAllWindows failed ({gw_err}); using win32gui fallback")
+            try:
+                import win32gui
+                def _enum_cb(hwnd, extra):
+                    if win32gui.IsWindowVisible(hwnd):
+                        title = win32gui.GetWindowText(hwnd)
+                        if title and len(title.strip()) > 0:
+                            extra.append(_PyGetWindowAdapter(hwnd))
+                    return True
+                win32gui.EnumWindows(_enum_cb, raw_windows)
+            except Exception:
+                pass
+
+        for w in raw_windows:
+            try:
+                title = getattr(w, "title", None)
+                if not title:
+                    continue
+                if not getattr(w, "visible", True):
+                    continue
+                width = getattr(w, "width", 100)
+                height = getattr(w, "height", 100)
+                if width <= 50 or height <= 50:
+                    continue
                 windows.append({
-                    "title": w.title,
-                    "x": w.left,
-                    "y": w.top,
-                    "width": w.width,
-                    "height": w.height,
-                    "is_active": w.isActive,
-                    "is_minimized": w.isMinimized,
-                    "is_maximized": w.isMaximized
+                    "title": title,
+                    "x": getattr(w, "left", 0),
+                    "y": getattr(w, "top", 0),
+                    "width": width,
+                    "height": height,
+                    "is_active": getattr(w, "isActive", False),
+                    "is_minimized": getattr(w, "isMinimized", False),
+                    "is_maximized": getattr(w, "isMaximized", False)
                 })
+            except Exception:
+                continue
 
         return {"success": True, "count": len(windows), "windows": windows}
     except Exception as e:
@@ -525,28 +730,202 @@ def list_windows() -> Dict[str, Any]:
         return {"success": False, "error": str(e), "windows": []}
 
 
+_LAST_MINIMIZED_HWND: Optional[int] = None
+
+
+class _PyGetWindowAdapter:
+    """Lightweight adapter wrapping a Win32 HWND with the pygetwindow interface."""
+    def __init__(self, hwnd: int):
+        import win32gui
+        self._hWnd = hwnd
+        self.title = win32gui.GetWindowText(hwnd) or ""
+
+    @property
+    def isMinimized(self) -> bool:
+        import win32gui
+        return bool(win32gui.IsIconic(self._hWnd))
+
+    @property
+    def isMaximized(self) -> bool:
+        import win32gui, win32con
+        placement = win32gui.GetWindowPlacement(self._hWnd)
+        return bool(placement[1] == win32con.SW_SHOWMAXIMIZED)
+
+    @property
+    def visible(self) -> bool:
+        import win32gui
+        return bool(win32gui.IsWindowVisible(self._hWnd))
+
+    def restore(self):
+        import win32gui, win32con
+        win32gui.ShowWindow(self._hWnd, win32con.SW_RESTORE)
+        force_foreground_window(self._hWnd)
+
+    def maximize(self):
+        import win32gui, win32con
+        win32gui.ShowWindow(self._hWnd, win32con.SW_MAXIMIZE)
+        force_foreground_window(self._hWnd)
+
+    def minimize(self):
+        import win32gui, win32con
+        win32gui.ShowWindow(self._hWnd, win32con.SW_MINIMIZE)
+
+    def activate(self):
+        force_foreground_window(self._hWnd)
+
+    def close(self):
+        import win32gui, win32con
+        win32gui.PostMessage(self._hWnd, win32con.WM_CLOSE, 0, 0)
+
+    def __repr__(self):
+        return f"<Win32WindowAdapter hwnd={self._hWnd} title={self.title!r}>"
+
+
+def _wait_and_focus_window(clean_name: str, timeout_seconds: float = 1.8) -> bool:
+    """Poll for a newly spawned application window and bring it forcefully to foreground."""
+    import time
+    t0 = time.time()
+    title_keywords = APP_WINDOW_TITLE_KEYWORDS.get(clean_name, [clean_name])
+    while time.time() - t0 < timeout_seconds:
+        for kw in title_keywords:
+            win = _find_window(kw)
+            if win:
+                hwnd = getattr(win, "_hWnd", None)
+                if hwnd:
+                    force_foreground_window(hwnd)
+                try:
+                    win.activate()
+                except Exception:
+                    pass
+                return True
+        time.sleep(0.08)
+    return False
+
+
 def _find_window(title_keyword: str):
-    """Helper to find top matching pygetwindow object."""
+    """Helper to find top matching window object on interactive desktop (pygetwindow + Win32 fallback)."""
     try:
-        import pygetwindow as gw
-        clean_kw = title_keyword.lower().strip()
-        matching = [w for w in gw.getAllWindows() if clean_kw in w.title.lower() and (w.visible or w.isMinimized)]
-        return matching[0] if matching else None
+        ensure_interactive_desktop()
+        clean_kw = (title_keyword or "").lower().strip()
+
+        # Special handling for 'active' / 'current' / 'this' / 'it' / empty
+        if clean_kw in ("active", "current", "this", "it", "", "none"):
+            try:
+                import pygetwindow as gw
+                act = gw.getActiveWindow()
+                if act and act.title and not any(ign in (act.title or "").lower() for ign in ("program manager", "taskbar", "hud")):
+                    return act
+            except Exception:
+                pass
+
+            if os.name == "nt":
+                import win32gui
+                hwnd = win32gui.GetForegroundWindow()
+                if hwnd and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd):
+                    t = (win32gui.GetWindowText(hwnd) or "").strip()
+                    if t and not any(ign in t.lower() for ign in ("program manager", "taskbar", "hud")):
+                        return _PyGetWindowAdapter(hwnd)
+
+                # Fallback: top application window in Z-order
+                candidates = []
+                def enum_active_cb(h, _):
+                    if win32gui.IsWindow(h):
+                        t = (win32gui.GetWindowText(h) or "").strip()
+                        if t and not any(ign in t.lower() for ign in ("program manager", "taskbar", "system tray", "status bar", "menu", "context")):
+                            if win32gui.IsWindowVisible(h) or win32gui.IsIconic(h):
+                                candidates.append(h)
+                    return True
+                win32gui.EnumWindows(enum_active_cb, None)
+                if candidates:
+                    return _PyGetWindowAdapter(candidates[0])
+            return None
+
+        # 1. First attempt via pygetwindow
+        try:
+            import pygetwindow as gw
+            matching = [w for w in gw.getAllWindows() if clean_kw in (w.title or "").lower() and (w.visible or w.isMinimized)]
+            if matching:
+                return matching[0]
+        except Exception:
+            pass
+
+        # 2. Robust Win32 API fallback (immune to pygetwindow 64-bit enum issues)
+        if os.name == "nt":
+            import win32gui, win32process
+            found_hwnds = []
+
+            def enum_cb(h, _):
+                t = (win32gui.GetWindowText(h) or "").strip()
+                if not t:
+                    return True
+                t_lower = t.lower()
+                if clean_kw in t_lower:
+                    found_hwnds.append(h)
+                    return False  # Stop early on first exact title match
+                return True
+
+            win32gui.EnumWindows(enum_cb, None)
+            if found_hwnds:
+                return _PyGetWindowAdapter(found_hwnds[0])
+
+        return None
     except Exception:
         return None
+
+
+def _find_all_windows(title_keyword: str) -> List[Any]:
+    """Helper to find all matching window objects on interactive desktop."""
+    try:
+        ensure_interactive_desktop()
+        clean_kw = title_keyword.lower().strip()
+        results = []
+
+        try:
+            import pygetwindow as gw
+            results = [w for w in gw.getAllWindows() if clean_kw in (w.title or "").lower() and (w.visible or w.isMinimized)]
+            if results:
+                return results
+        except Exception:
+            pass
+
+        if os.name == "nt":
+            import win32gui
+            hwnds = []
+
+            def enum_cb(h, _):
+                t = (win32gui.GetWindowText(h) or "").strip()
+                if t and clean_kw in t.lower() and (win32gui.IsWindowVisible(h) or win32gui.IsIconic(h)):
+                    hwnds.append(h)
+                return True
+
+            win32gui.EnumWindows(enum_cb, None)
+            return [_PyGetWindowAdapter(h) for h in hwnds]
+
+        return []
+    except Exception:
+        return []
 
 
 def focus_window(title_keyword: str, **kwargs) -> Dict[str, Any]:
     """Find and bring an open window to the foreground by title keyword."""
     try:
+        ensure_interactive_desktop()
         kw = title_keyword if title_keyword is not None else kwargs.get("name", kwargs.get("app_name", ""))
         target = _find_window(str(kw))
         if not target:
             return {"success": False, "error": f"No open window found matching '{kw}'"}
 
+        target_hwnd = getattr(target, "_hWnd", None)
         if target.isMinimized:
             target.restore()
-        target.activate()
+        try:
+            target.activate()
+        except Exception:
+            if target_hwnd:
+                force_foreground_window(target_hwnd)
+
+        if target_hwnd:
+            force_foreground_window(target_hwnd)
 
         return {"success": True, "message": f"Focused window: '{target.title}'", "title": target.title}
     except Exception as e:
@@ -560,16 +939,53 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
     Routes web services/URLs to close_browser_tab.
     """
     try:
+        ensure_interactive_desktop()
         kw = title_keyword if title_keyword is not None else kwargs.get("app_name", kwargs.get("name", kwargs.get("title", "active")))
         clean_kw = str(kw).strip().lower() if kw else "active"
 
-        # 0. If keyword is a web service, website domain, or URL, route to close_browser_tab
+        # 0a. DETERMINISTIC BROWSER-EXECUTABLE PROTECTION.
+        # If the caller names a browser *process/app* directly (e.g. app_name="chrome"),
+        # refuse wholesale termination up-front — before any window search — so behaviour
+        # is identical regardless of whether a browser window happens to be open. To close
+        # a specific site/tab, callers should target the site name (routed to close_browser_tab).
+        _browser_exes = {"chrome", "chrome.exe", "msedge", "msedge.exe", "edge", "brave", "brave.exe",
+                         "firefox", "firefox.exe", "opera", "opera.exe", "vivaldi", "vivaldi.exe"}
+        _named_app = str(kwargs.get("app_name") or kwargs.get("name") or "").strip().lower()
+        if _named_app in _browser_exes or (title_keyword is None and clean_kw in _browser_exes):
+            logger.warning(f"[close_window] Refused to terminate browser process '{clean_kw}'.")
+            return {
+                "success": False,
+                "error": f"Refused to terminate browser process '{clean_kw}'. Use close_browser_tab to close specific tabs."
+            }
+
+        # 0b. If keyword is a web service, website domain, or URL, route to close_browser_tab
         if is_web_service_or_url(clean_kw):
             logger.info(f"[close_window] Target '{clean_kw}' is a web service/URL. Routing to close_browser_tab.")
             return close_browser_tab(title_or_url=clean_kw)
 
         # 1. If keyword is 'active', 'current', 'this', 'it', or empty, close active foreground window via Alt+F4
         if clean_kw in ("active", "current", "this", "it", "", "none"):
+            # Test safety: Never press Alt+F4 during pytest runs!
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                logger.info("[close_window] In test environment (PYTEST_CURRENT_TEST); skipping real Alt+F4.")
+                return {"success": True, "message": "Simulated close active window in test mode."}
+
+            try:
+                if gw:
+                    active_w = gw.getActiveWindow()
+                    if active_w:
+                        a_title = (active_w.title or "").lower()
+                        is_hud = any(hud_kw in a_title for hud_kw in ("friday hud", "friday assistant", "friday desktop", "127.0.0.1:8080", "localhost:8080", "127.0.0.1:8000", "localhost:8000")) or a_title.strip() == "friday"
+                        is_ide = any(ide_kw in a_title for ide_kw in ("antigravity", "visual studio", "vscode", "pycharm", "cursor", "sublime", "notepad++"))
+                        if is_hud or is_ide:
+                            target_type = "FRIDAY Assistant interface" if is_hud else "code editor / development window"
+                            logger.warning(f"[close_window] Refused to close active window because it is {target_type}: '{active_w.title}'")
+                            return {
+                                "success": False,
+                                "error": f"Active window '{active_w.title}' is a protected {target_type}. Refused to close via Alt+F4."
+                            }
+            except Exception:
+                pass
             pyautogui.hotkey("alt", "f4")
             return {"success": True, "message": "Closed active foreground window."}
 
@@ -595,20 +1011,34 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
             else:
                 return {"success": True, "message": "No open File Explorer windows were found to close."}
 
-        # 3. Search via pygetwindow matching title
-        target = _find_window(clean_kw)
-        if target:
-            title = target.title
-            t_low = title.lower()
-            is_browser_win = any(b in t_low for b in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"))
-            if is_browser_win and clean_kw not in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"):
-                logger.info(f"[close_window] Window '{title}' is a browser and matches '{clean_kw}'. Routing to close_browser_tab.")
-                return close_browser_tab(title_or_url=clean_kw)
-            try:
-                target.close()
-                return {"success": True, "message": f"Closed window: '{title}'"}
-            except Exception:
-                pass
+        # 3. Search via pygetwindow matching title and close all instances gracefully
+        keywords_to_check = APP_WINDOW_TITLE_KEYWORDS.get(clean_kw, [clean_kw])
+        closed_windows = []
+        for kw_check in keywords_to_check:
+            matching_wins = _find_all_windows(kw_check)
+            for target in matching_wins:
+                title = target.title
+                t_low = (title or "").lower()
+                is_browser_win = any(b in t_low for b in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"))
+                if is_browser_win and clean_kw not in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"):
+                    logger.info(f"[close_window] Window '{title}' is a browser and matches '{clean_kw}'. Routing to close_browser_tab.")
+                    return close_browser_tab(title_or_url=clean_kw)
+                try:
+                    target_hwnd = getattr(target, "_hWnd", None)
+                    target.close()
+                    closed_windows.append(title)
+                except Exception as e:
+                    if target_hwnd:
+                        try:
+                            import win32gui, win32con
+                            win32gui.PostMessage(target_hwnd, win32con.WM_CLOSE, 0, 0)
+                            closed_windows.append(title)
+                        except Exception:
+                            pass
+
+        if closed_windows:
+            time.sleep(0.3)
+            return {"success": True, "message": f"Closed {len(closed_windows)} window(s) matching '{clean_kw}'."}
 
         # 4. Search via COM Shell.Application for any specific folder location matching keyword
         try:
@@ -638,14 +1068,21 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
             }
 
         if not any(bad in clean_exe for bad in ("system", "svchost", "csrss", "winlogon", "lsass", "smss")):
+            candidate_names = set(APP_PROCESS_CANDIDATES.get(clean_kw, []))
+            if not clean_exe.endswith(":"):
+                candidate_names.add(clean_exe)
+                candidate_names.add(f"{clean_exe}.exe")
+
             matched_procs = []
             for p in psutil.process_iter(['pid', 'name']):
                 try:
                     pname = p.info['name'].lower()
-                    if (clean_exe in pname or clean_kw in pname) and pname not in ("explorer.exe", "svchost.exe", "system"):
-                        # Double check browser protection
-                        if any(b in pname for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
-                            continue
+                    if pname in ("explorer.exe", "svchost.exe", "system"):
+                        continue
+                    # Double check browser protection
+                    if any(b in pname for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
+                        continue
+                    if any(c in pname for c in candidate_names) or (len(clean_kw) >= 4 and clean_kw in pname):
                         matched_procs.append(p)
                 except Exception:
                     pass
@@ -656,14 +1093,47 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
                     try:
                         pname = p.name()
                         p.terminate()
-                        closed_names.append(pname)
-                    except Exception:
-                        pass
+                        try:
+                            p.wait(timeout=0.6)
+                        except Exception:
+                            pass
+                        if p.is_running():
+                            import subprocess
+                            subprocess.run(["taskkill", "/F", "/PID", str(p.pid)], capture_output=True, text=True)
+                            try:
+                                p.wait(timeout=0.4)
+                            except Exception:
+                                pass
+                        if not p.is_running():
+                            closed_names.append(pname)
+                        else:
+                            logger.warning(f"[close_window] Process {pname} (PID {p.pid}) is still running despite termination attempts.")
+                    except Exception as ex:
+                        logger.debug(f"[close_window] Error terminating PID {p.pid}: {ex}")
+
                 if closed_names:
                     return {"success": True, "message": f"Closed application: {', '.join(set(closed_names))}"}
+                else:
+                    return {
+                        "success": False,
+                        "error": f"Found process for '{clean_kw}' but could not terminate it (administrative privileges required or access was denied)."
+                    }
 
         # 6. Fallback: ONLY close active window if keyword was explicitly generic ('active', 'current', 'this', 'it')
         if clean_kw in ("active", "current", "this", "it", "none"):
+            try:
+                if gw:
+                    active_w = gw.getActiveWindow()
+                    if active_w:
+                        a_title = (active_w.title or "").lower()
+                        if any(hud_kw in a_title for hud_kw in ("friday", "127.0.0.1:8080", "localhost:8080", "127.0.0.1:8000", "localhost:8000")):
+                            logger.warning(f"[close_window] Refused to close active window fallback because it is FRIDAY HUD: '{active_w.title}'")
+                            return {
+                                "success": False,
+                                "error": f"Active window '{active_w.title}' is the FRIDAY Assistant interface. Refused to close assistant window."
+                            }
+            except Exception:
+                pass
             pyautogui.hotkey("alt", "f4")
             return {"success": True, "message": "Closed active foreground window."}
 
@@ -679,11 +1149,29 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
 # --- Window Geometry & Snapping ---
 
 def maximize_window(title_keyword: str) -> Dict[str, Any]:
-    """Maximize a window matching title keyword."""
+    """Maximize a window matching title keyword, or active/recently minimized window."""
+    global _LAST_MINIMIZED_HWND
     try:
-        target = _find_window(title_keyword)
+        ensure_interactive_desktop()
+        clean_kw = (title_keyword or "").lower().strip()
+        target = None
+
+        # If user says "maximize" / "maximize window" without a specific app, and a window was recently minimized
+        if clean_kw in ("active", "current", "this", "it", "", "none"):
+            if _LAST_MINIMIZED_HWND and os.name == "nt":
+                import win32gui
+                if win32gui.IsWindow(_LAST_MINIMIZED_HWND) and win32gui.IsIconic(_LAST_MINIMIZED_HWND):
+                    target = _PyGetWindowAdapter(_LAST_MINIMIZED_HWND)
+                    _LAST_MINIMIZED_HWND = None
+
+        if not target:
+            target = _find_window(title_keyword)
+
         if not target:
             return {"success": False, "error": f"Window '{title_keyword}' not found"}
+
+        if target.isMinimized:
+            target.restore()
         target.maximize()
         return {"success": True, "message": f"Maximized window '{target.title}'"}
     except Exception as e:
@@ -692,11 +1180,14 @@ def maximize_window(title_keyword: str) -> Dict[str, Any]:
 
 def minimize_window(title_keyword: str) -> Dict[str, Any]:
     """Minimize a window matching title keyword."""
+    global _LAST_MINIMIZED_HWND
     try:
+        ensure_interactive_desktop()
         target = _find_window(title_keyword)
         if not target:
             return {"success": False, "error": f"Window '{title_keyword}' not found"}
         target.minimize()
+        _LAST_MINIMIZED_HWND = getattr(target, "_hWnd", None)
         return {"success": True, "message": f"Minimized window '{target.title}'"}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -704,8 +1195,22 @@ def minimize_window(title_keyword: str) -> Dict[str, Any]:
 
 def restore_window(title_keyword: str) -> Dict[str, Any]:
     """Restore a minimized or maximized window matching title keyword."""
+    global _LAST_MINIMIZED_HWND
     try:
-        target = _find_window(title_keyword)
+        ensure_interactive_desktop()
+        clean_kw = (title_keyword or "").lower().strip()
+        target = None
+
+        if clean_kw in ("active", "current", "this", "it", "", "none"):
+            if _LAST_MINIMIZED_HWND and os.name == "nt":
+                import win32gui
+                if win32gui.IsWindow(_LAST_MINIMIZED_HWND) and win32gui.IsIconic(_LAST_MINIMIZED_HWND):
+                    target = _PyGetWindowAdapter(_LAST_MINIMIZED_HWND)
+                    _LAST_MINIMIZED_HWND = None
+
+        if not target:
+            target = _find_window(title_keyword)
+
         if not target:
             return {"success": False, "error": f"Window '{title_keyword}' not found"}
         target.restore()
@@ -1224,18 +1729,20 @@ def register_app_tools(bridge: Any) -> None:
     """Register application and window management tools into MCP bridge."""
     bridge.register_manual_tool(
         name="launch_app",
-        description="Launch an application by name (notepad, calc, chrome, vscode, spotify, youtube) or executable path",
+        description="Primary method to launch a desktop application or open a browser URL by common alias (notepad, calc, chrome, vscode, spotify, youtube) or direct executable path. Prefer this for opening any standard application or website.",
         input_schema={
             "type": "object",
-            "properties": {"app_name_or_path": {"type": "string"}},
-            "required": ["app_name_or_path"]
+            "properties": {
+                "app_name": {"type": "string", "description": "Application name or alias (notepad, calc, chrome, vscode, whatsapp) or path"},
+                "app_name_or_path": {"type": "string", "description": "Application name or executable path"}
+            }
         },
         handler=launch_app,
         server_name="apps"
     )
     bridge.register_manual_tool(
         name="launch_via_windows_search",
-        description="Search and launch any Windows desktop app or Store app via Windows Search shortcut (Win + S)",
+        description="Secondary/fallback method: Search and launch an installed Windows Store app or unlisted executable via Windows Start Search (Win + S). Use ONLY when launch_app fails or for Windows Store (UWP) apps without a known executable path.",
         input_schema={
             "type": "object",
             "properties": {"app_name": {"type": "string", "description": "Name of the app to search and launch"}},
@@ -1284,12 +1791,12 @@ def register_app_tools(bridge: Any) -> None:
     )
     bridge.register_manual_tool(
         name="open_file_with_app",
-        description="Open a file using a specific application",
+        description="Open a specific existing file on disk using a chosen application program (e.g. open a document with Word, or code with VS Code). Requires an existing file_path; do NOT use this to just launch an application alone.",
         input_schema={
             "type": "object",
             "properties": {
-                "file_path": {"type": "string"},
-                "app_name_or_path": {"type": "string"}
+                "file_path": {"type": "string", "description": "Path to the existing file on disk"},
+                "app_name_or_path": {"type": "string", "description": "Application name or executable path to open file with"}
             },
             "required": ["file_path", "app_name_or_path"]
         },

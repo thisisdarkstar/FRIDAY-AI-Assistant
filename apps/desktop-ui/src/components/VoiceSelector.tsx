@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Volume2, ChevronDown, Check, Sparkles, Mic, Globe } from 'lucide-react';
+import { apiPost } from '../api';
 
 export interface VoiceOption {
   id: string;
@@ -74,12 +75,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
       if (onSelectVoice) {
         onSelectVoice(voiceId);
       }
-      const apiBase = getApiBase();
-      await fetch(`${apiBase}/api/tts/voice/switch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice_id: voiceId }),
-      });
+      await apiPost('/api/tts/voice/switch', { voice_id: voiceId });
       setIsOpen(false);
     } catch (err) {
       console.error('Error switching voice:', err);

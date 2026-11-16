@@ -51,7 +51,7 @@ def read_file(path: str, start_line: int = 1, end_line: Optional[int] = None) ->
         return {"success": False, "error": str(e)}
 
 
-def write_file(path: str, content: str, overwrite: bool = True) -> Dict[str, Any]:
+def write_file(path: str, content: str, overwrite: bool = False, confirmed: bool = False, **kwargs) -> Dict[str, Any]:
     """Write or overwrite text content to a specified file path."""
     try:
         norm_path = os.path.abspath(os.path.expanduser(path))
@@ -59,21 +59,22 @@ def write_file(path: str, content: str, overwrite: bool = True) -> Dict[str, Any
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
 
-        if os.path.exists(norm_path) and not overwrite:
-            return {"success": False, "error": f"File already exists and overwrite is False: {path}"}
+        if os.path.exists(norm_path) and not overwrite and not confirmed:
+            return {"success": False, "verified": False, "error": f"File already exists and overwrite is False: {path}"}
 
         with open(norm_path, "w", encoding="utf-8") as f:
             f.write(content)
 
         return {
             "success": True,
+            "verified": True,
             "path": norm_path,
             "bytes_written": len(content.encode("utf-8")),
             "message": f"Successfully written to {path}"
         }
     except Exception as e:
         logger.error(f"Error writing file {path}: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "verified": False, "error": str(e)}
 
 
 def list_directory(path: str = ".", recursive: bool = False, max_items: int = 50) -> Dict[str, Any]:
@@ -470,6 +471,107 @@ def download_file(url: str, destination: Optional[str] = None, filename: Optiona
         return {"success": False, "error": str(e), "url": url}
 
 
+DEFAULT_FILE_CATEGORIES: Dict[str, List[str]] = {
+    "Documents": [".pdf", ".docx", ".doc", ".txt", ".rtf", ".xlsx", ".xls", ".pptx", ".ppt", ".csv", ".odt"],
+    "Images": [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".webp", ".ico", ".tiff", ".psd"],
+    "Audio": [".mp3", ".wav", ".flac", ".aac", ".ogg", ".m4a", ".wma"],
+    "Video": [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".flv", ".m4v"],
+    "Archives": [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"],
+    "Installers": [".exe", ".msi", ".dmg", ".pkg", ".deb", ".iso"],
+    "Code": [".py", ".js", ".ts", ".html", ".css", ".json", ".yml", ".yaml", ".xml", ".sh", ".bat", ".ps1", ".c", ".cpp", ".java", ".rs"]
+}
+
+
+def organize_directory_by_type(
+    directory_path: str = "~/Downloads",
+    simulate: bool = False,
+    categories: Optional[Dict[str, List[str]]] = None,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Organize files in a directory (e.g. ~/Downloads or ~/Desktop) into categorized subfolders by extension.
+    Categories default to: Documents, Images, Audio, Video, Archives, Installers, Code.
+    Skips subdirectories, hidden files, and already organized folders.
+    """
+    target_dir = os.path.abspath(os.path.expanduser(directory_path))
+    if not os.path.exists(target_dir):
+        return {
+            "success": False,
+            "verified": False,
+            "error": f"Directory not found: {directory_path}",
+            "error_code": "DIRECTORY_NOT_FOUND"
+        }
+    if not os.path.isdir(target_dir):
+        return {
+            "success": False,
+            "verified": False,
+            "error": f"Path is not a directory: {directory_path}",
+            "error_code": "NOT_A_DIRECTORY"
+        }
+
+    cat_map = categories or DEFAULT_FILE_CATEGORIES
+    # Invert mapping: ext -> category
+    ext_to_cat: Dict[str, str] = {}
+    for cat_name, ext_list in cat_map.items():
+        for ext in ext_list:
+            clean_ext = ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+            ext_to_cat[clean_ext] = cat_name
+
+    moves = []
+    created_categories = set()
+
+    try:
+        items = os.listdir(target_dir)
+        for item in items:
+            src_path = os.path.join(target_dir, item)
+            # Skip folders, hidden files, and system files
+            if os.path.isdir(src_path) or item.startswith("."):
+                continue
+
+            _, ext = os.path.splitext(item)
+            ext_lower = ext.lower()
+            cat = ext_to_cat.get(ext_lower, "Other")
+
+            dest_folder = os.path.join(target_dir, cat)
+            dest_path = os.path.join(dest_folder, item)
+
+            # Avoid collision
+            if os.path.exists(dest_path) and os.path.abspath(src_path) != os.path.abspath(dest_path):
+                base_name, f_ext = os.path.splitext(item)
+                counter = 1
+                while os.path.exists(os.path.join(dest_folder, f"{base_name}_{counter}{f_ext}")):
+                    counter += 1
+                dest_path = os.path.join(dest_folder, f"{base_name}_{counter}{f_ext}")
+
+            moves.append({
+                "file": item,
+                "category": cat,
+                "source": src_path,
+                "destination": dest_path
+            })
+            created_categories.add(cat)
+
+            if not simulate:
+                os.makedirs(dest_folder, exist_ok=True)
+                shutil.move(src_path, dest_path)
+
+        action_label = "Simulated organizing" if simulate else "Successfully organized"
+        return {
+            "success": True,
+            "verified": True,
+            "directory": target_dir,
+            "files_organized": len(moves),
+            "simulated": simulate,
+            "categories": sorted(list(created_categories)),
+            "moves": moves,
+            "data": {"count": len(moves), "simulated": simulate, "categories": sorted(list(created_categories))},
+            "message": f"{action_label} {len(moves)} file(s) into {len(created_categories)} categories in '{directory_path}'"
+        }
+    except Exception as e:
+        logger.error(f"Error organizing directory {directory_path}: {e}")
+        return {"success": False, "verified": False, "error": str(e), "error_code": "ORGANIZE_ERROR"}
+
+
 def register_file_tools(bridge: Any) -> None:
     """Register all file management tools into the MCP bridge."""
     bridge.register_manual_tool(
@@ -490,13 +592,14 @@ def register_file_tools(bridge: Any) -> None:
 
     bridge.register_manual_tool(
         name="write_file",
-        description="Write text content to a file",
+        description="Write text content to a file. Does not overwrite existing files unless confirmed=True or overwrite=True.",
         input_schema={
             "type": "object",
             "properties": {
-                "path": {"type": "string"},
-                "content": {"type": "string"},
-                "overwrite": {"type": "boolean", "default": True}
+                "path": {"type": "string", "description": "Destination file path"},
+                "content": {"type": "string", "description": "Text content to write"},
+                "overwrite": {"type": "boolean", "default": False, "description": "Whether to overwrite if file exists (default False)"},
+                "confirmed": {"type": "boolean", "default": False, "description": "Explicit confirmation to overwrite existing file"}
             },
             "required": ["path", "content"]
         },
@@ -722,5 +825,19 @@ def register_file_tools(bridge: Any) -> None:
             "required": ["url"]
         },
         handler=download_file,
+        server_name="files"
+    )
+
+    bridge.register_manual_tool(
+        name="organize_directory_by_type",
+        description="Organize files in a directory (like Downloads or Desktop) into categorized subfolders by file type (Documents, Images, Audio, Video, Archives, Installers, Code)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "directory_path": {"type": "string", "default": "~/Downloads", "description": "Directory to clean and categorize"},
+                "simulate": {"type": "boolean", "default": False, "description": "Preview proposed folder organization without moving files"}
+            }
+        },
+        handler=organize_directory_by_type,
         server_name="files"
     )

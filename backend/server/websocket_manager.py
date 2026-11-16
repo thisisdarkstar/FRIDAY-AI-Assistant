@@ -31,8 +31,9 @@ class WebSocketManager:
         logger.info(f"WebSocket disconnected. Total active: {len(self.active_connections)}")
 
     async def broadcast(self, event_type: str, data: Dict[str, Any]) -> None:
-        """Broadcast a structured JSON event to all connected clients."""
+        """Broadcast a structured versioned JSON event to all connected clients."""
         payload = {
+            "v": 1,
             "type": event_type,
             "data": data,
         }
@@ -48,8 +49,8 @@ class WebSocketManager:
                 self.active_connections.discard(dead)
 
     async def send_to(self, websocket: WebSocket, event_type: str, data: Dict[str, Any]) -> None:
-        """Send an event to a specific client."""
-        payload = {"type": event_type, "data": data}
+        """Send a versioned event to a specific client."""
+        payload = {"v": 1, "type": event_type, "data": data}
         try:
             await websocket.send_text(json.dumps(payload))
         except Exception as e:

@@ -132,9 +132,52 @@ class ToolContractRegistry:
         self._contracts[contract.tool_name] = contract
         logger.debug(f"[ToolRegistry] Registered contract for tool: {contract.tool_name}")
 
-    def get(self, tool_name: str) -> Optional[SemanticToolContract]:
-        """Retrieve contract for a specific tool."""
-        return self._contracts.get(tool_name)
+    def get(self, tool_name: str, bridge: Optional[Any] = None) -> Optional[SemanticToolContract]:
+        """Retrieve contract for a specific tool, dynamically resolving from catalog if needed."""
+        if tool_name in self._contracts:
+            return self._contracts.get(tool_name)
+
+        # 1. Check tools/contracts.py
+        try:
+            from backend.tools.contracts import TOOL_CONTRACTS
+            if tool_name in TOOL_CONTRACTS:
+                tc = TOOL_CONTRACTS[tool_name]
+                contract = SemanticToolContract(
+                    tool_name=tc.name,
+                    description=tc.description,
+                    environment=ActionEnvironment.DESKTOP,
+                    risk_level=RiskLevel.LOW,
+                    required_parameters=[],
+                    parameter_schema={},
+                )
+                self.register(contract)
+                return contract
+        except Exception:
+            pass
+
+        # 2. Check bridge tools (e.g. MCP bridge)
+        try:
+            from backend.tools.mcp_bridge import mcp_bridge
+            active_bridge = bridge or mcp_bridge
+            if active_bridge and hasattr(active_bridge, "tools") and tool_name in active_bridge.tools:
+                tool_def = active_bridge.tools[tool_name]
+                schema = getattr(tool_def, "input_schema", {}) or {}
+                required = schema.get("required", []) if isinstance(schema, dict) else []
+                props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+                contract = SemanticToolContract(
+                    tool_name=tool_name,
+                    description=getattr(tool_def, "description", "") or f"Tool {tool_name}",
+                    environment=ActionEnvironment.DESKTOP,
+                    risk_level=RiskLevel.LOW,
+                    required_parameters=list(required),
+                    parameter_schema=dict(props),
+                )
+                self.register(contract)
+                return contract
+        except Exception:
+            pass
+
+        return None
 
     def list_contracts(self) -> List[SemanticToolContract]:
         """List all registered contracts."""

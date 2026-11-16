@@ -30,7 +30,7 @@ from backend.agent.observer import UnifiedObserver
 from backend.agent.verifier import GoalVerifier
 from backend.agent.recovery import RecoveryManager
 from backend.agent.planner import TaskPlanner
-from backend.agent.controller import AutonomousAgentController
+from backend.agent.task_controller import TaskController
 from backend.server.policy import PolicyDecision, SafetyPolicyEngine
 from backend.tools.contracts import ActionEnvironment, RiskLevel, SemanticToolContract
 
@@ -278,7 +278,7 @@ def test_autonomous_controller_execution_success():
         verifier.check_predicates = AsyncMock(return_value=True)
 
         planner = TaskPlanner()
-        controller = AutonomousAgentController(planner=planner, observer=observer, verifier=verifier)
+        controller = TaskController(planner=planner, observer=observer, verifier=verifier)
 
         from backend.tools.mcp_bridge import mcp_bridge
         with patch.object(mcp_bridge, "call_tool", new_callable=AsyncMock) as mock_call:
@@ -297,7 +297,7 @@ def test_autonomous_controller_execution_success():
 # ==========================================
 
 def test_friday_agent_core_autonomous_routing():
-    """Verify FridayAgentCore routes autonomous intent to AutonomousAgentController."""
+    """Verify FridayAgentCore routes autonomous intent to the authoritative TaskController."""
     async def _test():
         from backend.agent.core import FridayAgentCore
 
@@ -310,7 +310,7 @@ def test_friday_agent_core_autonomous_routing():
             "terminal_verified": True
         }
 
-        with patch("backend.agent.controller.autonomous_controller.execute_goal", new_callable=AsyncMock) as mock_exec:
+        with patch("backend.agent.task_controller.task_controller.execute_goal", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = mock_auto_res
 
             step_res = await core.run_step("search Tiki Tiki Phonk on YouTube and play it")
@@ -448,7 +448,7 @@ def test_controller_anti_loop_circuit_breaker():
         verifier.check_predicates = AsyncMock(return_value=False)
 
         planner = TaskPlanner()
-        controller = AutonomousAgentController(planner=planner, observer=observer, verifier=verifier)
+        controller = TaskController(planner=planner, observer=observer, verifier=verifier)
 
         from backend.tools.mcp_bridge import mcp_bridge
         with patch.object(mcp_bridge, "call_tool", new_callable=AsyncMock) as mock_call:

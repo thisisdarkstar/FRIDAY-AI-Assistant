@@ -18,5 +18,9 @@ if not defined VENV_DIR (
 )
 
 echo [+] Launching FRIDAY Dashboard with %VENV_DIR%...
-%VENV_DIR%\Scripts\python.exe main.py -w
+if not "%~1"=="" (
+    %VENV_DIR%\Scripts\python.exe main.py %*
+) else (
+    %VENV_DIR%\Scripts\python.exe main.py -w
+)
 pause

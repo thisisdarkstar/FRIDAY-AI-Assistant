@@ -138,8 +138,8 @@ def test_task_controller_successful_execution_cycle():
         task = controller.create_task("Open Chrome and play music")
 
         # Plan with 2 steps
-        step1 = TaskStep(id="s1", description="Open browser", action_name="browser_navigate")
-        step2 = TaskStep(id="s2", description="Play video", action_name="browser_click")
+        step1 = TaskStep(id="s1", description="Open browser", action_name="browser_navigate", arguments={"url": "https://google.com"})
+        step2 = TaskStep(id="s2", description="Play video", action_name="browser_click", arguments={"selector": "#play"})
         term_pred = SuccessPredicate(predicate_type="media_playing")
         plan = TaskPlan(
             goal="Open Chrome and play music",
@@ -173,3 +173,48 @@ def test_task_controller_successful_execution_cycle():
         assert step2.status == TaskStatus.COMPLETED
 
     asyncio.run(_test())
+
+
+def test_task_controller_negative_terminal_predicate_does_not_abort_early():
+    """Verify that a compound close plan with window_closed terminal predicates does not abort early."""
+    async def _test():
+        controller = TaskController()
+        task = controller.create_task("Close Task Manager and close Settings")
+
+        step1 = TaskStep(id="s1", description="Close Task Manager", action_name="close_app", arguments={"app_name": "task manager"})
+        step2 = TaskStep(id="s2", description="Close Settings", action_name="close_app", arguments={"app_name": "settings"})
+        term_preds = [
+            SuccessPredicate(predicate_type="window_closed", target="task manager"),
+            SuccessPredicate(predicate_type="window_closed", target="settings"),
+        ]
+        plan = TaskPlan(
+            goal="Close Task Manager and close Settings",
+            steps=[step1, step2],
+            terminal_predicates=term_preds
+        )
+
+        mock_planner = AsyncMock()
+        mock_planner.create_plan.return_value = plan
+        controller.planner = mock_planner
+
+        mock_obs = AsyncMock()
+        mock_obs.capture_world_state.return_value = WorldState()
+        controller.observer = mock_obs
+
+        mock_verifier = AsyncMock()
+        mock_verifier.verify_step.return_value = True
+        # Even if check_predicates returns True immediately (vacuous window_closed truth):
+        mock_verifier.check_predicates.return_value = True
+        controller.verifier = mock_verifier
+
+        with patch("backend.agent.task_controller.mcp_bridge.call_tool", new_callable=AsyncMock, return_value={"success": True}):
+            res = await controller.execute_task(task)
+
+        assert res["success"] is True
+        assert res["state"] == "completed"
+        # Both steps MUST have been executed and completed, not aborted after step 1
+        assert step1.status == TaskStatus.COMPLETED
+        assert step2.status == TaskStatus.COMPLETED
+
+    asyncio.run(_test())
+

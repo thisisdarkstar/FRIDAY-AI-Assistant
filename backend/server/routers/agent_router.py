@@ -47,12 +47,14 @@ class TestCustomProviderRequest(BaseModel):
 
 
 @agent_router.post("/api/command", dependencies=[Depends(verify_security_token)])
-async def handle_command(req: CommandRequest):
-    """Execute user command through the multi-turn agent core."""
+async def handle_command(req: CommandRequest, request: Request):
+    """Execute user command through the multi-turn agent core with disconnect cancellation."""
     query = req.command or req.query or req.text or ""
     if not query.strip():
         return {"success": False, "error": "Empty command query provided"}
 
+    from backend.observability import new_request_id, get_request_id
+    request_id = new_request_id("cmd")
     logger.info(f"[AgentRouter] Handling command: '{query}'")
 
     # Broadcast user query to active WebSocket clients
@@ -62,9 +64,30 @@ async def handle_command(req: CommandRequest):
     # Log to persistent SQLite memory
     memory_store.log_interaction(role="user", content=query)
 
-    # Run step through agent
+    # Run step through agent as a cancellable background task (Item 3.8)
     t0 = time.perf_counter()
-    result = await friday_agent.run_step(query)
+    agent_task = asyncio.create_task(friday_agent.run_step(query))
+    try:
+        if request is not None:
+            while not agent_task.done():
+                if await request.is_disconnected():
+                    logger.warning(f"[AgentRouter] Client disconnected during command '{query}'; cancelling task.")
+                    agent_task.cancel()
+                    try:
+                        await agent_task
+                    except asyncio.CancelledError:
+                        pass
+                    await ws_manager.broadcast("status", {"state": "cancelled"})
+                    return {"success": False, "error": "Client disconnected", "request_id": request_id}
+                await asyncio.sleep(0.1)
+
+        result = await agent_task
+    except asyncio.CancelledError:
+        if not agent_task.done():
+            agent_task.cancel()
+        await ws_manager.broadcast("status", {"state": "cancelled"})
+        raise
+
     duration_ms = int((time.perf_counter() - t0) * 1000)
 
     response_text = result.get("response", "")
@@ -96,18 +119,76 @@ async def handle_command(req: CommandRequest):
         except Exception as e:
             logger.warning(f"[AgentRouter] Failed to launch async voice task: {e}")
 
+    if not result.get("success", True):
+        await ws_manager.broadcast("task_failed", {
+            "error": result.get("error") or response_text,
+            "failure_type": result.get("failure_type") or "UNKNOWN",
+            "recovery_history": result.get("recovery_history", []),
+            "tools_called": tools_called,
+            "task_id": result.get("task_id"),
+        })
+
     return {
         "success": result.get("success", True),
         "response": response_text,
         "tools_called": tools_called,
-        "latency_ms": duration_ms
+        "latency_ms": duration_ms,
+        "request_id": request_id,
+        "requires_confirmation": result.get("requires_confirmation", False),
+        "pending_confirmation": result.get("pending_confirmation"),
+        "failure_type": result.get("failure_type"),
+        "error": result.get("error"),
+        "recovery_history": result.get("recovery_history", []),
+        "task_id": result.get("task_id"),
+        "terminal_verified": result.get("terminal_verified", False),
     }
+
+
+@agent_router.get("/api/metrics")
+async def get_metrics():
+    """Retrieve operational metrics including per-tool success rates, latency percentiles, and failure histograms."""
+    from backend.observability import get_metrics_summary
+    return get_metrics_summary()
+
+
+class ConfirmActionRequest(BaseModel):
+    tool: str
+    arguments: Optional[Dict[str, Any]] = None
+
+
+@agent_router.post("/api/command/confirm", dependencies=[Depends(verify_security_token)])
+async def confirm_pending_action(req: ConfirmActionRequest):
+    """
+    Execute a previously pending action that required user confirmation.
+    The tool is executed deterministically with confirmed=true (no LLM in the loop),
+    so the user's explicit consent maps directly to the exact action they were shown.
+    """
+    from backend.observability import new_request_id
+    from backend.tools.mcp_bridge import mcp_bridge
+
+    new_request_id("confirm")
+    tool = (req.tool or "").strip()
+    if not tool:
+        return {"success": False, "error": "No tool specified for confirmation."}
+
+    args = dict(req.arguments or {})
+    args["confirmed"] = True
+
+    logger.info(f"[AgentRouter] User CONFIRMED action '{tool}' with args {args}")
+    result = await mcp_bridge.call_tool(tool, args)
+
+    ok = bool(result.get("success"))
+    message = result.get("message") or ("Done." if ok else result.get("error", "Action failed."))
+    await ws_manager.broadcast("agent_response", {"text": message, "tools_called": [tool]})
+    return {"success": ok, "response": message, "tools_called": [tool], "result": result}
 
 
 @agent_router.get("/api/models")
 async def get_available_models(url: Optional[str] = None):
     """List available LLM models and currently active provider/model."""
     models_list = [
+        {"id": "friday:0.5b-ultimate", "name": "FRIDAY 0.5B Ultimate (Ollama)", "provider": "ollama"},
+        {"id": "friday:1.5b", "name": "FRIDAY 1.5B Heavy (Ollama)", "provider": "ollama"},
         {"id": "hermes3:latest", "name": "Hermes 3 Llama 3.1 8B (Ollama)", "provider": "ollama"},
         {"id": "hermes3:70b", "name": "Hermes 3 Llama 3.1 70B (Ollama)", "provider": "ollama"},
         {"id": "qwen2.5:1.5b", "name": "Qwen 2.5 1.5B (Ollama)", "provider": "ollama"},
@@ -219,7 +300,7 @@ async def save_custom_provider(req: CustomProviderRequest):
     return {"success": True, "provider": saved}
 
 
-@agent_router.post("/api/custom-providers/test")
+@agent_router.post("/api/custom-providers/test", dependencies=[Depends(verify_security_token)])
 async def test_custom_provider(req: TestCustomProviderRequest):
     """Test connection to an OpenAI-compatible endpoint with latency measurement."""
     from openai import AsyncOpenAI
@@ -382,7 +463,7 @@ async def update_settings(req: Request):
     }
 
 
-@agent_router.post("/api/test-llm")
+@agent_router.post("/api/test-llm", dependencies=[Depends(verify_security_token)])
 async def test_llm_connection():
     """Verify connectivity with active LLM provider."""
     t0 = time.perf_counter()
@@ -405,8 +486,8 @@ async def get_command_history(limit: int = 50):
     return {"success": True, "history": history}
 
 
-@agent_router.post("/api/history/clear")
-@agent_router.delete("/api/history")
+@agent_router.post("/api/history/clear", dependencies=[Depends(verify_security_token)])
+@agent_router.delete("/api/history", dependencies=[Depends(verify_security_token)])
 async def clear_command_history():
     """Clear all conversation history logs from SQLite."""
     memory_store.clear_conversation_history()
@@ -418,6 +499,18 @@ async def get_startup_briefing():
     """Get personalized startup briefing and system status."""
     user_name = memory_store.get_preference("user_name", "Boss")
     return {"success": True, "text": f"Welcome, {user_name}. All systems online and ready."}
+
+
+@agent_router.get("/api/session/token")
+async def get_session_token_endpoint(request: Request):
+    """
+    Return the per-runtime session token to LOCAL loopback clients only, so the HUD can
+    attach it as X-Friday-Token on mutating requests. Rejected for non-loopback callers.
+    """
+    from backend.server.security import is_local_request, get_session_token
+    if not is_local_request(request):
+        raise HTTPException(status_code=403, detail="Local loopback only.")
+    return {"success": True, "token": get_session_token()}
 
 
 @agent_router.get("/api/session/state")
@@ -435,6 +528,6 @@ async def get_session_state():
     }
 
 
-@agent_router.post("/api/session/clear-pending")
+@agent_router.post("/api/session/clear-pending", dependencies=[Depends(verify_security_token)])
 async def clear_pending_session():
     return {"success": True, "cleared": True}

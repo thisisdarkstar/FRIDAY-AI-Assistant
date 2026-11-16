@@ -28,7 +28,7 @@ class VoicePipelineEngine:
     def __init__(
         self,
         sample_rate: int = 16000,
-        whisper_model_size: str = "base.en",
+        whisper_model_size: Optional[str] = None,
         device: str = "cpu",
         compute_type: str = "int8"
     ):
@@ -39,30 +39,62 @@ class VoicePipelineEngine:
             threshold=0.5,
             on_wake_callback=self.on_wake_word_triggered
         )
-        self.whisper_model_size = whisper_model_size
+        self.wake_word_detector = self.wake_detector
+        self.whisper_model_size = whisper_model_size or os.getenv("FRIDAY_WHISPER_MODEL", "base.en")
         self.device = device
         self.compute_type = compute_type
         
         self.stt_model = None
+        self.is_stt_available = False
+        self._stt_unavailable_reason = None
+        self._stt_last_load_attempt = 0.0
+        self._stt_retry_delay = 1.0
         self.is_running = False
         self.is_speaking = False
         self.is_listening_for_command = False
         self._audio_stream = None
 
     def _init_stt(self) -> None:
-        """Lazy load faster-whisper model."""
-        if self.stt_model is None:
+        """Lazy load faster-whisper model with exponential retry backoff."""
+        if self.stt_model is not None:
+            return
+
+        now = time.time()
+        if self._stt_last_load_attempt and (now - self._stt_last_load_attempt) < self._stt_retry_delay:
+            return
+
+        max_retries = 3
+        base_delay = 0.5
+        for attempt in range(max_retries):
+            self._stt_last_load_attempt = time.time()
             try:
                 from faster_whisper import WhisperModel
-                logger.info(f"Loading faster-whisper model ({self.whisper_model_size}) on {self.device}...")
+                logger.info(
+                    f"Loading faster-whisper model ({self.whisper_model_size}) on {self.device} "
+                    f"(attempt {attempt + 1}/{max_retries})..."
+                )
                 self.stt_model = WhisperModel(
                     self.whisper_model_size,
                     device=self.device,
                     compute_type=self.compute_type
                 )
+                self.is_stt_available = True
+                self._stt_unavailable_reason = None
+                self._stt_retry_delay = 1.0
                 logger.info("faster-whisper loaded successfully.")
+                return
             except Exception as e:
-                logger.error(f"Failed to load faster-whisper: {e}")
+                self._stt_unavailable_reason = str(e)
+                self.is_stt_available = False
+                logger.warning(f"Attempt {attempt + 1}/{max_retries} to load faster-whisper failed: {e}")
+                if attempt < max_retries - 1:
+                    time.sleep(base_delay * (2 ** attempt))
+
+        self._stt_retry_delay = min(30.0, getattr(self, "_stt_retry_delay", 1.0) * 2.0)
+        logger.error(
+            f"Failed to load faster-whisper after {max_retries} attempts: {self._stt_unavailable_reason}. "
+            f"Next retry in {self._stt_retry_delay:.1f}s."
+        )
 
     @property
     def is_speaking(self) -> bool:
@@ -130,34 +162,33 @@ class VoicePipelineEngine:
         """
         self._init_stt()
         if self.stt_model is None:
-            return ""
+            err = self._stt_unavailable_reason or "model failed to load"
+            logger.warning(f"STT transcription called but speech engine unavailable: {err}")
+            return "[speech engine unavailable]"
         try:
             if pcm_audio.dtype == np.int16:
                 audio_float = pcm_audio.astype(np.float32) / 32768.0
             else:
                 audio_float = pcm_audio.astype(np.float32)
 
-            indian_english_prompt = (
-                "FRIDAY AI voice assistant. Indian English accent, clear pronunciation. "
-                "Keywords: Friday, Hey Friday, open YouTube, Google Chrome, WhatsApp, VS Code, "
-                "Terminal, Notepad, Calculator, Spotify, volume up, volume down, mute, unmute, "
-                "battery percentage, screenshot, record screen, snap window left, snap window right, "
-                "minimize, maximize, delete file, shutdown, restart, Python script, code, download."
-            )
+            indian_english_prompt = "FRIDAY AI voice assistant, clear conversational English."
 
             segments, _ = self.stt_model.transcribe(
                 audio_float,
-                beam_size=5,
+                beam_size=1,
+                best_of=1,
+                temperature=0.0,
                 language="en",
                 initial_prompt=indian_english_prompt,
                 condition_on_previous_text=False,
-                vad_filter=False
+                vad_filter=True,
+                vad_parameters=dict(min_silence_duration_ms=250)
             )
             raw_text = " ".join(seg.text for seg in segments).strip()
             return self._normalize_indian_english_transcript(raw_text)
         except Exception as e:
             logger.error(f"STT transcription error: {e}")
-            return ""
+            return "[speech engine unavailable]"
 
     def process_audio_stream_chunk(self, audio_chunk_16k: np.ndarray) -> Optional[str]:
         """

@@ -56,11 +56,14 @@ def switch_tts_voice(voice_name_or_id: str, **kwargs) -> Dict[str, Any]:
 
     return {
         "success": True,
+        "verified": True,
         "voice_id": voice_id,
         "voice_name": voice_name,
         "locale": locale,
         "gender": gender,
-        "message": f"Voice switched to {voice_name} ({locale}). How do I sound?"
+        "message": f"Voice switched to {voice_name} ({locale}). How do I sound?",
+        "data": {"voice_id": voice_id, "voice_name": voice_name, "locale": locale, "gender": gender},
+        "error_code": None
     }
 
 
@@ -68,19 +71,28 @@ def list_tts_voices(**kwargs) -> Dict[str, Any]:
     """List all available TTS voices with their names, accents/locales, and descriptions."""
     return {
         "success": True,
+        "verified": True,
         "current_voice": kokoro_tts.current_voice,
-        "voices": AVAILABLE_VOICES
+        "voices": AVAILABLE_VOICES,
+        "message": f"Found {len(AVAILABLE_VOICES)} available TTS voices.",
+        "data": {"current_voice": kokoro_tts.current_voice, "voices": AVAILABLE_VOICES},
+        "error_code": None
     }
 
 
 def get_current_tts_voice(**kwargs) -> Dict[str, Any]:
     """Get the currently active TTS voice profile."""
     matched = next((v for v in AVAILABLE_VOICES if v["id"] == kokoro_tts.current_voice), None)
+    profile = matched or {"id": kokoro_tts.current_voice, "name": "Custom"}
     return {
         "success": True,
+        "verified": True,
         "voice_id": kokoro_tts.current_voice,
         "current_voice_id": kokoro_tts.current_voice,
-        "profile": matched or {"id": kokoro_tts.current_voice, "name": "Custom"}
+        "profile": profile,
+        "message": f"Active voice is {profile.get('name', 'Custom')} ({kokoro_tts.current_voice}).",
+        "data": {"voice_id": kokoro_tts.current_voice, "profile": profile},
+        "error_code": None
     }
 
 

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { apiPost, apiDelete } from '../api';
 
 export interface ActiveTimer {
   id: string;
@@ -238,8 +239,7 @@ export function useActiveTimers() {
     setTimers((prev) => prev.filter((t) => t.id !== id));
     expiredSetRef.current.delete(id);
     try {
-      const apiBase = getApiBase();
-      await fetch(`${apiBase}/api/timers/${id}`, { method: 'DELETE' });
+      await apiDelete(`/api/timers/${id}`);
     } catch (e) {
       console.error('[useActiveTimers] Failed to delete timer on backend:', e);
     }
@@ -250,12 +250,7 @@ export function useActiveTimers() {
       prev.map((t) => (t.id === id ? { ...t, is_paused: true } : t))
     );
     try {
-      const apiBase = getApiBase();
-      await fetch(`${apiBase}/api/timers/pause`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ job_id: id }),
-      });
+      await apiPost('/api/timers/pause', { job_id: id });
     } catch (e) {
       console.error('[useActiveTimers] Failed to pause timer on backend:', e);
     }
@@ -272,12 +267,7 @@ export function useActiveTimers() {
       })
     );
     try {
-      const apiBase = getApiBase();
-      await fetch(`${apiBase}/api/timers/resume`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ job_id: id }),
-      });
+      await apiPost('/api/timers/resume', { job_id: id });
     } catch (e) {
       console.error('[useActiveTimers] Failed to resume timer on backend:', e);
     }
@@ -286,8 +276,7 @@ export function useActiveTimers() {
   const dismissTimer = useCallback((id: string) => {
     setTimers((prev) => prev.filter((t) => t.id !== id));
     expiredSetRef.current.delete(id);
-    const apiBase = getApiBase();
-    fetch(`${apiBase}/api/timers/${id}`, { method: 'DELETE' }).catch(() => {});
+    apiDelete(`/api/timers/${id}`).catch(() => {});
   }, []);
 
   const addOneMinute = useCallback(
@@ -316,13 +305,8 @@ export function useActiveTimers() {
 
       // Re-schedule on backend
       try {
-        const apiBase = getApiBase();
-        await fetch(`${apiBase}/api/timers/${id}`, { method: 'DELETE' });
-        await fetch(`${apiBase}/api/timers`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: timer.message, seconds: newRemaining }),
-        });
+        await apiDelete(`/api/timers/${id}`);
+        await apiPost('/api/timers', { message: timer.message, seconds: newRemaining });
       } catch (e) {
         console.error('[useActiveTimers] Failed to extend timer:', e);
       }

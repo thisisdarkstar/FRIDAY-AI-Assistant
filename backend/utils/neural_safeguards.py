@@ -1,0 +1,230 @@
+"""Production Safeguard & Normalization Engine for FRIDAY AI.
+
+Provides deterministic, sub-millisecond (<1ms) post-processing, alias resolution,
+action-precedence arbitration, and graceful model cascading:
+1. Tool Name Aliases & Synonyms
+2. Application Name Normalization
+3. Action-Over-Chitchat Precedence Guardrail
+4. Argument Coercion & Clamping
+5. Automatic 1.5B Cascade for complex compound clauses
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+import requests
+
+logger = logging.getLogger(__name__)
+
+OLLAMA_ENDPOINT = os.getenv("OLLAMA_API_BASE", "http://127.0.0.1:11434") + "/api/generate"
+DEFAULT_PRIMARY_MODEL = "friday:0.5b-ultimate"
+DEFAULT_FALLBACK_MODEL = "friday:1.5b"
+
+# =============================================================================
+# 1. CANONICAL MAPS & SYNONYMS (Safeguards 1 & 2)
+# =============================================================================
+
+TOOL_CANONICAL_MAP = {
+    # Synonyms / Hallucinated variants -> Canonical FRIDAY MCP tool
+    "check_system_info": "get_system_info",
+    "system_info": "get_system_info",
+    "get_version": "chat_response",
+    "check_system": "get_system_info",
+    "system_status": "get_system_info",
+    "file_delete": "delete_file",
+    "remove_file": "delete_file",
+    "organize_directory": "organize_files",
+    "organize_directory_by_type": "organize_files",
+    "change_volume": "set_volume",
+    "volume_set": "set_volume",
+    "adjust_volume": "set_volume",
+    "brightness_set": "set_brightness",
+    "adjust_brightness": "set_brightness",
+    "speak": "chat_response",
+    "assistant_reply": "chat_response",
+    "conversation": "chat_response",
+    "chat_message_send": "send_whatsapp_message",
+    "whatsapp_send": "send_whatsapp_message",
+    "telegram_send": "send_telegram_message",
+    "capture_screen": "take_screenshot",
+    "screenshot": "take_screenshot",
+    "open_app": "launch_app",
+}
+
+APP_CANONICAL_MAP = {
+    "google": "chrome",
+    "google chrome": "chrome",
+    "browser": "chrome",
+    "internet": "chrome",
+    "ms word": "winword",
+    "word": "winword",
+    "word document": "winword",
+    "excel": "excel",
+    "ms excel": "excel",
+    "powerpoint": "powerpnt",
+    "vscode": "code",
+    "vs code": "code",
+    "visual studio code": "code",
+    "spotify music": "spotify",
+    "whatsapp web": "whatsapp",
+    "slack desktop": "slack",
+    "discord app": "discord",
+    "calculator app": "calc",
+    "calculator": "calc",
+    "notepad app": "notepad",
+}
+
+# Strong action trigger patterns that should NEVER be swallowed by a greeting
+ACTION_PATTERNS = [
+    (r"\b(?:set|turn|change|put)\s+volume\s+(?:to\s+)?(\d+)", "set_volume", lambda m: {"level": int(m.group(1))}),
+    (r"\b(?:mute|unmute)\s+(?:audio|sound|volume)", "mute_audio", lambda m: {"mute": "unmute" not in m.group(0)}),
+    (r"\b(?:set|turn|change)\s+brightness\s+(?:to\s+)?(\d+)", "set_brightness", lambda m: {"level": int(m.group(1))}),
+    (r"\b(?:take|grab|capture)\s+(?:a\s+)?screenshot", "take_screenshot", lambda m: {}),
+    (r"\b(?:open|launch|start)\s+([a-zA-Z0-9_\s]+)", "launch_app", lambda m: {"name": m.group(1).strip()}),
+    (r"\b(?:close|quit|kill|exit)\s+([a-zA-Z0-9_\s]+)", "close_app", lambda m: {"name": m.group(1).strip()}),
+]
+
+
+# =============================================================================
+# 2. DETERMINISTIC SAFEGUARD PIPELINE (Safeguards 1, 2, 3, 4)
+# =============================================================================
+
+def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str) -> List[Dict[str, Any]]:
+    """Applies the deterministic multi-stage safeguard pipeline to raw tool calls."""
+    if not raw_calls:
+        raw_calls = []
+
+    safeguarded_calls = []
+
+    for call in raw_calls:
+        if not isinstance(call, dict):
+            continue
+        tool = str(call.get("tool") or call.get("name") or "")
+        args = call.get("args") or call.get("arguments") or {}
+        if not isinstance(args, dict):
+            args = {}
+
+        # 1. Normalize tool name
+        clean_tool = TOOL_CANONICAL_MAP.get(tool.lower(), tool)
+
+        # 2. Normalize app name if applicable
+        for app_key in ("name", "app", "app_name"):
+            if app_key in args and isinstance(args[app_key], str):
+                app_norm = args[app_key].lower().strip()
+                args[app_key] = APP_CANONICAL_MAP.get(app_norm, args[app_key])
+
+        # 3. Argument Type Coercion & Bounds Clamping (Safeguard 4)
+        if clean_tool in ("set_volume", "set_brightness") and "level" in args:
+            try:
+                lvl = int(re.sub(r"[^\d]", "", str(args["level"])))
+                args["level"] = max(0, min(100, lvl))
+            except Exception:
+                pass
+
+        if clean_tool == "manage_window" and "action" in args:
+            args["action"] = str(args["action"]).lower()
+            if args["action"] == "close" and ("app" in args or "name" in args):
+                clean_tool = "close_app"
+                args = {"name": args.get("app") or args.get("name")}
+
+        safeguarded_calls.append({"tool": clean_tool, "args": args})
+
+    # Safeguard 4.5: Verb Polarity Consistency Guardrail
+    # If the user prompt is purely opening ("open chrome and notepad") without any closing words,
+    # prevent the model from hallucinating close_app for continuation items (and vice-versa).
+    q_lower = user_query.lower()
+    has_close_word = bool(re.search(r"\b(?:close|quit|kill|exit|stop|terminate|shut)\b", q_lower))
+    has_open_word = bool(re.search(r"\b(?:open|launch|start)\b", q_lower))
+
+    if has_open_word and not has_close_word:
+        for c in safeguarded_calls:
+            if c.get("tool") in ("close_app", "kill_app"):
+                c["tool"] = "launch_app"
+            elif c.get("tool") == "manage_window" and c.get("args", {}).get("action") == "close":
+                c["tool"] = "launch_app"
+                c["args"] = {"name": c.get("args", {}).get("app") or c.get("args", {}).get("name")}
+    elif has_close_word and not has_open_word:
+        for c in safeguarded_calls:
+            if c.get("tool") in ("launch_app", "open_app"):
+                c["tool"] = "close_app"
+
+    # Safeguard 3: Action-over-Chitchat Precedence Check
+    # If the model ONLY output chat_response, but the prompt clearly contains an imperative command:
+    if len(safeguarded_calls) == 1 and safeguarded_calls[0]["tool"] == "chat_response":
+        q_lower = user_query.lower()
+        extracted_actions = []
+        for pat, tool_name, arg_fn in ACTION_PATTERNS:
+            match = re.search(pat, q_lower)
+            if match:
+                try:
+                    args = arg_fn(match)
+                    if "name" in args and isinstance(args["name"], str):
+                        args["name"] = APP_CANONICAL_MAP.get(args["name"], args["name"])
+                    extracted_actions.append({"tool": tool_name, "args": args})
+                except Exception:
+                    pass
+        if extracted_actions:
+            # Replace pure greeting with the actual requested action!
+            safeguarded_calls = extracted_actions
+
+    return safeguarded_calls
+
+
+# =============================================================================
+# 3. MODEL CASCADE & FALLBACK ENGINE (Safeguard 5)
+# =============================================================================
+
+def query_with_fallback(
+    prompt: str,
+    primary_model: str = DEFAULT_PRIMARY_MODEL,
+    fallback_model: str = DEFAULT_FALLBACK_MODEL,
+    endpoint: str = OLLAMA_ENDPOINT,
+    session: Optional[requests.Session] = None,
+    timeout: float = 2.5,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Queries primary 0.5B model, applies safeguards, and seamlessly cascades to 1.5B if required."""
+    s = session or requests.Session()
+
+    def _call_ollama(model: str) -> Optional[List[Dict[str, Any]]]:
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.0, "top_k": 1, "top_p": 0.95, "num_predict": 128},
+        }
+        try:
+            resp = s.post(endpoint, json=payload, timeout=timeout)
+            if resp.status_code != 200:
+                return None
+            raw = resp.json().get("response", "").strip()
+            if raw.startswith("[") and not raw.endswith("]"):
+                raw += "]"
+            return json.loads(raw)
+        except Exception as e:
+            logger.debug(f"[Safeguards] Call to {model} failed: {e}")
+            return None
+
+    # Step 1: Query Primary 0.5B Model (~250-320 ms)
+    primary_calls = _call_ollama(primary_model)
+    safeguarded = apply_safeguards(primary_calls, prompt) if primary_calls else []
+
+    # Step 2: Check if Primary Output is Missing or Dropped on Complex Conjunction Chains (Safeguard 5)
+    # A chain is suspected incomplete if prompt has conjunctions ("after that", "and then", "followed by")
+    # but model output fewer tools than clauses.
+    conjunction_count = len(re.findall(r"\b(?:after that|and then|then|followed by)\b", prompt.lower()))
+    is_suspected_dropout = conjunction_count >= 1 and len(safeguarded) <= 1
+
+    if not safeguarded or is_suspected_dropout:
+        # Step 3: Cascade to 1.5B Fallback
+        fallback_calls = _call_ollama(fallback_model)
+        if fallback_calls:
+            fb_safeguarded = apply_safeguards(fallback_calls, prompt)
+            if fb_safeguarded and len(fb_safeguarded) >= len(safeguarded):
+                return fb_safeguarded, fallback_model
+
+    return safeguarded, primary_model

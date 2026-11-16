@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { apiPost, apiDelete } from '../api';
 import {
   X,
   Server,
@@ -158,14 +159,10 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
     setTestResult(null);
 
     try {
-      const res = await fetch(`${getApiBase()}/api/custom-providers/test`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          base_url: baseUrl.trim(),
-          api_key: apiKey.trim() || undefined,
-          model_name: modelName.trim() || undefined,
-        }),
+      const res = await apiPost('/api/custom-providers/test', {
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim() || undefined,
+        model_name: modelName.trim() || undefined,
       });
       const data = await res.json();
       setTestResult(data);
@@ -248,11 +245,7 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
         payload.api_key = apiKey.trim() || undefined;
       }
 
-      const res = await fetch(`${getApiBase()}/api/custom-providers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const res = await apiPost('/api/custom-providers', payload);
       const data = await res.json();
       if (data.success) {
         showToast(
@@ -283,9 +276,7 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
   const handleRefreshModels = async (providerId: string, providerName: string) => {
     setRefreshingId(providerId);
     try {
-      const res = await fetch(`${getApiBase()}/api/custom-providers/${providerId}/refresh-models`, {
-        method: 'POST',
-      });
+      const res = await apiPost(`/api/custom-providers/${providerId}/refresh-models`, {});
       const data = await res.json();
       if (data.success) {
         showToast(`Refreshed ${data.models_found?.length || 0} models for ${providerName}!`);
@@ -311,9 +302,7 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
     if (!confirm(`Delete custom provider "${providerName}"?`)) return;
     setDeletingId(providerId);
     try {
-      const res = await fetch(`${getApiBase()}/api/custom-providers/${providerId}`, {
-        method: 'DELETE',
-      });
+      const res = await apiDelete(`/api/custom-providers/${providerId}`);
       const data = await res.json();
       if (data.success) {
         showToast(`Deleted "${providerName}".`);

@@ -10,6 +10,7 @@ import logging
 import os
 import subprocess
 import time
+import urllib.parse
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -310,6 +311,110 @@ def media_stop() -> Dict[str, Any]:
     return {"success": success, "message": "Stopped media playback"}
 
 
+def play_music(
+    query: str,
+    platform: str = "auto",
+    playlist: bool = False,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Search and play music or playlist by song name, artist, or genre.
+    Supports Spotify (protocol URI + Web), YouTube Music / YouTube, and local Music folder.
+    platform can be: 'auto', 'spotify', 'youtube', or 'local'.
+    """
+    clean_query = str(query).strip()
+    if not clean_query:
+        return {"success": False, "verified": False, "error": "Music query or track name is required.", "error_code": "EMPTY_QUERY"}
+
+    target_platform = str(platform).strip().lower()
+    encoded = urllib.parse.quote(clean_query)
+
+    # 1. Local Music Search if platform is 'local' or 'auto'
+    if target_platform in ("local", "auto"):
+        music_dir = os.environ.get("FRIDAY_MUSIC_DIR", os.path.join(os.path.expanduser("~"), "Music"))
+        if os.path.exists(music_dir):
+            for root, _, files in os.walk(music_dir):
+                for f in files:
+                    if any(f.lower().endswith(ext) for ext in (".mp3", ".wav", ".flac", ".m4a", ".aac")):
+                        if clean_query.lower() in f.lower():
+                            local_file = os.path.join(root, f)
+                            try:
+                                os.startfile(local_file)
+                                return {
+                                    "success": True,
+                                    "verified": True,
+                                    "platform": "local",
+                                    "file_path": local_file,
+                                    "message": f"Playing local track '{f}' from '{music_dir}'"
+                                }
+                            except Exception as e:
+                                logger.debug(f"Failed to open local audio file {local_file}: {e}")
+
+    # 2. Spotify protocol / web
+    if target_platform in ("spotify", "auto"):
+        launched_spotify = False
+        try:
+            spotify_uri = f"spotify:search:{encoded}"
+            os.startfile(spotify_uri)
+            launched_spotify = True
+        except Exception:
+            pass
+
+        if launched_spotify:
+            return {
+                "success": True,
+                "verified": True,
+                "platform": "spotify",
+                "query": clean_query,
+                "message": f"Opened Spotify search for '{clean_query}'"
+            }
+        elif target_platform == "spotify":
+            web_url = f"https://open.spotify.com/search/{encoded}"
+            try:
+                os.startfile(web_url)
+                return {
+                    "success": True,
+                    "verified": True,
+                    "platform": "spotify_web",
+                    "url": web_url,
+                    "message": f"Opened Spotify Web search for '{clean_query}'"
+                }
+            except Exception as e:
+                return {"success": False, "verified": False, "error": str(e), "error_code": "LAUNCH_FAILED"}
+
+    # 3. YouTube Music / YouTube fallback
+    yt_query = f"{clean_query} playlist" if playlist else clean_query
+    yt_encoded = urllib.parse.quote(yt_query)
+    yt_music_url = f"https://music.youtube.com/search?q={yt_encoded}"
+    try:
+        os.startfile(yt_music_url)
+        return {
+            "success": True,
+            "verified": True,
+            "platform": "youtube_music",
+            "url": yt_music_url,
+            "message": f"Playing '{clean_query}' on YouTube Music"
+        }
+    except Exception:
+        yt_url = f"https://www.youtube.com/results?search_query={yt_encoded}"
+        try:
+            os.startfile(yt_url)
+            return {
+                "success": True,
+                "verified": True,
+                "platform": "youtube",
+                "url": yt_url,
+                "message": f"Opened YouTube search for '{clean_query}'"
+            }
+        except Exception as e:
+            return {"success": False, "verified": False, "error": str(e), "error_code": "LAUNCH_FAILED"}
+
+
+def search_playlists(query: str, platform: str = "spotify", **kwargs) -> Dict[str, Any]:
+    """Search for music playlists by mood, genre, or keyword."""
+    return play_music(query=query, platform=platform, playlist=True, **kwargs)
+
+
 # --- Screenshots ---
 
 def take_screenshot(save_path: Optional[str] = None) -> Dict[str, Any]:
@@ -328,10 +433,14 @@ def take_screenshot(save_path: Optional[str] = None) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def launch_application(app_name: str, confirmed: bool = False) -> Dict[str, Any]:
+def launch_application(app_name: Optional[str] = None, confirmed: bool = False, **kwargs) -> Dict[str, Any]:
     """Open or launch a desktop application or URL."""
     try:
-        clean_name = app_name.strip().lower()
+        raw_name = app_name or kwargs.get("application_name") or kwargs.get("name") or kwargs.get("app_name_or_path") or kwargs.get("app")
+        if not raw_name:
+            return {"success": False, "error": "Missing required parameter 'app_name' for tool 'launch_application'."}
+
+        clean_name = str(raw_name).strip().lower()
         destructive_keywords = ["shutdown", "restart-computer", "stop-computer", "reboot", "format ", "rmdir /s", "del /f /s"]
         for bad_kw in destructive_keywords:
             if bad_kw in clean_name:
@@ -340,17 +449,14 @@ def launch_application(app_name: str, confirmed: bool = False) -> Dict[str, Any]
                         "success": False,
                         "requires_confirmation": True,
                         "action": "destructive_launch",
-                        "message": f"CRITICAL ACTION: Launching '{app_name}' contains critical system commands. Explicit user confirmation is required."
+                        "message": f"CRITICAL ACTION: Launching '{raw_name}' contains critical system commands. Explicit user confirmation is required."
                     }
 
-        os.startfile(app_name)
-        return {"success": True, "message": f"Launched {app_name}"}
+        from backend.tools.apps import launch_app
+        return launch_app(app_name_or_path=str(raw_name).strip(), **kwargs)
     except Exception as e:
-        try:
-            subprocess.Popen(["powershell", "-Command", f"Start-Process '{app_name}'"])
-            return {"success": True, "message": f"Launched {app_name} via PowerShell"}
-        except Exception as e2:
-            return {"success": False, "error": f"Failed to launch: {e2}"}
+        logger.error(f"Error in launch_application: {e}")
+        return {"success": False, "error": str(e)}
 
 
 def register_desktop_tools(bridge: Any) -> None:
@@ -526,6 +632,40 @@ def register_desktop_tools(bridge: Any) -> None:
         handler=media_stop,
         server_name="system"
     )
+    bridge.register_manual_tool(
+        name="play_music",
+        description="Search and play music or songs by title, artist, or genre on Spotify, YouTube Music, or local Music library",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Song title, artist name, or genre"},
+                "platform": {
+                    "type": "string",
+                    "enum": ["auto", "spotify", "youtube", "local"],
+                    "default": "auto",
+                    "description": "Preferred media platform"
+                },
+                "playlist": {"type": "boolean", "default": False, "description": "Whether to search for playlists"}
+            },
+            "required": ["query"]
+        },
+        handler=play_music,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="search_playlists",
+        description="Search for music playlists by genre, mood, or artist",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Playlist genre, theme, or mood"},
+                "platform": {"type": "string", "default": "spotify", "description": "Platform to search (spotify or youtube)"}
+            },
+            "required": ["query"]
+        },
+        handler=search_playlists,
+        server_name="system"
+    )
 
     # Screen & Apps
     bridge.register_manual_tool(
@@ -543,8 +683,11 @@ def register_desktop_tools(bridge: Any) -> None:
         description="Launch an application, file, or URL on Windows",
         input_schema={
             "type": "object",
-            "properties": {"app_name": {"type": "string", "description": "Application executable or URL"}},
-            "required": ["app_name"]
+            "properties": {
+                "app_name": {"type": "string", "description": "Application executable, alias, or URL"},
+                "application_name": {"type": "string", "description": "Application executable, alias, or URL"},
+                "app_name_or_path": {"type": "string", "description": "Application executable, alias, or URL"}
+            }
         },
         handler=launch_application,
         server_name="system"

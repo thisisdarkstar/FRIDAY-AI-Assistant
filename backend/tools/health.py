@@ -67,10 +67,15 @@ def run_system_health_check() -> Dict[str, Any]:
         diagnostics["database_status"] = f"error: {e}"
         diagnostics["status"] = "degraded"
 
+    summary_text = f"System status: {diagnostics['status'].upper()}. Python {diagnostics['python_version']}, CUDA: {diagnostics['cuda_available']}, Mic: {diagnostics['audio_input_available']}, Storage: {diagnostics['storage_free_gb']} GB free."
     return {
         "success": True,
+        "verified": True,
+        "message": summary_text,
+        "summary": summary_text,
+        "data": diagnostics,
         "diagnostics": diagnostics,
-        "summary": f"System status: {diagnostics['status'].upper()}. Python {diagnostics['python_version']}, CUDA: {diagnostics['cuda_available']}, Mic: {diagnostics['audio_input_available']}, Storage: {diagnostics['storage_free_gb']} GB free."
+        "error_code": None,
     }
 
 

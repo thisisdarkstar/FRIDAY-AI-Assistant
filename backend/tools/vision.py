@@ -36,77 +36,121 @@ def capture_screen_base64(max_dimension: int = 1024) -> str:
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
+# Groq currently exposes exactly one multimodal (image-capable) model. Hardcoding a model ID is
+# how this tool silently died before: `llama-3.2-11b-vision-preview` was decommissioned upstream
+# and every screen-analysis request failed. Keep it overridable via env so a future
+# decommission is a config change, not a code change.
+GROQ_VISION_MODEL_DEFAULT = "qwen/qwen3.8-27b"
+
+# Substrings that indicate the *model* is gone/invalid rather than a transient network fault.
+_MODEL_UNAVAILABLE_MARKERS = (
+    "decommission",
+    "model_not_found",
+    "does not exist",
+    "is not supported",
+    "unsupported model",
+    "invalid model",
+    "no such model",
+)
+
+
+def _is_model_unavailable_error(err: Exception) -> bool:
+    """True when the error indicates the configured vision model itself is unusable."""
+    text = str(err).lower()
+    return any(marker in text for marker in _MODEL_UNAVAILABLE_MARKERS)
+
+
+def _vision_messages(prompt: str, b64_image: str) -> List[Dict[str, Any]]:
+    """Build the OpenAI-compatible multimodal message payload."""
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_image}"}},
+            ],
+        }
+    ]
+
+
+async def _analyze_with_groq(prompt: str, b64_image: str, api_key: str) -> Dict[str, Any]:
+    """Analyze the captured screen with Groq's multimodal model."""
+    from groq import AsyncGroq
+
+    vision_model = os.getenv("GROQ_VISION_MODEL", "").strip() or GROQ_VISION_MODEL_DEFAULT
+    client = AsyncGroq(api_key=api_key)
+
+    logger.info(f"Analyzing screen with Groq Vision ({vision_model})...")
+    chat_completion = await client.chat.completions.create(
+        model=vision_model,
+        messages=_vision_messages(prompt, b64_image),
+        temperature=0.2,
+        max_completion_tokens=1024,
+    )
+    analysis = chat_completion.choices[0].message.content or ""
+    return {"success": True, "analysis": analysis, "model": vision_model, "backend": "groq"}
+
+
+async def _analyze_with_local(prompt: str, b64_image: str) -> Dict[str, Any]:
+    """Analyze the captured screen with a local (Ollama) vision model."""
+    from openai import AsyncOpenAI
+
+    base_url = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
+    vision_model = os.getenv("VISION_MODEL", "llava")
+    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=20.0)
+
+    logger.info(f"Analyzing screen with local endpoint ({base_url}, model: {vision_model})...")
+    chat_completion = await client.chat.completions.create(
+        model=vision_model,
+        messages=_vision_messages(prompt, b64_image),
+        temperature=0.2,
+    )
+    analysis = chat_completion.choices[0].message.content or ""
+    return {"success": True, "analysis": analysis, "model": vision_model, "backend": "local"}
+
+
 async def analyze_screen(prompt: str = "Describe what is on the screen and identify any errors or key UI elements") -> Dict[str, Any]:
-    """Capture screen and describe or diagnose it using a vision-capable LLM."""
+    """
+    Capture the screen and describe or diagnose it using a vision-capable LLM.
+
+    Tries Groq first (fast) when a key is present, then degrades to the local vision model.
+    A cloud failure of any kind falls through to local rather than failing the whole request.
+    """
+    attempt_errors: List[str] = []
+
     try:
         b64_image = capture_screen_base64()
-        
-        # Check if Groq API key is set for ultra-fast vision
-        groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
-        provider = os.getenv("LLM_PROVIDER", "ollama").lower()
-
-        if groq_api_key and groq_api_key != "your_groq_api_key_here":
-            from groq import AsyncGroq
-            client = AsyncGroq(api_key=groq_api_key)
-            vision_model = "llama-3.2-11b-vision-preview"
-
-            logger.info(f"Analyzing screen with Groq Vision ({vision_model})...")
-            chat_completion = await client.chat.completions.create(
-                model=vision_model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/jpeg;base64,{b64_image}"
-                                }
-                            }
-                        ]
-                    }
-                ],
-                temperature=0.2,
-                max_completion_tokens=1024
-            )
-            analysis = chat_completion.choices[0].message.content or ""
-            return {"success": True, "analysis": analysis, "model": vision_model}
-
-        # Fallback to local Ollama vision endpoint
-        from openai import AsyncOpenAI
-        base_url = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
-        client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=20.0)
-        vision_model = os.getenv("VISION_MODEL", "llava")
-
-        logger.info(f"Analyzing screen with local endpoint ({base_url}, model: {vision_model})...")
-        chat_completion = await client.chat.completions.create(
-            model=vision_model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{b64_image}"
-                            }
-                        }
-                    ]
-                }
-            ],
-            temperature=0.2
-        )
-        analysis = chat_completion.choices[0].message.content or ""
-        return {"success": True, "analysis": analysis, "model": vision_model}
-
     except Exception as e:
-        logger.error(f"Error analyzing screen: {e}")
+        logger.error(f"Screen capture failed before vision analysis: {e}")
         return {
             "success": False,
-            "error": str(e),
-            "fallback_message": "Could not analyze screen. Make sure Groq API key or a local vision model (e.g. llava) is available."
+            "error": f"Screen capture failed: {e}",
+            "fallback_message": "Could not capture the screen to analyze it.",
+        }
+
+    groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_api_key and groq_api_key != "your_groq_api_key_here":
+        try:
+            return await _analyze_with_groq(prompt, b64_image, groq_api_key)
+        except Exception as e:
+            if _is_model_unavailable_error(e):
+                logger.warning(
+                    f"Groq vision model unavailable ({e}). "
+                    f"Set GROQ_VISION_MODEL to a currently supported model; falling back to local vision."
+                )
+            else:
+                logger.warning(f"Groq vision attempt failed ({e}); falling back to local vision.")
+            attempt_errors.append(f"groq: {e}")
+
+    try:
+        return await _analyze_with_local(prompt, b64_image)
+    except Exception as e:
+        attempt_errors.append(f"local: {e}")
+        logger.error(f"Error analyzing screen: {'; '.join(attempt_errors)}")
+        return {
+            "success": False,
+            "error": "; ".join(attempt_errors),
+            "fallback_message": "Could not analyze screen. Make sure a valid Groq API key or a local vision model (e.g. llava) is available.",
         }
 
 
@@ -190,8 +234,22 @@ def click_text_on_screen(
         if not query:
             return {"success": False, "error": "No text query provided to find on screen"}
 
-        # Capture entire screen
-        img = ImageGrab.grab()
+        # Capture virtual desktop across all screens (Item 2.3)
+        try:
+            img = ImageGrab.grab(all_screens=True)
+        except Exception:
+            img = ImageGrab.grab()
+
+        # Query display configuration for DPI scaling
+        scale = 1.0
+        try:
+            from backend.tools.display import get_monitors_info
+            mons = get_monitors_info()
+            primary = mons.get("primary_monitor", {})
+            scale = float(primary.get("scale_factor", 1.0))
+        except Exception:
+            scale = 1.0
+
         # Extract data dictionary from OCR
         data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
         
@@ -250,20 +308,35 @@ def click_text_on_screen(
         if not matches:
             return {
                 "success": False,
+                "verified": False,
                 "found": False,
-                "error": f"Text '{text_query}' was not detected on the screen."
+                "error": f"Text '{text_query}' was not detected on the screen.",
+                "error_code": "TEXT_NOT_FOUND"
             }
 
         target_idx = max(0, min(int(match_index), len(matches) - 1))
         target = matches[target_idx]
         
-        click_x = target["left"] + target["width"] // 2
-        click_y = target["top"] + target["height"] // 2
+        raw_x = target["left"] + target["width"] // 2
+        raw_y = target["top"] + target["height"] // 2
+
+        # Adjust coordinate for DPI scaling if captured bitmap is in physical pixels (Item 2.3)
+        sw, sh = pyautogui.size()
+        img_w = getattr(img, "width", 0)
+        if not isinstance(img_w, (int, float)) and hasattr(img, "size"):
+            img_w = img.size[0]
+        if scale > 1.0 and img_w > sw and abs((img_w / sw) - scale) < 0.3:
+            click_x = int(raw_x / scale)
+            click_y = int(raw_y / scale)
+        else:
+            click_x = raw_x
+            click_y = raw_y
 
         pyautogui.click(click_x, click_y, clicks=2 if double_click else 1)
 
         return {
             "success": True,
+            "verified": True,
             "found": True,
             "clicked_x": click_x,
             "clicked_y": click_y,
@@ -271,11 +344,89 @@ def click_text_on_screen(
             "total_matches": len(matches),
             "match_index": target_idx,
             "double_click": bool(double_click),
-            "message": f"Clicked '{target['text']}' at screen coordinate ({click_x}, {click_y})"
+            "scale_factor": scale,
+            "message": f"Clicked '{target['text']}' at screen coordinate ({click_x}, {click_y})",
+            "error_code": None
         }
     except Exception as e:
         logger.error(f"Error in click_text_on_screen: {e}")
         return {"success": False, "error": str(e)}
+
+
+async def inspect_screen_and_act(
+    instruction: str,
+    target_element: Optional[str] = None,
+    action: str = "click",
+    match_index: int = 0,
+    double_click: bool = False,
+    auto_act: bool = True,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Multimodal perception-action loop:
+    1. Captures screen and performs multimodal visual analysis on the current display state.
+    2. Identifies UI elements, buttons, or error dialogs corresponding to the instruction.
+    3. If target_element or an actionable text label is specified/detected and auto_act=True:
+       Dispatches pixel-calibrated click or action to the element.
+    4. Confirms and verifies execution.
+    """
+    import re
+
+    clean_inst = str(instruction).strip()
+    if not clean_inst:
+        return {"success": False, "verified": False, "error": "Instruction is required for inspect_screen_and_act", "error_code": "EMPTY_INSTRUCTION"}
+
+    # 1. Vision perception
+    prompt = f"Analyze the current computer screen for this user goal: '{clean_inst}'. Identify active dialogs, buttons, fields, or text relevant to fulfilling this goal."
+    analysis_res = await analyze_screen(prompt=prompt)
+    analysis_text = analysis_res.get("analysis", "")
+
+    # 2. Determine target text/element
+    target = target_element
+    if not target:
+        # Extract quoted text or 'click X'
+        click_match = re.search(r'click\s+(?:on\s+)?["\']?([^"\'\.\,\n]{2,30})["\']?', clean_inst, re.IGNORECASE)
+        if click_match:
+            candidate = click_match.group(1).strip()
+            # Ignore stop words
+            if candidate.lower() not in ("it", "the button", "here", "screen", "button", "link"):
+                target = candidate
+
+    # 3. Action execution
+    action_result = None
+    if auto_act and target:
+        try:
+            action_result = click_text_on_screen(
+                text_query=target,
+                match_index=match_index,
+                double_click=double_click
+            )
+        except Exception as e:
+            action_result = {"success": False, "verified": False, "error": str(e)}
+
+    acted = bool(action_result and action_result.get("success"))
+    verified = acted or bool(analysis_text)
+
+    msg = f"Inspected screen: {analysis_text[:120]}..." if analysis_text else "Inspected screen."
+    if acted:
+        msg = f"Inspected screen and clicked '{target}' ({action_result.get('clicked_x')}, {action_result.get('clicked_y')})"
+
+    return {
+        "success": True,
+        "verified": verified,
+        "instruction": clean_inst,
+        "analysis": analysis_text,
+        "target_element": target,
+        "action_taken": action if acted else "none",
+        "action_result": action_result,
+        "data": {
+            "analysis": analysis_text,
+            "target": target,
+            "action_result": action_result
+        },
+        "message": msg,
+        "error_code": None
+    }
 
 
 def register_vision_tools(bridge: Any) -> None:
@@ -354,3 +505,20 @@ def register_vision_tools(bridge: Any) -> None:
         handler=capture_window_screenshot,
         server_name="vision"
     )
+
+    bridge.register_manual_tool(
+        name="inspect_screen_and_act",
+        description="Multimodal screenshot perception and action chaining: inspect screen visually, locate UI elements/buttons matching instruction, and click/interact with them",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "instruction": {"type": "string", "description": "Goal or instruction (e.g. 'Look at the screen and click Save', 'Find the error dialog and click OK')"},
+                "target_element": {"type": "string", "description": "Optional specific button label or text to click"},
+                "auto_act": {"type": "boolean", "default": True, "description": "Whether to automatically click the target once located"}
+            },
+            "required": ["instruction"]
+        },
+        handler=inspect_screen_and_act,
+        server_name="vision"
+    )
+

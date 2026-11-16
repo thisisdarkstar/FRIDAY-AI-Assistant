@@ -50,7 +50,7 @@ class SileroVoiceDetector:
     def feed_audio_chunk(self, audio_chunk: np.ndarray) -> Optional[np.ndarray]:
         """
         Buffer continuous audio frames. Returns the concatenated phrase numpy array
-        when speech followed by 0.75s of silence is detected.
+        when speech followed by ~0.45s of silence is detected.
         """
         is_speech = self.process_chunk(audio_chunk)
         
@@ -62,10 +62,12 @@ class SileroVoiceDetector:
             self._silence_chunks += 1
             self._phrase_buffer.append(audio_chunk)
             
-            # ~0.75 seconds of silence after speech (approx 24 chunks of 32ms)
-            if self._silence_chunks >= 24:
-                if len(self._phrase_buffer) >= 15: # At least ~0.5s of total speech
-                    phrase = np.concatenate(self._phrase_buffer)
+            # ~0.45 seconds of silence after speech (approx 14 chunks of 32ms)
+            if self._silence_chunks >= 14:
+                if len(self._phrase_buffer) >= 10: # At least ~0.3s of total speech
+                    # Trim off trailing silence chunks so Whisper only transcribes genuine speech
+                    trimmed = self._phrase_buffer[:-8] if len(self._phrase_buffer) > 10 else self._phrase_buffer
+                    phrase = np.concatenate(trimmed)
                     self.reset_states()
                     return phrase
                 else:

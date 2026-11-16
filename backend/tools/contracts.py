@@ -115,5 +115,132 @@ TOOL_CONTRACTS: Dict[str, SemanticToolContract] = {
         environment=ActionEnvironment.OS_SYSTEM,
         risk_level=RiskLevel.REQUIRES_CONFIRMATION,
         verification_strategy="exit_code"
+    ),
+    "write_file": SemanticToolContract(
+        name="write_file",
+        description="Write or overwrite text content to a file",
+        environment=ActionEnvironment.FILESYSTEM,
+        risk_level=RiskLevel.REQUIRES_CONFIRMATION,
+        verification_strategy="filesystem"
+    ),
+    "append_to_file": SemanticToolContract(
+        name="append_to_file",
+        description="Append content to a file",
+        environment=ActionEnvironment.FILESYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="filesystem"
+    ),
+    "create_directory": SemanticToolContract(
+        name="create_directory",
+        description="Create directory on filesystem",
+        environment=ActionEnvironment.FILESYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="filesystem"
+    ),
+    "move_file": SemanticToolContract(
+        name="move_file",
+        description="Move or rename a file",
+        environment=ActionEnvironment.FILESYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="filesystem"
+    ),
+    "copy_file": SemanticToolContract(
+        name="copy_file",
+        description="Copy a file",
+        environment=ActionEnvironment.FILESYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="filesystem"
+    ),
+    "focus_window": SemanticToolContract(
+        name="focus_window",
+        description="Bring application window to front",
+        environment=ActionEnvironment.DESKTOP_UI,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="uia"
+    ),
+    "launch_via_windows_search": SemanticToolContract(
+        name="launch_via_windows_search",
+        description="Search and launch application via Windows Start Search",
+        environment=ActionEnvironment.DESKTOP_UI,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="uia"
+    ),
+    "run_terminal_command": SemanticToolContract(
+        name="run_terminal_command",
+        description="Execute shell command in terminal",
+        environment=ActionEnvironment.OS_SYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="exit_code"
+    ),
+    "execute_sandboxed_python": SemanticToolContract(
+        name="execute_sandboxed_python",
+        description="Execute Python code in isolated sandbox",
+        environment=ActionEnvironment.CODING,
+        risk_level=RiskLevel.REQUIRES_CONFIRMATION,
+        verification_strategy="exit_code"
+    ),
+    "organize_directory_by_type": SemanticToolContract(
+        name="organize_directory_by_type",
+        description="Organize files in directory into categorized subfolders",
+        environment=ActionEnvironment.FILESYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="filesystem"
+    ),
+    "create_calendar_event": SemanticToolContract(
+        name="create_calendar_event",
+        description="Schedule a new calendar event",
+        environment=ActionEnvironment.OS_SYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "list_calendar_events": SemanticToolContract(
+        name="list_calendar_events",
+        description="List scheduled calendar events",
+        environment=ActionEnvironment.OS_SYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "read_emails": SemanticToolContract(
+        name="read_emails",
+        description="Read inbox emails",
+        environment=ActionEnvironment.OS_SYSTEM,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "play_music": SemanticToolContract(
+        name="play_music",
+        description="Search and play music or playlist",
+        environment=ActionEnvironment.DESKTOP_UI,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "get_clipboard_history": SemanticToolContract(
+        name="get_clipboard_history",
+        description="Retrieve clipboard history",
+        environment=ActionEnvironment.DESKTOP_UI,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "set_system_theme": SemanticToolContract(
+        name="set_system_theme",
+        description="Switch Windows theme between dark and light mode",
+        environment=ActionEnvironment.SYSTEM_CONTROL,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "toggle_wifi": SemanticToolContract(
+        name="toggle_wifi",
+        description="Toggle or enable/disable Wi-Fi",
+        environment=ActionEnvironment.SYSTEM_CONTROL,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
+    ),
+    "inspect_screen_and_act": SemanticToolContract(
+        name="inspect_screen_and_act",
+        description="Multimodal screenshot perception and action chaining",
+        environment=ActionEnvironment.DESKTOP_UI,
+        risk_level=RiskLevel.LOW_RISK,
+        verification_strategy="generic"
     )
 }
+

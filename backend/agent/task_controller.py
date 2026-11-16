@@ -10,6 +10,7 @@ Implements:
 """
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -58,8 +59,28 @@ class TaskController:
 
         self.tasks: Dict[str, TaskContext] = {}
         self.active_task: Optional[TaskContext] = None
-        self._lock = asyncio.Lock()
-        self._cancel_event = asyncio.Event()
+        self._lock: Optional[asyncio.Lock] = None
+        self._cancel_event: Optional[asyncio.Event] = None
+
+    @property
+    def lock(self) -> asyncio.Lock:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if self._lock is None or getattr(self._lock, "_loop", None) not in (loop, None):
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    @property
+    def cancel_event(self) -> asyncio.Event:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if self._cancel_event is None or getattr(self._cancel_event, "_loop", None) not in (loop, None):
+            self._cancel_event = asyncio.Event()
+        return self._cancel_event
 
     # =========================================================================
     # 1. Telemetry & State Broadcasting
@@ -76,6 +97,8 @@ class TaskController:
             "completed_at": task.completed_at,
             "cancel_requested": task.cancel_requested,
             "last_error": task.last_error,
+            "last_failure_type": task.last_failure_type,
+            "recovery_history": list(task.recovery_history),
             "extra": extra or {},
         }
         try:
@@ -130,7 +153,7 @@ class TaskController:
         target_task.completed_at = time.time()
         target_task.transition_to(TaskState.CANCELLED, {"reason": reason})
 
-        self._cancel_event.set()
+        self.cancel_event.set()
         await self._broadcast_state_change(target_task, {"reason": reason})
 
         logger.info(f"[TaskController] Task '{target_task.task_id}' CANCELLED. Reason: {reason}")
@@ -164,14 +187,14 @@ class TaskController:
 
     async def _execute_step(self, task: TaskContext, step: TaskStep, world_state: Any = None) -> Dict[str, Any]:
         """Execute a single action step with per-step timeout, ToolCritic validation, and instant cancellation check."""
-        if task.cancel_requested or self._cancel_event.is_set():
+        if task.cancel_requested or (self._cancel_event is not None and self._cancel_event.is_set()):
             raise asyncio.CancelledError(task.cancellation_reason or "Cancelled before step execution")
 
         step.status = TaskStatus.IN_PROGRESS
         action_name = step.action_name
         arguments = step.arguments
 
-        # Pre-execution Tool Critic check
+        # Pre-execution Tool Critic check (FAIL-CLOSED)
         try:
             from backend.agent.critic import tool_critic
             verdict = tool_critic.validate_tool_call(action_name, arguments, world_state)
@@ -182,22 +205,48 @@ class TaskController:
                 res = {
                     "success": False,
                     "error": verdict.reason,
-                    "failure_type": verdict.failure_type.value if verdict.failure_type else "CRITIC_REJECTED"
+                    "failure_type": verdict.failure_type.value if verdict.failure_type else "CRITIC_REJECTED",
+                    "blocked_by_critic": True,
                 }
                 step.result = res
                 return res
             arguments = verdict.sanitized_arguments
         except Exception as ex:
-            logger.debug(f"[TaskController] Critic validation error: {ex}")
+            logger.error(f"[TaskController] [{task.task_id}] Critic validation error for '{action_name}' — failing closed: {ex}")
+            step.status = TaskStatus.FAILED
+            step.error = f"Critic validation error: {ex}"
+            res = {
+                "success": False,
+                "error": step.error,
+                "failure_type": "CRITIC_ERROR",
+                "blocked_by_critic": True,
+            }
+            step.result = res
+            return res
 
         logger.info(f"[TaskController] [{task.task_id}] Executing step: '{step.description}' ({action_name})")
 
+        try:
+            from backend.server.websocket_manager import ws_manager
+            await ws_manager.broadcast("tool_call", {
+                "tool": action_name,
+                "name": action_name,
+                "arguments": arguments,
+                "task_id": task.task_id,
+                "step_id": step.id,
+            })
+        except Exception:
+            pass
+
         tool_task = asyncio.create_task(mcp_bridge.call_tool(action_name, arguments))
-        cancel_waiter = asyncio.create_task(self._cancel_event.wait())
+        cancel_waiter = asyncio.create_task(self.cancel_event.wait())
+
+        # Resolve step timeout: honour long-running tool timeouts if defined, otherwise task default
+        step_timeout = max(task.step_timeout_seconds, mcp_bridge._resolve_tool_timeout(action_name))
 
         done, pending = await asyncio.wait(
             [tool_task, cancel_waiter],
-            timeout=task.step_timeout_seconds,
+            timeout=step_timeout,
             return_when=asyncio.FIRST_COMPLETED,
         )
 
@@ -208,10 +257,24 @@ class TaskController:
             raise asyncio.CancelledError(task.cancellation_reason or "Task was cancelled during step execution")
 
         if tool_task not in done:
-            raise asyncio.TimeoutError(f"Step '{step.id}' exceeded step timeout of {task.step_timeout_seconds}s")
+            raise asyncio.TimeoutError(f"Step '{step.id}' exceeded step timeout of {step_timeout}s")
 
         result = tool_task.result()
         step.result = result
+
+        try:
+            from backend.server.websocket_manager import ws_manager
+            await ws_manager.broadcast("tool_result", {
+                "tool": action_name,
+                "name": action_name,
+                "success": result.get("success", True) if isinstance(result, dict) else True,
+                "result": result,
+                "task_id": task.task_id,
+                "step_id": step.id,
+            })
+        except Exception:
+            pass
+
         return result
 
     # =========================================================================
@@ -224,9 +287,9 @@ class TaskController:
         Enforces:
         CREATED -> UNDERSTANDING -> PLANNING -> EXECUTING (with observation/verification/recovery) -> COMPLETED/FAILED/CANCELLED.
         """
-        async with self._lock:
+        async with self.lock:
             self.active_task = task
-            self._cancel_event.clear()
+            self.cancel_event.clear()
             task.started_at = time.time()
 
             try:
@@ -246,6 +309,8 @@ class TaskController:
                     "task_id": task.task_id,
                     "state": "failed",
                     "error": task.last_error,
+                    "terminal_verified": False,
+                    "failure_type": "TIMEOUT",
                     "duration_ms": int((time.time() - task.started_at) * 1000),
                 }
             except asyncio.CancelledError as e:
@@ -258,6 +323,8 @@ class TaskController:
                     "task_id": task.task_id,
                     "state": "cancelled",
                     "message": task.cancellation_reason or "Task was cancelled",
+                    "terminal_verified": False,
+                    "failure_type": "CANCELLED",
                     "duration_ms": int((time.time() - task.started_at) * 1000),
                 }
             finally:
@@ -278,8 +345,17 @@ class TaskController:
         # Phase 2: Planning
         task.transition_to(TaskState.PLANNING)
         await self._broadcast_state_change(task)
-        plan: TaskPlan = await self.planner.create_plan(task.goal, world_state)
-        task.plan = plan
+        if task.plan is not None and task.plan.steps:
+            plan = task.plan
+        else:
+            # Build conversation/task history context for pronoun and anaphora resolution
+            recent_history: List[Dict[str, Any]] = list(task.history)
+            if not recent_history and hasattr(self, "tasks"):
+                for past_task in list(self.tasks.values())[-5:]:
+                    if past_task.task_id != task.task_id and past_task.goal:
+                        recent_history.append({"goal": past_task.goal})
+            plan = await self.planner.create_plan(task.goal, world_state, history=recent_history)
+            task.plan = plan
 
         logger.info(
             f"[TaskController] [{task.task_id}] Plan generated with {len(plan.steps)} steps and "
@@ -287,6 +363,8 @@ class TaskController:
         )
 
         iteration = 0
+        last_failed_sig = None
+        stagnation_count = 0
         while iteration < max_iterations and not plan.is_complete:
             iteration += 1
 
@@ -330,6 +408,22 @@ class TaskController:
             task.transition_to(TaskState.EXECUTING, {"step_id": step.id, "action": step.action_name})
             await self._broadcast_state_change(task)
 
+            # Broadcast progress at start of step (Phase 5 Item 5.2)
+            try:
+                from backend.server.websocket_manager import ws_manager
+                await ws_manager.broadcast("task_progress", {
+                    "task_id": task.task_id,
+                    "goal": task.goal,
+                    "step_index": plan.current_step_index + 1,
+                    "total_steps": len(plan.steps),
+                    "step_id": step.id,
+                    "description": step.description,
+                    "action_name": step.action_name,
+                    "status": "executing",
+                })
+            except Exception:
+                pass
+
             prev_world_state = world_state
             try:
                 await self._execute_step(task, step, world_state)
@@ -339,6 +433,52 @@ class TaskController:
                 logger.error(f"[TaskController] [{task.task_id}] Step '{step.id}' threw exception: {ex}")
                 step.error = str(ex)
                 step.status = TaskStatus.FAILED
+
+            # 1. Gate: Requires Human Confirmation
+            if isinstance(step.result, dict) and step.result.get("requires_confirmation") and not step.arguments.get("confirmed"):
+                task.last_error = step.result.get("error") or "Confirmation required"
+                task.last_failure_type = "CONFIRMATION_REQUIRED"
+                step.status = TaskStatus.FAILED
+                task.transition_to(TaskState.FAILED, {"reason": "confirmation_required"})
+                await self._broadcast_state_change(task)
+                duration_ms = int((time.time() - t0) * 1000)
+                prompt_text = step.result.get("error") or step.result.get("message") or f"This action ('{step.action_name}') needs your confirmation before I proceed."
+                return {
+                    "success": False,
+                    "task_id": task.task_id,
+                    "state": "waiting_for_confirmation",
+                    "goal": task.goal,
+                    "duration_ms": duration_ms,
+                    "requires_confirmation": True,
+                    "pending_confirmation": {
+                        "tool": step.action_name,
+                        "arguments": step.arguments,
+                        "prompt": prompt_text,
+                    },
+                    "failure_type": "CONFIRMATION_REQUIRED",
+                    "executed_actions": [s.action_name for s in plan.steps if s.status == TaskStatus.COMPLETED],
+                    "step_results": {s.id: s.result for s in plan.steps if s.result is not None},
+                    "terminal_verified": False,
+                    "error": prompt_text,
+                    "final_world_state": world_state.model_dump(),
+                }
+
+            # 2. Gate: Blocked by ToolCritic or SafetyPolicy (fail closed)
+            if isinstance(step.result, dict) and step.result.get("blocked_by_critic"):
+                step.status = TaskStatus.FAILED
+                task.last_error = step.result.get("error") or "Blocked by tool critic"
+                task.last_failure_type = step.result.get("failure_type") or "CRITIC_REJECTED"
+                task.transition_to(TaskState.FAILED, {"reason": task.last_error})
+                await self._broadcast_state_change(task)
+                break
+
+            if isinstance(step.result, dict) and step.result.get("blocked_by_policy"):
+                step.status = TaskStatus.FAILED
+                task.last_error = step.result.get("error") or "Blocked by safety policy"
+                task.last_failure_type = "SAFETY_BLOCKED"
+                task.transition_to(TaskState.FAILED, {"reason": task.last_error})
+                await self._broadcast_state_change(task)
+                break
 
             # 3. Waiting for observation (DOM settling & visual render)
             task.transition_to(TaskState.WAITING_FOR_OBSERVATION, {"step_id": step.id})
@@ -357,16 +497,54 @@ class TaskController:
             if step_verified:
                 step.status = TaskStatus.COMPLETED
                 logger.info(f"[TaskController] [{task.task_id}] Step '{step.id}' verified successfully.")
+                try:
+                    from backend.server.websocket_manager import ws_manager
+                    await ws_manager.broadcast("task_progress", {
+                        "task_id": task.task_id,
+                        "goal": task.goal,
+                        "step_index": plan.current_step_index + 1,
+                        "total_steps": len(plan.steps),
+                        "step_id": step.id,
+                        "description": step.description,
+                        "action_name": step.action_name,
+                        "status": "completed",
+                    })
+                except Exception:
+                    pass
                 plan.advance()
+                last_failed_sig = None
+                stagnation_count = 0
             else:
                 logger.warning(f"[TaskController] [{task.task_id}] Step '{step.id}' verification failed.")
+
+                # Anti-loop circuit breaker: detect if the same action+args fails twice consecutively
+                step_sig = (step.action_name, json.dumps(step.arguments, sort_keys=True, default=str))
+                if step_sig == last_failed_sig:
+                    stagnation_count += 1
+                    if stagnation_count >= 2:
+                        logger.error(
+                            f"[TaskController] [{task.task_id}] Loop circuit breaker triggered: "
+                            f"step '{step.action_name}' repeated failure. Aborting execution loop."
+                        )
+                        step.status = TaskStatus.FAILED
+                        task.last_error = f"Loop circuit breaker triggered on repeated failure of '{step.action_name}'"
+                        if not task.last_failure_type:
+                            task.last_failure_type = "VERIFICATION_FAILED"
+                        task.transition_to(TaskState.FAILED, {"reason": task.last_error})
+                        await self._broadcast_state_change(task)
+                        break
+                else:
+                    last_failed_sig = step_sig
+                    stagnation_count = 1
                 from backend.agent.taxonomy import classify_failure
+                err_input = step.error or (step.result.get("error") if isinstance(step.result, dict) else None) or "Verification failed"
                 diagnosis = classify_failure(
-                    error_input=step.error or "Verification failed",
+                    error_input=err_input,
                     action_name=step.action_name,
                     step_id=step.id,
                     attempt_number=step.retries_taken + 1
                 )
+                task.last_failure_type = diagnosis.failure_type.value
                 logger.info(
                     f"[TaskController] [{task.task_id}] Failure classified as {diagnosis.failure_type.value}: "
                     f"strategy={diagnosis.recommended_strategy}"
@@ -375,6 +553,7 @@ class TaskController:
                 if not diagnosis.can_retry:
                     step.status = TaskStatus.FAILED
                     task.last_error = f"Non-retryable failure: {diagnosis.failure_type.value} ({diagnosis.error_message})"
+                    task.last_failure_type = diagnosis.failure_type.value
                     task.transition_to(TaskState.FAILED, {"reason": task.last_error})
                     await self._broadcast_state_change(task)
                     break
@@ -387,7 +566,16 @@ class TaskController:
                     )
                     await self._broadcast_state_change(task)
                     recovery_ok = await self.recovery.attempt_recovery(step, world_state)
-                    if task.cancel_requested or self._cancel_event.is_set():
+                    task.recovery_history.append({
+                        "step_id": step.id,
+                        "action_name": step.action_name,
+                        "attempt": step.retries_taken,
+                        "strategy": diagnosis.recommended_strategy,
+                        "failure_type": diagnosis.failure_type.value,
+                        "success": bool(recovery_ok),
+                        "timestamp": time.time(),
+                    })
+                    if task.cancel_requested or self.cancel_event.is_set():
                         raise asyncio.CancelledError(task.cancellation_reason)
                     if not recovery_ok:
                         plan = await self.planner.replan(
@@ -396,23 +584,45 @@ class TaskController:
                         task.plan = plan
                 else:
                     step.status = TaskStatus.FAILED
+                    task.recovery_history.append({
+                        "step_id": step.id,
+                        "action_name": step.action_name,
+                        "attempt": step.retries_taken,
+                        "strategy": "replan",
+                        "failure_type": diagnosis.failure_type.value,
+                        "success": False,
+                        "timestamp": time.time(),
+                    })
                     task.transition_to(TaskState.RECOVERING, {"step_id": step.id, "replan": True})
                     await self._broadcast_state_change(task)
                     plan = await self.planner.replan(plan, world_state, reason=f"Max retries exceeded for step {step.id}")
                     task.plan = plan
 
-            if task.cancel_requested or self._cancel_event.is_set():
+            if task.cancel_requested or self.cancel_event.is_set():
                 raise asyncio.CancelledError(task.cancellation_reason)
 
-            # Check if terminal predicates are met early
-            if len(plan.terminal_predicates) > 0 and await self.verifier.check_predicates(plan.terminal_predicates, world_state):
-                logger.info(f"[TaskController] [{task.task_id}] Terminal predicates satisfied early!")
-                plan.is_complete = True
-                break
+            # Check if all planned steps are complete and terminal predicates are met.
+            # Never terminate early while operational steps (like typing text, clicking, saving) are still pending.
+            has_pending_steps = any(s.status == TaskStatus.PENDING for s in plan.steps)
+            if not has_pending_steps and len(plan.terminal_predicates) > 0:
+                if await self.verifier.check_predicates(plan.terminal_predicates, world_state):
+                    logger.info(f"[TaskController] [{task.task_id}] Terminal predicates satisfied!")
+                    plan.is_complete = True
+                    break
 
         # Final Transition
         task.completed_at = time.time()
         duration_ms = int((task.completed_at - t0) * 1000)
+
+        # Collect the action names of steps that actually executed (verified or attempted),
+        # so callers can synthesize honest, evidence-based responses.
+        executed_actions = [
+            s.action_name
+            for s in plan.steps
+            if s.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.IN_PROGRESS, TaskStatus.RECOVERING)
+        ]
+
+        step_results = {s.id: s.result for s in plan.steps if s.result is not None}
 
         if plan.is_complete:
             task.transition_to(TaskState.COMPLETED, {"duration_ms": duration_ms})
@@ -426,6 +636,10 @@ class TaskController:
                 "duration_ms": duration_ms,
                 "steps_completed": plan.current_step_index,
                 "total_steps": len(plan.steps),
+                "executed_actions": executed_actions,
+                "step_results": step_results,
+                "terminal_verified": True,
+                "recovery_history": list(task.recovery_history),
                 "final_world_state": world_state.model_dump(),
             }
         else:
@@ -438,14 +652,27 @@ class TaskController:
                 "state": "failed",
                 "goal": task.goal,
                 "duration_ms": duration_ms,
+                "steps_completed": plan.current_step_index,
+                "total_steps": len(plan.steps),
+                "executed_actions": executed_actions,
+                "step_results": step_results,
+                "terminal_verified": False,
+                "failure_type": task.last_failure_type or "VERIFICATION_FAILED",
+                "recovery_history": list(task.recovery_history),
                 "error": task.last_error or "One or more steps failed or could not be verified",
                 "final_world_state": world_state.model_dump(),
             }
 
-    async def execute_goal(self, goal: str, timeout_seconds: float = 120.0, step_timeout_seconds: float = 30.0) -> Dict[str, Any]:
+    async def execute_goal(
+        self,
+        goal: str,
+        timeout_seconds: float = 120.0,
+        step_timeout_seconds: float = 30.0,
+        max_iterations: int = 15,
+    ) -> Dict[str, Any]:
         """High-level shortcut creating and executing a task in one call."""
         task = self.create_task(goal, timeout_seconds=timeout_seconds, step_timeout_seconds=step_timeout_seconds)
-        return await self.execute_task(task)
+        return await self.execute_task(task, max_iterations=max_iterations)
 
 
 # Global Singleton Instance

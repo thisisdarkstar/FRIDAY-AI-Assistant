@@ -27,8 +27,53 @@ DESTRUCTIVE_COMMAND_PATTERNS = [
     re.compile(r'\bdiskpart\b', re.IGNORECASE),
     re.compile(r'\b(rmdir|rd)\s+/[sS]', re.IGNORECASE),
     re.compile(r'\bdel\s+.*(/[fF]/[sS]|/[sS]/[fF])', re.IGNORECASE),
-    re.compile(r'\b(remove-item|ri|rm)\s+.*-recurse.*-force', re.IGNORECASE)
+    re.compile(r'\b(remove-item|ri|rm)\s+.*-recurse.*-force', re.IGNORECASE),
+    # Expanded coverage: deletion, remote-code download+exec, service/registry tampering.
+    re.compile(r'\bremove-item\b', re.IGNORECASE),
+    re.compile(r'\brm\s+-rf\b', re.IGNORECASE),
+    re.compile(r'\bdel\s+/[a-z]', re.IGNORECASE),
+    re.compile(r'\b(icacls|takeown)\b', re.IGNORECASE),
+    re.compile(r'\breg\s+(delete|add)\b', re.IGNORECASE),
+    re.compile(r'\b(sc|net)\s+(stop|delete|config)\b', re.IGNORECASE),
+    re.compile(r'\bbcdedit\b', re.IGNORECASE),
+    re.compile(r'\bcipher\s+/w', re.IGNORECASE),
+    # Remote-code-execution chains (download then pipe to interpreter): the classic RCE pattern.
+    re.compile(r'(invoke-webrequest|iwr|curl|wget|invoke-expression|iex).*\|\s*(iex|invoke-expression|powershell|cmd|bash|sh)\b', re.IGNORECASE),
+    re.compile(r'\b(iex|invoke-expression)\b', re.IGNORECASE),
+    re.compile(r'downloadstring\s*\(', re.IGNORECASE),
 ]
+
+
+# Secret-bearing environment variable names/suffixes that must NOT be inherited by
+# arbitrary/LLM-synthesized code executed in the "sandbox".
+_SECRET_ENV_EXACT = {
+    "GROQ_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY",
+    "HF_TOKEN", "HUGGINGFACE_TOKEN", "FRIDAY_SESSION_TOKEN", "AWS_SECRET_ACCESS_KEY",
+    "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN",
+}
+_SECRET_ENV_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIAL", "_CREDENTIALS")
+
+
+def build_scrubbed_env() -> Dict[str, str]:
+    """
+    Build an execution environment for untrusted/arbitrary code that:
+      - strips secret-bearing variables (API keys, tokens, passwords),
+      - clears PYTHONPATH so the FRIDAY backend package is NOT importable,
+      - disables user site-packages so injected code cannot pick up unexpected modules.
+    Keeps only what a benign script needs (PATH, SystemRoot, TEMP, etc.).
+    """
+    scrubbed: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if ku in _SECRET_ENV_EXACT:
+            continue
+        if any(ku.endswith(sfx) for sfx in _SECRET_ENV_SUFFIXES):
+            continue
+        scrubbed[k] = v
+    # Ensure the project root is not importable and user site is ignored.
+    scrubbed["PYTHONPATH"] = ""
+    scrubbed["PYTHONNOUSERSITE"] = "1"
+    return scrubbed
 
 
 # --- Terminal & Python Execution ---
@@ -62,42 +107,73 @@ def run_terminal_command(command: str, cwd: str = ".", timeout_seconds: int = 30
             errors="replace"
         )
 
+        out_str = process.stdout.strip()
+        err_str = process.stderr.strip()
+        is_ok = process.returncode == 0
         return {
-            "success": process.returncode == 0,
+            "success": is_ok,
+            "verified": is_ok,
             "exit_code": process.returncode,
-            "stdout": process.stdout.strip(),
-            "stderr": process.stderr.strip(),
+            "error_code": None if is_ok else f"EXIT_{process.returncode}",
+            "stdout": out_str,
+            "stderr": err_str,
+            "message": out_str if is_ok else (err_str or f"Command exited with code {process.returncode}"),
+            "data": {"stdout": out_str, "stderr": err_str, "exit_code": process.returncode},
             "command": command
         }
     except subprocess.TimeoutExpired:
         logger.warning(f"Command timed out after {timeout_seconds}s: {command}")
         return {
             "success": False,
+            "verified": False,
             "error": f"Command timed out after {timeout_seconds} seconds",
+            "message": f"Command timed out after {timeout_seconds} seconds",
+            "error_code": "TIMEOUT",
+            "data": None,
             "exit_code": -1,
             "command": command
         }
     except Exception as e:
         logger.error(f"Error executing command '{command}': {e}")
-        return {"success": False, "error": str(e), "exit_code": -1, "command": command}
+        return {
+            "success": False,
+            "verified": False,
+            "error": str(e),
+            "message": str(e),
+            "error_code": "EXECUTION_ERROR",
+            "data": None,
+            "exit_code": -1,
+            "command": command
+        }
 
 
 def execute_python_code(code: str, timeout_seconds: int = 20) -> Dict[str, Any]:
-    """Execute Python code in an isolated subprocess and return output."""
+    """Execute Python code in a restricted, isolated subprocess and return output.
+
+    Hardening (Step 5): runs with a scrubbed environment (no API keys/tokens), Python
+    isolated mode (-I: ignores env vars, user site, and does NOT put the script's dir on
+    sys.path in a way that exposes the project), an empty PYTHONPATH so the FRIDAY backend
+    package cannot be imported, and a jailed working directory.
+    """
+    temp_dir = None
     temp_file = None
     try:
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+        # Jail execution to a dedicated temp directory (not the project root).
+        temp_dir = tempfile.mkdtemp(prefix="friday_pyexec_")
+        temp_file = os.path.join(temp_dir, "snippet.py")
+        with open(temp_file, "w", encoding="utf-8") as f:
             f.write(code)
-            temp_file = f.name
 
         python_exe = sys.executable or "python"
         process = subprocess.run(
-            [python_exe, temp_file],
+            [python_exe, "-I", temp_file],  # -I: isolated mode
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            cwd=temp_dir,
+            env=build_scrubbed_env(),
         )
 
         return {
@@ -117,11 +193,14 @@ def execute_python_code(code: str, timeout_seconds: int = 20) -> Dict[str, Any]:
         logger.error(f"Error executing Python code: {e}")
         return {"success": False, "error": str(e), "exit_code": -1}
     finally:
-        if temp_file and os.path.exists(temp_file):
-            try:
+        try:
+            if temp_file and os.path.exists(temp_file):
                 os.remove(temp_file)
-            except Exception:
-                pass
+            if temp_dir and os.path.isdir(temp_dir):
+                import shutil
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        except Exception:
+            pass
 
 
 # --- Git Version Control Tools ---

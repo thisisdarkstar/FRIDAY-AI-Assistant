@@ -6,6 +6,8 @@ Maintains state across microphone, continuous STT, VAD, and TTS playback.
 
 import asyncio
 import logging
+import os
+import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -60,6 +62,8 @@ class VoiceSessionManager:
     def __init__(self):
         self._session = VoiceSession()
         self._lock = asyncio.Lock()
+        self._last_wake_time = 0.0
+        self._wake_session_ttl = 15.0  # seconds follow-up turns remain awake after wake word
 
     @property
     def session(self) -> VoiceSession:
@@ -112,9 +116,11 @@ class VoiceSessionManager:
                 self._session.current_tts_session_id = None
                 self._session.state = VoiceState.LISTENING if self._session.listening else VoiceState.IDLE
                 self._session.updated_at = time.time()
+                # Renew conversational dialogue window from the exact moment speech concludes
+                self._last_wake_time = time.time()
         await self.emit_event("tts_finished", {"session_id": tts_session_id})
 
-    async def on_barge_in(self, reason: str = "user_speech") -> None:
+    async def on_barge_in(self, reason: str = "user_speech", cancel_task: bool = False, preserve_bookmark: bool = True) -> None:
         """Called when genuine user speech interrupts active TTS playback."""
         from backend.voice.tts_session import tts_session_manager
         cancelled_id = None
@@ -127,7 +133,8 @@ class VoiceSessionManager:
             self._session.updated_at = time.time()
 
         # Stop audio hardware & cancel TTS session
-        tts_session_manager.cancel_all(reason=f"barge_in:{reason}")
+        self._last_wake_time = time.time()
+        tts_session_manager.cancel_all(reason=f"barge_in:{reason}", preserve_bookmark=preserve_bookmark)
 
         try:
             import sounddevice as sd
@@ -135,17 +142,19 @@ class VoiceSessionManager:
         except Exception:
             pass
 
-        # Cancel any in-flight autonomous agent execution
-        try:
-            from backend.agent.task_controller import task_controller
-            await task_controller.cancel_current_task(reason=f"Voice barge-in interrupted ({reason})")
-        except Exception as ex:
-            logger.debug(f"[VoiceSessionManager] Could not cancel task_controller on barge-in: {ex}")
+        # Cancel in-flight autonomous tasks ONLY if explicitly requested (e.g. stop/cancel commands)
+        if cancel_task:
+            try:
+                from backend.agent.task_controller import task_controller
+                await task_controller.cancel_current_task(reason=f"Voice barge-in interrupted ({reason})")
+            except Exception as ex:
+                logger.debug(f"[VoiceSessionManager] Could not cancel task_controller on barge-in: {ex}")
 
-        logger.info(f"[VoiceSessionManager] BARGE-IN triggered! Session '{cancelled_id}' cancelled.")
+        logger.info(f"[VoiceSessionManager] BARGE-IN triggered! Session '{cancelled_id}' cancelled (preserve_bookmark={preserve_bookmark}).")
         await self.emit_event("voice.barge_in", {
             "previous_tts_session_id": cancelled_id,
             "reason": reason,
+            "preserve_bookmark": preserve_bookmark,
         })
         await self.emit_event("tts_cancelled", {
             "session_id": cancelled_id,
@@ -174,6 +183,335 @@ class VoiceSessionManager:
             "tools_called": tools_called or [],
         })
 
+    async def handle_user_utterance(
+        self,
+        text: str,
+        speak: bool = True,
+        source: str = "voice",
+        session_id: str = "voice",
+    ) -> Dict[str, Any]:
+        """
+        Unified Authoritative Voice Pipeline Handler (Phase 3 Item 3.6).
+        Coordinates stop phrases, task cancel, acoustic echo suppression,
+        barge-in, agent execution, telemetry broadcast, persistent memory logging,
+        and streaming speech synthesis across both HTTP and CLI voice entrypoints.
+        """
+        clean_text = (text or "").strip()
+        if not clean_text:
+            return {"success": False, "error": "Empty voice text", "action": "ignored"}
+
+        from backend.voice.kokoro_tts import kokoro_tts
+        from backend.voice.echo_filter import echo_filter
+        from backend.voice.tts_session import tts_session_manager
+        from backend.memory.store import memory_store
+        from backend.server.websocket_manager import ws_manager
+        from backend.agent.core import friday_agent
+        from backend.agent.task_queue import task_queue_manager
+
+        clean_lower = clean_text.lower().rstrip(".!?,")
+
+        # 1. HARD STOP Detection (Immediately halts speech, cancels active task, and purges queue)
+        hard_stop_phrases = {
+            "stop", "friday stop", "hey friday stop", "hi friday stop",
+            "shut up", "be quiet", "cancel", "halt", "stop speaking",
+            "stop reading", "quiet", "silence", "stop it", "never mind",
+            "nevermind", "forget it", "dismiss", "abort", "terminate",
+            "that's enough", "thats enough", "that is enough", "enough",
+            "okay that's enough", "ok that's enough", "okay stop", "ok stop",
+            "stop talking", "please stop", "alright that's enough", "that will do",
+            "that'll do", "shut down", "hush", "shh", "cut it out", "stop it friday"
+        }
+        task_cancel_phrases = {
+            "stop task", "cancel task", "stop the task", "cancel the task", "cancel that"
+        }
+
+        is_hard_stop = (
+            clean_lower in hard_stop_phrases
+            or clean_lower in task_cancel_phrases
+            or any(clean_lower.endswith(f" {s}") for s in [
+                "stop", "shut up", "be quiet", "silence", "cancel", "never mind",
+                "forget it", "that's enough", "thats enough", "that is enough",
+                "enough", "stop talking", "cut it out", "that'll do"
+            ])
+            or any(clean_lower.startswith(f"{s} ") for s in [
+                "stop", "shut up", "be quiet", "cancel", "that's enough",
+                "thats enough", "that is enough", "enough", "stop talking"
+            ])
+            or bool(re.search(r"\b(that'?s enough|that is enough|stop talking|be quiet|shut up)\b", clean_lower))
+        )
+
+        if is_hard_stop:
+            logger.info(f"[VoiceSession] Hard stop triggered: '{clean_text}'. Halting audio, purging queue, and cancelling tasks.")
+            task_queue_manager.clear()
+            tts_session_manager.clear_bookmark()
+            kokoro_tts.interrupt(preserve_bookmark=False)
+            await self.on_barge_in(reason="hard_stop", cancel_task=True, preserve_bookmark=False)
+            await ws_manager.broadcast("status", {"state": "idle"})
+            return {"success": True, "action": "hard_stop", "message": "Stopped, queue cleared, and tasks cancelled."}
+
+        # 1.5 PAUSE / HOLD ON Detection (Bookmarks remaining speech so user can resume anytime)
+        pause_phrases = {
+            "pause", "friday pause", "hey friday pause", "hi friday pause",
+            "hold on", "hold on friday", "wait a second", "wait a minute",
+            "hold up", "pause speaking", "pause reading", "pause playback", "pause audio"
+        }
+        is_pause = (
+            clean_lower in pause_phrases
+            or clean_lower == "pause"
+            or any(clean_lower.startswith(f"{p} ") for p in ["pause", "hold on", "wait a second"])
+        )
+        if is_pause:
+            logger.info(f"[VoiceSession] Pause triggered: '{clean_text}'. Bookmarking remaining speech.")
+            tts_session_manager.create_bookmark(reason="user_pause")
+            kokoro_tts.interrupt(preserve_bookmark=True)
+            await self.on_barge_in(reason="user_pause", cancel_task=False, preserve_bookmark=True)
+            ack = "Paused. Say 'continue' whenever you are ready, Boss."
+            await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
+            if speak:
+                asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+            await ws_manager.broadcast("status", {"state": "paused"})
+            return {"success": True, "action": "speech_paused", "response": ack}
+
+        # 1.6 RESUME / CONTINUE Detection (Seamlessly resumes from where speech paused)
+        resume_phrases = {
+            "continue", "resume", "go ahead", "keep going", "read on",
+            "continue reading", "unpause", "friday continue", "friday resume",
+            "carry on", "keep reading", "play on"
+        }
+        if clean_lower in resume_phrases:
+            logger.info(f"[VoiceSession] Resume triggered: '{clean_text}'.")
+            bookmark = tts_session_manager.get_bookmark()
+            if bookmark and bookmark.remaining_text:
+                remaining_text = bookmark.remaining_text
+                tts_session_manager.clear_bookmark()
+                logger.info(f"[VoiceSession] Resuming speech bookmark: '{remaining_text[:60]}...'")
+                await ws_manager.broadcast("agent_response", {"text": f"[Resuming] {remaining_text}", "source": source})
+                if speak:
+                    asyncio.create_task(kokoro_tts.speak_stream_async(remaining_text))
+                await ws_manager.broadcast("status", {"state": "speaking"})
+                return {"success": True, "action": "speech_resumed", "response": remaining_text}
+            else:
+                ack = "There is nothing paused right now, Boss."
+                await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
+                if speak:
+                    asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+                return {"success": True, "action": "nothing_paused", "response": ack}
+
+        # 1.7 REPEAT / CLARIFICATION Detection
+        repeat_phrases = {
+            "repeat that", "what did you say", "say that again", "repeat last",
+            "repeat", "pardon", "could you repeat that", "can you repeat that"
+        }
+        if clean_lower in repeat_phrases:
+            last_text = self._session.last_assistant_text
+            if last_text:
+                repeat_text = f"I said: {last_text}"
+                await ws_manager.broadcast("agent_response", {"text": repeat_text, "source": source})
+                if speak:
+                    asyncio.create_task(kokoro_tts.speak_stream_async(repeat_text))
+                return {"success": True, "action": "repeated", "response": repeat_text}
+
+        # 1.8 DYNAMIC QUEUE COMMAND ("Also do X", "Queue Y", "Then do Z")
+        queue_prefixes = ("also ", "and also ", "queue ", "add to queue ", "then ")
+        matched_queue_prefix = None
+        for qp in queue_prefixes:
+            if clean_lower.startswith(qp):
+                matched_queue_prefix = qp
+                break
+
+        if matched_queue_prefix:
+            sub_cmd = clean_text[len(matched_queue_prefix):].lstrip(" ,:!-").strip()
+            if sub_cmd:
+                item = task_queue_manager.enqueue(sub_cmd, source=source, session_id=session_id)
+                ack = f"Added '{sub_cmd}' to the task queue."
+                logger.info(f"[VoiceSession] Explicitly queued: '{sub_cmd}'")
+                await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
+                if speak and not tts_session_manager.is_speaking():
+                    asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+                return {"success": True, "action": "command_queued", "queued_command": sub_cmd, "response": ack}
+
+        # 2. Acoustic Feedback & Speaker Echo Suppression
+        if echo_filter.is_echo(clean_text):
+            logger.info(f"[VoiceSession] Acoustic feedback suppressed: '{clean_text}' matches recent assistant speech.")
+            await self.emit_event("voice_echo_detected", {"text": clean_text})
+            return {
+                "success": True,
+                "action": "echo_suppressed",
+                "message": "Acoustic feedback suppressed.",
+                "query": clean_text
+            }
+
+        # 3. Wake Word & Active Dialogue Verification
+        clean_lower = clean_text.lower()
+        wake_prefixes = ("hey friday", "hi friday", "ok friday", "okay friday", "friday")
+
+        matched_prefix = None
+        for p in wake_prefixes:
+            if clean_lower == p or clean_lower.startswith(p + " ") or clean_lower.startswith(p + ","):
+                matched_prefix = p
+                break
+
+        now = time.time()
+        require_wake = os.getenv("FRIDAY_REQUIRE_WAKE_WORD", "true").strip().lower() in ("1", "true", "yes", "on")
+        is_active_dialogue = (now - self._last_wake_time) < self._wake_session_ttl
+
+        if not matched_prefix and require_wake and source in ("voice", "cli_voice", "websocket_voice") and not is_active_dialogue:
+            logger.info(f"[VoiceSession] Voice utterance '{clean_text}' ignored: Wake word ('Hey Friday') not detected and not in active dialogue.")
+            return {
+                "success": False,
+                "action": "ignored_no_wake_word",
+                "message": "Ignored: wake word ('Hey Friday') required to activate.",
+                "response": ""
+            }
+
+        # 3.2 Authorized Barge-In if assistant was speaking (Halt audio immediately for verified user turn)
+        if tts_session_manager.is_speaking():
+            logger.info(f"[VoiceSession] Authorized user barged in during speech with: '{clean_text}'. Stopping active audio.")
+            await self.on_barge_in(reason="user_utterance", cancel_task=False, preserve_bookmark=True)
+
+        # 3.5 Process Wake Word acknowledgement or command extraction
+        if matched_prefix:
+            self._last_wake_time = now
+            await ws_manager.broadcast("wake_detected", {"wake_word": matched_prefix})
+            stripped = clean_text[len(matched_prefix):].lstrip(" ,:!-").strip()
+            if not stripped:
+                user_name = memory_store.get_preference("user_name", "Boss")
+                ack = f"Yes, {user_name}?"
+                await self.on_agent_processing_start(clean_text)
+                await self.on_agent_processing_complete(ack, [])
+                await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
+                if speak:
+                    asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+                await ws_manager.broadcast("status", {"state": "listening"})
+                return {"success": True, "action": "wake_acknowledged", "response": ack}
+            clean_text = stripped
+        else:
+            self._last_wake_time = now
+
+        # 3.8 Multi-Intent / Chained Command Parsing in Single Utterance ("X and then Y")
+        chain_delimiters = [
+            r'\s+and\s+then\s+',
+            r',\s*then\s+',
+            r'\s+and\s+after\s+that\s+',
+            r',\s*after\s+that\s+',
+            r'\s+and\s+also\s+',
+        ]
+        chain_regex = "|".join(chain_delimiters)
+        split_commands = [c.strip() for c in re.split(chain_regex, clean_text, flags=re.IGNORECASE) if c.strip()]
+        if len(split_commands) > 1:
+            clean_text = split_commands[0]
+            for subsequent in split_commands[1:]:
+                task_queue_manager.enqueue(subsequent, source=source, session_id=session_id)
+            logger.info(f"[VoiceSession] Chained command split: primary='{clean_text}', queued={split_commands[1:]}")
+
+        # Retain recent speech bookmark (< 60s) from barge-in so user can say 'continue'
+        # after a quick command; expire older bookmarks.
+        existing_bm = tts_session_manager.get_bookmark()
+        if existing_bm:
+            bm_age = time.time() - getattr(existing_bm, "interrupted_at", 0)
+            if bm_age > 60:
+                tts_session_manager.clear_bookmark()
+
+        # 4. Execute via Agent with Concurrent Pipelined Speech Synthesis
+        await self.on_agent_processing_start(clean_text)
+        await ws_manager.broadcast("status", {"state": "thinking"})
+        await ws_manager.broadcast("user_query", {"query": clean_text, "source": source})
+
+        try:
+            memory_store.log_interaction(role="user", content=clean_text, session_id=session_id)
+        except Exception as e:
+            logger.warning(f"[VoiceSession] Failed to log user query to memory: {e}")
+
+        res = await friday_agent.run_step(clean_text, session_id=session_id)
+        ans = res.get("response", "")
+        tools_called = res.get("tools_called", [])
+
+        # Register assistant speech into echo filter immediately BEFORE playback begins
+        if ans:
+            echo_filter.record_speech(ans)
+
+        try:
+            memory_store.log_interaction(role="assistant", content=ans, session_id=session_id)
+        except Exception as e:
+            logger.warning(f"[VoiceSession] Failed to log assistant response to memory: {e}")
+
+        await self.on_agent_processing_complete(ans, tools_called)
+
+        await ws_manager.broadcast("agent_response", {
+            "text": ans,
+            "tools_called": tools_called,
+            "source": source
+        })
+
+        if speak and ans:
+            asyncio.create_task(kokoro_tts.speak_stream_async(ans))
+
+        self._last_wake_time = time.time()
+        await ws_manager.broadcast("status", {"state": "idle"})
+
+        # Check and trigger execution of any remaining queued tasks
+        if not task_queue_manager.is_empty():
+            asyncio.create_task(self._process_next_queued_command(speak=speak, source=source, session_id=session_id))
+
+        return {
+            "success": res.get("success", True),
+            "query": clean_text,
+            "response": ans,
+            "tools_called": tools_called,
+            "action": "completed",
+            "terminal_verified": res.get("terminal_verified", False),
+        }
+
+    async def _process_next_queued_command(
+        self, speak: bool = True, source: str = "voice", session_id: str = "voice"
+    ) -> None:
+        """Pulls and executes the next command from the TaskQueue once previous turn completes."""
+        from backend.agent.task_queue import task_queue_manager
+        if task_queue_manager.is_processing or task_queue_manager.is_empty():
+            return
+
+        task_queue_manager.is_processing = True
+        try:
+            # Brief natural pause between queued tasks so user can perceive transition
+            await asyncio.sleep(1.0)
+            next_cmd = task_queue_manager.dequeue()
+            if next_cmd:
+                logger.info(f"[VoiceSession] Executing queued command: '{next_cmd.command}'")
+                await self.handle_user_utterance(
+                    next_cmd.command,
+                    speak=speak,
+                    source=next_cmd.source or source,
+                    session_id=next_cmd.session_id or session_id
+                )
+        except Exception as e:
+            logger.error(f"[VoiceSession] Error processing queued command: {e}")
+        finally:
+            task_queue_manager.is_processing = False
+            if not task_queue_manager.is_empty():
+                asyncio.create_task(
+                    self._process_next_queued_command(speak=speak, source=source, session_id=session_id)
+                )
+
+
+def recover_audio_devices() -> bool:
+    """
+    Re-initialize PortAudio after audio device change, disconnection, or failure (Phase 3 Item 3.5).
+    Refreshes PortAudio host API and device enumerations on both server and CLI paths.
+    """
+    try:
+        import sounddevice as sd
+        try:
+            sd._terminate()
+        except Exception:
+            pass
+        sd._initialize()
+        logger.info("[AudioRecovery] Successfully re-initialized sounddevice audio host API.")
+        return True
+    except Exception as e:
+        logger.warning(f"[AudioRecovery] Failed to re-initialize sounddevice: {e}")
+        return False
+
 
 # Global Singleton
 voice_session_manager = VoiceSessionManager()
+

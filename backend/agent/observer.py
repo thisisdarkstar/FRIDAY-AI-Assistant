@@ -26,7 +26,11 @@ class UnifiedObserver:
         self._last_state: Optional[WorldState] = None
 
     async def capture_active_window(self) -> Optional[WindowInfo]:
-        """Capture currently focused foreground window information."""
+        """Async wrapper: run the blocking window query off the event loop."""
+        return await asyncio.to_thread(self._capture_active_window_sync)
+
+    def _capture_active_window_sync(self) -> Optional[WindowInfo]:
+        """Capture currently focused foreground window information (blocking; run in a thread)."""
         try:
             import pygetwindow as gw
             active = gw.getActiveWindow()
@@ -61,14 +65,18 @@ class UnifiedObserver:
         return None
 
     async def capture_all_windows(self) -> List[WindowInfo]:
-        """Enumerate visible desktop application windows."""
+        """Async wrapper: run the blocking window enumeration off the event loop."""
+        return await asyncio.to_thread(self._capture_all_windows_sync)
+
+    def _capture_all_windows_sync(self) -> List[WindowInfo]:
+        """Enumerate visible desktop application windows (blocking; run in a thread)."""
         windows: List[WindowInfo] = []
         try:
             import pygetwindow as gw
             for w in gw.getAllWindows():
                 if not w.title or not w.visible or w.width < 100 or w.height < 100:
                     continue
-                if w.title in ("Program Manager", "Settings", "Windows Input Experience"):
+                if w.title in ("Program Manager", "Windows Input Experience"):
                     continue
                 windows.append(
                     WindowInfo(
@@ -83,7 +91,11 @@ class UnifiedObserver:
         return windows
 
     async def capture_uia_controls(self, max_depth: int = 2) -> List[UIControlInfo]:
-        """Extract interactive UI controls from active window via Windows UIAutomation."""
+        """Async wrapper: run the blocking UIA extraction off the event loop."""
+        return await asyncio.to_thread(self._capture_uia_controls_sync, max_depth)
+
+    def _capture_uia_controls_sync(self, max_depth: int = 2) -> List[UIControlInfo]:
+        """Extract interactive UI controls from active window via UIAutomation (blocking; run in a thread)."""
         controls: List[UIControlInfo] = []
         try:
             from backend.tools.uia import inspect_active_window_controls
@@ -133,11 +145,14 @@ class UnifiedObserver:
         """
         t0 = time.perf_counter()
 
-        # Run observations concurrently
-        active_win_task = asyncio.create_task(self.capture_active_window())
-        all_wins_task = asyncio.create_task(self.capture_all_windows())
+        # Run observations concurrently. The window/UIA captures are SYNCHRONOUS (pygetwindow,
+        # win32gui, UIAutomation all block), so we push them onto worker threads via
+        # asyncio.to_thread — otherwise they would block the event loop despite the gather/timeout,
+        # starving every other request during the capture. The browser capture is truly async.
+        active_win_task = asyncio.create_task(asyncio.to_thread(self._capture_active_window_sync))
+        all_wins_task = asyncio.create_task(asyncio.to_thread(self._capture_all_windows_sync))
         browser_task = asyncio.create_task(self.capture_browser_state())
-        uia_task = asyncio.create_task(self.capture_uia_controls(max_depth=2))
+        uia_task = asyncio.create_task(asyncio.to_thread(self._capture_uia_controls_sync, 2))
 
         # Await all with 400ms timeout
         await asyncio.wait(

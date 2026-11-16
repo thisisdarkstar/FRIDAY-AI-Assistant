@@ -107,6 +107,26 @@ export function useVoiceRecognition({
     }
   }, [lastSpokenTextRef, isSpeakingRef]);
 
+  const onTtsStarted = useCallback((sessionId: string, text: string) => {
+    controllerRef.current?.onTtsStarted(sessionId, text);
+  }, []);
+
+  const onTtsChunkStarted = useCallback((sessionId: string, chunk: string) => {
+    controllerRef.current?.onTtsChunkStarted(sessionId, chunk);
+  }, []);
+
+  const onTtsFinished = useCallback((sessionId: string) => {
+    controllerRef.current?.onTtsFinished(sessionId);
+  }, []);
+
+  const onTtsCancelled = useCallback((sessionId: string) => {
+    controllerRef.current?.onTtsCancelled(sessionId);
+  }, []);
+
+  const onWakeDetected = useCallback(() => {
+    controllerRef.current?.onWakeDetected();
+  }, []);
+
   const toggleMicrophone = useCallback(async () => {
     const controller = controllerRef.current;
     if (!controller) {
@@ -129,11 +149,16 @@ export function useVoiceRecognition({
       await controller.setVoiceActive(true);
       setVoiceTranscript('');
     }
-  }, [isVoiceActive]);
+  }, [isVoiceActive, setIsVoiceActive]);
 
   return {
     isVoiceActive,
     voiceTranscript,
     toggleMicrophone,
+    onTtsStarted,
+    onTtsChunkStarted,
+    onTtsFinished,
+    onTtsCancelled,
+    onWakeDetected,
   };
 }

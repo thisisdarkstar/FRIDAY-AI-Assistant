@@ -54,7 +54,8 @@ class ToolCritic:
         self,
         tool_name: str,
         arguments: Dict[str, Any],
-        world_state: Any = None
+        world_state: Any = None,
+        bridge: Any = None,
     ) -> CriticVerdict:
         """
         Evaluate a candidate tool invocation before it reaches the execution bridge.
@@ -73,7 +74,7 @@ class ToolCritic:
             )
 
         # 2. Registry Existence & Schema Check
-        contract = tool_contract_registry.get(tool_name)
+        contract = tool_contract_registry.get(tool_name, bridge=bridge)
         if not contract:
             logger.warning(f"[ToolCritic] TOOL NOT FOUND: '{tool_name}' not in registry.")
             return CriticVerdict(
@@ -85,7 +86,7 @@ class ToolCritic:
             )
 
         # 3. Argument Validation & Sanitization
-        sanitized_args = self._sanitize_arguments(arguments)
+        sanitized_args = self._sanitize_arguments(arguments, required_params=getattr(contract, "required_parameters", None))
         param_ok, param_err = contract.validate_parameters(sanitized_args)
         if not param_ok:
             logger.warning(f"[ToolCritic] INVALID INPUT for '{tool_name}': {param_err}")
@@ -133,14 +134,28 @@ class ToolCritic:
 
         return None
 
-    def _sanitize_arguments(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Trivially sanitize arguments (strip leading/trailing whitespace from strings)."""
+    def _sanitize_arguments(self, arguments: Dict[str, Any], required_params: Optional[Any] = None) -> Dict[str, Any]:
+        """Trivially sanitize arguments (strip whitespace) and remap common parameter aliases."""
         sanitized = {}
         for k, v in arguments.items():
             if isinstance(v, str):
                 sanitized[k] = v.strip()
             else:
                 sanitized[k] = v
+
+        if required_params:
+            try:
+                from backend.tools.mcp_bridge import MCPBridge
+                for req in required_params:
+                    if req not in sanitized:
+                        candidates = MCPBridge.ARG_ALIASES.get(req, [])
+                        for cand in candidates:
+                            if cand in sanitized:
+                                sanitized[req] = sanitized[cand]
+                                break
+            except Exception:
+                pass
+
         return sanitized
 
 

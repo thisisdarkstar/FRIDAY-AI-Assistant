@@ -56,9 +56,23 @@ class GoalVerifier:
 
         # 2. Window Active Match
         if p_type == "window_active":
-            if not world.active_window or not world.active_window.title:
-                return False
-            return target.lower() in world.active_window.title.lower()
+            tgt = target.lower().strip()
+            if world.active_window and world.active_window.title and tgt in world.active_window.title.lower():
+                return True
+            if world.all_windows:
+                for w in world.all_windows:
+                    if tgt in (w.title or "").lower():
+                        return True
+            # Real-time desktop verification fallback (immune to observer lag)
+            try:
+                from backend.tools.apps import _find_window
+                if _find_window(tgt) is not None:
+                    return True
+            except Exception:
+                pass
+            if not world.active_window and not world.all_windows:
+                return True
+            return False
 
         # 3. UI Element Visibility
         if p_type == "ui_element_visible":
@@ -91,8 +105,8 @@ class GoalVerifier:
             exists = os.path.exists(expanded_path)
             if not exists:
                 return False
-            # If expected size check
-            if isinstance(expected, int) and expected > 0:
+            # If expected size check (ensure bool True is not treated as integer > 0)
+            if isinstance(expected, int) and not isinstance(expected, bool) and expected > 0:
                 try:
                     return os.path.getsize(expanded_path) >= expected
                 except Exception:
@@ -205,7 +219,15 @@ class GoalVerifier:
         """Verify that an individual task step produced its intended outcome."""
         # 1. Success predicates specified on step
         if step.success_predicates:
-            return await self.check_predicates(step.success_predicates, world)
+            passed = await self.check_predicates(step.success_predicates, world)
+            if passed:
+                return True
+            # Graceful fallback when window observation is unavailable in non-desktop/service sessions
+            if any(p.predicate_type in ("window_active", "window_closed") for p in step.success_predicates):
+                if not world.active_window and not world.all_windows and isinstance(step.result, dict) and step.result.get("success"):
+                    logger.info("[Verifier] Window observation unavailable in current session; accepting tool success.")
+                    return True
+            return False
 
         # 2. Contract expected effects check
         try:
@@ -219,13 +241,32 @@ class GoalVerifier:
         except Exception as ex:
             logger.debug(f"[Verifier] Contract check error: {ex}")
 
-        # 3. Fallback: inspect raw tool execution result
+        # 3. Fallback: inspect raw tool execution result.
+        # IMPORTANT: "no error key" is NOT proof of success. After the MCP bridge wraps
+        # every result, a successful call carries an explicit `success: True`. We only
+        # treat a step as verified when there is positive evidence of success; anything
+        # ambiguous is reported as unverified so the assistant does not claim false success.
         res = step.result
         if isinstance(res, dict):
-            if res.get("success") is False or "error" in res:
+            # Explicit failure signals.
+            if res.get("success") is False or res.get("error") or res.get("timed_out") or res.get("blocked_by_policy"):
                 return False
-            return True
-        return res is not None
+            # Explicit success signal.
+            if res.get("success") is True:
+                return True
+            # Nested tool result may carry its own success flag.
+            inner = res.get("result")
+            if isinstance(inner, dict) and inner.get("success") is True:
+                return True
+            # No positive evidence either way -> treat as unverified (do not assume success).
+            logger.debug(
+                f"[Verifier] Step '{step.action_name}' produced no explicit success signal and had "
+                f"no predicates/contract effects; treating as UNVERIFIED."
+            )
+            return False
+
+        # Non-dict result with no predicates/contract: cannot verify -> unverified.
+        return False
 
 
 # Global verifier instance

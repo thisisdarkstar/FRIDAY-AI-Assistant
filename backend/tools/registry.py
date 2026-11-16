@@ -29,6 +29,12 @@ from backend.tools.notifications import register_notification_tools
 from backend.tools.research import register_research_tools
 from backend.tools.voice_tools import register_voice_tools
 from backend.sandbox.tools import register_sandbox_tools
+from backend.tools.calendar_tools import register_calendar_tools
+from backend.tools.email_reader import register_email_tools
+from backend.tools.contacts import register_contacts_tools
+from backend.tools.system_toggles import register_system_toggle_tools
+from backend.tools.downloader import register_downloader_tools
+from backend.tools.code import register_code_tools
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +64,12 @@ def init_tool_registry(bridge: MCPBridge = mcp_bridge) -> MCPBridge:
     register_sandbox_tools(bridge)
     register_health_tools(bridge)
     register_hermes_agent_tools(bridge)
+    register_calendar_tools(bridge)
+    register_email_tools(bridge)
+    register_contacts_tools(bridge)
+    register_system_toggle_tools(bridge)
+    register_downloader_tools(bridge)
+    register_code_tools(bridge)
     logger.info(f"Tool registry initialized with {len(bridge.tools)} tools.")
     return bridge
 

@@ -24,13 +24,18 @@ class TaskPlanner:
     def __init__(self):
         pass
 
-    async def create_plan(self, goal: str, world_state: WorldState) -> TaskPlan:
+    async def create_plan(
+        self,
+        goal: str,
+        world_state: WorldState,
+        history: Optional[List[Dict[str, Any]]] = None
+    ) -> TaskPlan:
         """Create a structured TaskPlan from a user goal and current world state."""
         clean_goal = str(goal).strip()
         logger.info(f"[TaskPlanner] Synthesizing plan for goal: '{clean_goal}'")
 
         # 1. Check Deterministic Fast-Path Templates (<5ms, 100% reliable)
-        fast_plan = self._try_fast_path_plan(clean_goal, world_state)
+        fast_plan = self._try_fast_path_plan(clean_goal, world_state, history=history)
         if fast_plan:
             logger.info(f"[TaskPlanner] Fast-path plan synthesized with {len(fast_plan.steps)} steps.")
             return fast_plan
@@ -38,7 +43,12 @@ class TaskPlanner:
         # 2. Dynamic LLM Plan Synthesis for Complex / Arbitrary Goals
         return await self._create_llm_plan(clean_goal, world_state)
 
-    def _try_fast_path_plan(self, goal: str, world: WorldState) -> Optional[TaskPlan]:
+    def _try_fast_path_plan(
+        self,
+        goal: str,
+        world: WorldState,
+        history: Optional[List[Dict[str, Any]]] = None
+    ) -> Optional[TaskPlan]:
         """Match common user intents with battle-tested deterministic action DAGs."""
         g_lower = goal.lower()
 
@@ -111,7 +121,7 @@ class TaskPlanner:
                     id="step_1_launch_notepad",
                     description="Launch Notepad text editor",
                     action_name="launch_app",
-                    arguments={"app_name": "notepad"},
+                    arguments={"app_name": "notepad", "app_name_or_path": "notepad"},
                     success_predicates=[
                         SuccessPredicate(predicate_type="window_active", target="Notepad")
                     ]
@@ -140,9 +150,7 @@ class TaskPlanner:
                 )
             return TaskPlan(
                 goal=goal,
-                terminal_predicates=[
-                    SuccessPredicate(predicate_type="window_active", target="Notepad")
-                ],
+                terminal_predicates=[],
                 steps=steps
             )
 
@@ -204,8 +212,9 @@ class TaskPlanner:
             cancel_timer_match = re.search(r'^(?:timers?|alarms?|countdowns?)\s+(?:cancel|stop|close|off)$', g_lower)
 
         if cancel_timer_match:
-            is_all = bool(cancel_timer_match.re.groups >= 1 and cancel_timer_match.group(1))
-            named_target = cancel_timer_match.group(2).strip() if cancel_timer_match.re.groups >= 2 and cancel_timer_match.group(2) else None
+            g = cancel_timer_match.groups()
+            is_all = bool(len(g) >= 1 and g[0])
+            named_target = g[1].strip() if len(g) >= 2 and g[1] else None
             target = "all" if is_all else (named_target or "active")
             return TaskPlan(
                 goal=goal,
@@ -230,8 +239,9 @@ class TaskPlanner:
             pause_timer_match = re.search(r'^(?:timers?|alarms?|countdowns?)\s+pause$', g_lower)
 
         if pause_timer_match:
-            is_all = bool(pause_timer_match.re.groups >= 1 and pause_timer_match.group(1))
-            named_target = pause_timer_match.group(2).strip() if pause_timer_match.re.groups >= 2 and pause_timer_match.group(2) else None
+            g = pause_timer_match.groups()
+            is_all = bool(len(g) >= 1 and g[0])
+            named_target = g[1].strip() if len(g) >= 2 and g[1] else None
             target = "all" if is_all else (named_target or "active")
             return TaskPlan(
                 goal=goal,
@@ -256,8 +266,9 @@ class TaskPlanner:
             resume_timer_match = re.search(r'^(?:timers?|alarms?|countdowns?)\s+(?:resume|unpause|continue)$', g_lower)
 
         if resume_timer_match:
-            is_all = bool(resume_timer_match.re.groups >= 1 and resume_timer_match.group(1))
-            named_target = resume_timer_match.group(2).strip() if resume_timer_match.re.groups >= 2 and resume_timer_match.group(2) else None
+            g = resume_timer_match.groups()
+            is_all = bool(len(g) >= 1 and g[0])
+            named_target = g[1].strip() if len(g) >= 2 and g[1] else None
             target = "all" if is_all else (named_target or "active")
             return TaskPlan(
                 goal=goal,
@@ -383,7 +394,7 @@ class TaskPlanner:
                         id="step_2_launch_app",
                         description=f"Launch application '{app_name}'",
                         action_name="launch_app",
-                        arguments={"app_name": app_name},
+                        arguments={"app_name": app_name, "app_name_or_path": app_name},
                         success_predicates=[
                             SuccessPredicate(predicate_type="window_active", target=app_name)
                         ]
@@ -392,9 +403,9 @@ class TaskPlanner:
             )
 
         # --- E. Launch Application & Focus ---
-        # Matches: "open notepad", "launch chrome", "start calculator"
+        # Matches single app launch: "open notepad", "launch chrome", "start calculator"
         app_match = re.match(r'^(?:open|launch|start)\s+([a-zA-Z0-9\s]+?)(?:\s+app)?$', g_lower)
-        if app_match:
+        if app_match and not any(sep in g_lower for sep in (" and ", " then ", ",", " also ", " along with ")):
             app_name = app_match.group(1).strip()
             return TaskPlan(
                 goal=goal,
@@ -406,7 +417,7 @@ class TaskPlanner:
                         id="step_1_launch",
                         description=f"Launch application '{app_name}'",
                         action_name="launch_app",
-                        arguments={"app_name": app_name},
+                        arguments={"app_name": app_name, "app_name_or_path": app_name},
                         success_predicates=[
                             SuccessPredicate(predicate_type="window_active", target=app_name)
                         ]
@@ -463,7 +474,7 @@ class TaskPlanner:
                         id="step_1_launch_calc",
                         description="Launch Calculator",
                         action_name="launch_app",
-                        arguments={"app_name": "calc"},
+                        arguments={"app_name": "calc", "app_name_or_path": "calc"},
                         success_predicates=[
                             SuccessPredicate(predicate_type="window_active", target="calc")
                         ]
@@ -593,7 +604,406 @@ print("Scaffolded FastAPI app and tests successfully.")
                 ]
             )
 
+        # --- J. Deterministic Intent Routing from Battle-Tested Intent Engine ---
+        # Handles compound multi-app commands (e.g. "close whatsapp and open notepad",
+        # "open chrome and notepad", "close spotify and launch discord"), system controls,
+        # window management, OCR/GUI typing, and shortcuts with zero hallucination.
+        try:
+            from backend.utils.intent_router import route_simple_intents
+            routes = route_simple_intents(goal, history=history)
+            if routes:
+                intent_plan = self._plan_from_intent_routes(goal, routes)
+                if intent_plan:
+                    return intent_plan
+        except Exception as ex:
+            logger.warning(f"[TaskPlanner] Error routing deterministic intent for '{goal}': {ex}")
+
         return None
+
+    def _plan_from_intent_routes(self, goal: str, routes: List[Any]) -> Optional[TaskPlan]:
+        """Convert a list of SimpleIntentRoute objects into an executable, verified TaskPlan."""
+        if not routes:
+            return None
+
+        steps: List[TaskStep] = []
+        terminal_predicates: List[SuccessPredicate] = []
+
+        for idx, route in enumerate(routes):
+            action_raw = getattr(route, "canonical_action", "")
+            category = getattr(route, "category", "")
+            target = getattr(route, "target", None)
+            step_id = f"step_{idx + 1}"
+            is_last = (idx == len(routes) - 1)
+
+            if not action_raw:
+                return None
+
+            # Skip non-executable control routes
+            if action_raw in ("FRIDAY_SLEEP", "chat_response"):
+                return None
+
+            # 1. Launch Application (open_app <app>)
+            if action_raw.startswith("open_app "):
+                app_name = target or action_raw[len("open_app "):].strip()
+                if not app_name:
+                    return None
+                step = TaskStep(
+                    id=f"{step_id}_launch_{app_name}",
+                    description=f"Launch application '{app_name}'",
+                    action_name="launch_app",
+                    arguments={"app_name": app_name, "app_name_or_path": app_name},
+                    success_predicates=[
+                        SuccessPredicate(predicate_type="window_active", target=app_name)
+                    ]
+                )
+                steps.append(step)
+                if is_last:
+                    terminal_predicates.append(SuccessPredicate(predicate_type="window_active", target=app_name))
+                continue
+
+            # 2. Close Application (close_app <app>)
+            if action_raw.startswith("close_app "):
+                app_name = target or action_raw[len("close_app "):].strip()
+                if not app_name:
+                    return None
+                step = TaskStep(
+                    id=f"{step_id}_close_{app_name}",
+                    description=f"Close application '{app_name}'",
+                    action_name="close_app",
+                    arguments={"app_name": app_name},
+                    success_predicates=[
+                        SuccessPredicate(predicate_type="window_closed", target=app_name)
+                    ]
+                )
+                steps.append(step)
+                terminal_predicates.append(SuccessPredicate(predicate_type="window_closed", target=app_name))
+                continue
+
+            # 3. Open URL in Browser (open_url <url>)
+            if action_raw.startswith("open_url "):
+                url = target or action_raw[len("open_url "):].strip()
+                domain = url.split("://")[-1].split("/")[0]
+                step = TaskStep(
+                    id=f"{step_id}_navigate",
+                    description=f"Navigate to {url}",
+                    action_name="browser_navigate",
+                    arguments={"url": url},
+                    success_predicates=[
+                        SuccessPredicate(predicate_type="url_contains", target=domain)
+                    ]
+                )
+                steps.append(step)
+                if is_last:
+                    terminal_predicates.append(SuccessPredicate(predicate_type="url_contains", target=domain))
+                continue
+
+            # 4. Browser Tabs
+            if action_raw == "window close_browser_tab":
+                step = TaskStep(
+                    id=f"{step_id}_close_tab",
+                    description="Close current browser tab",
+                    action_name="close_browser_tab",
+                    arguments={"title_or_url": "current"}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("window switch_to_browser_tab"):
+                tab_num = int(target or 1) if (target and target.isdigit()) else 1
+                step = TaskStep(
+                    id=f"{step_id}_switch_tab",
+                    description=f"Switch to browser tab {tab_num}",
+                    action_name="switch_browser_tab",
+                    arguments={"tab_index": tab_num}
+                )
+                steps.append(step)
+                continue
+
+            # 5. Window Management
+            if action_raw == "window close_window":
+                step = TaskStep(
+                    id=f"{step_id}_close_window",
+                    description="Close active window",
+                    action_name="close_window",
+                    arguments={"title_keyword": "active"}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("window activate_app_by_name"):
+                app_target = target or action_raw.split()[-1]
+                step = TaskStep(
+                    id=f"{step_id}_focus_{app_target}",
+                    description=f"Focus window '{app_target}'",
+                    action_name="focus_window",
+                    arguments={"title_keyword": app_target},
+                    success_predicates=[
+                        SuccessPredicate(predicate_type="window_active", target=app_target)
+                    ]
+                )
+                steps.append(step)
+                if is_last:
+                    terminal_predicates.append(SuccessPredicate(predicate_type="window_active", target=app_target))
+                continue
+
+            if action_raw == "window minimize_window" or action_raw.startswith("window minimize_app_by_name"):
+                target_win = target or "active"
+                step = TaskStep(
+                    id=f"{step_id}_minimize",
+                    description=f"Minimize window '{target_win}'",
+                    action_name="minimize_window",
+                    arguments={"title_keyword": target_win}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "window maximize_window" or action_raw.startswith("window maximize_app_by_name"):
+                target_win = target or "active"
+                step = TaskStep(
+                    id=f"{step_id}_maximize",
+                    description=f"Maximize window '{target_win}'",
+                    action_name="maximize_window",
+                    arguments={"title_keyword": target_win}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("window switch_to_app"):
+                step = TaskStep(
+                    id=f"{step_id}_switch_app",
+                    description="Switch to next application",
+                    action_name="switch_app",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("window snap_window"):
+                parts = action_raw.split()
+                pos = parts[-1] if len(parts) > 2 else "left"
+                target_win = target or "active"
+                step = TaskStep(
+                    id=f"{step_id}_snap_{pos}",
+                    description=f"Snap window '{target_win}' to {pos}",
+                    action_name="snap_window",
+                    arguments={"title_keyword": target_win, "position": pos}
+                )
+                steps.append(step)
+                continue
+
+            # 6. System Volume & Brightness
+            if action_raw.startswith("system adjust_volume"):
+                vol = int(target or 50)
+                step = TaskStep(
+                    id=f"{step_id}_volume",
+                    description=f"Set system volume to {vol}%",
+                    action_name="set_volume",
+                    arguments={"level": vol}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system increase_volume":
+                step = TaskStep(
+                    id=f"{step_id}_volume_up",
+                    description="Increase system volume",
+                    action_name="set_volume",
+                    arguments={"level": 75}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system decrease_volume":
+                step = TaskStep(
+                    id=f"{step_id}_volume_down",
+                    description="Decrease system volume",
+                    action_name="set_volume",
+                    arguments={"level": 25}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system mute_audio":
+                step = TaskStep(
+                    id=f"{step_id}_mute",
+                    description="Mute system volume",
+                    action_name="set_volume",
+                    arguments={"level": 0}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system unmute_audio":
+                step = TaskStep(
+                    id=f"{step_id}_unmute",
+                    description="Unmute system volume",
+                    action_name="set_volume",
+                    arguments={"level": 50}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("system adjust_brightness"):
+                bright = int(target or 50)
+                step = TaskStep(
+                    id=f"{step_id}_brightness",
+                    description=f"Set brightness to {bright}%",
+                    action_name="set_brightness",
+                    arguments={"level": bright}
+                )
+                steps.append(step)
+                continue
+
+            # 7. Screenshot
+            if action_raw == "screenshot take_screenshot":
+                step = TaskStep(
+                    id=f"{step_id}_screenshot",
+                    description="Capture screenshot",
+                    action_name="take_screenshot",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "screenshot take_and_open_screenshot":
+                step1 = TaskStep(
+                    id=f"{step_id}_a_screenshot",
+                    description="Capture screenshot",
+                    action_name="take_screenshot",
+                    arguments={}
+                )
+                step2 = TaskStep(
+                    id=f"{step_id}_b_open_screenshot",
+                    description="Open captured screenshot",
+                    action_name="launch_app",
+                    arguments={"app_name": "explorer", "app_name_or_path": "explorer"}
+                )
+                steps.extend([step1, step2])
+                continue
+
+            if action_raw == "screenshot open_latest_screenshot":
+                step = TaskStep(
+                    id=f"{step_id}_open_screenshot",
+                    description="Open captured screenshot",
+                    action_name="launch_app",
+                    arguments={"app_name": "explorer", "app_name_or_path": "explorer"}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("search open_search_result"):
+                parts = action_raw.split()
+                ref = parts[2] if len(parts) > 2 else "1"
+                step = TaskStep(
+                    id=f"{step_id}_open_search_result",
+                    description=f"Open search result candidate #{ref}",
+                    action_name="open_search_result",
+                    arguments={"result_ref": str(ref)}
+                )
+                steps.append(step)
+                continue
+
+            # 8. GUI Automation & Typing
+            if action_raw.startswith("automation type_text "):
+                text_to_type = target or action_raw[len("automation type_text "):].strip()
+                step = TaskStep(
+                    id=f"{step_id}_type_text",
+                    description=f"Type text: '{text_to_type}'",
+                    action_name="type_text",
+                    arguments={"text": text_to_type, "submit": False}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("automation press_hotkey "):
+                combo = action_raw[len("automation press_hotkey "):].strip()
+                if combo.lower().replace(" ", "") in ("alt+f4", "f4+alt"):
+                    logger.warning("[TaskPlanner] Blocking alt+f4 hotkey in deterministic plan.")
+                    return None
+                keys = [k.strip() for k in combo.split("+") if k.strip()]
+                step = TaskStep(
+                    id=f"{step_id}_hotkey_{combo}",
+                    description=f"Press hotkey combination '{combo}'",
+                    action_name="press_hotkey",
+                    arguments={"keys": keys}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("automation press_key "):
+                key_name = action_raw.split()[-1]
+                step = TaskStep(
+                    id=f"{step_id}_press_{key_name}",
+                    description=f"Press key '{key_name}'",
+                    action_name="press_key",
+                    arguments={"key": key_name}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw in ("automation mouse_click", "automation mouse_double_click", "automation mouse_right_click"):
+                click_type = "double" if "double" in action_raw else ("right" if "right" in action_raw else "left")
+                step = TaskStep(
+                    id=f"{step_id}_click",
+                    description=f"Click mouse ({click_type})",
+                    action_name="mouse_click",
+                    arguments={"button": click_type}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("automation mouse_scroll"):
+                parts = action_raw.split()
+                direction = parts[2] if len(parts) > 2 else "down"
+                amount = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 500
+                step = TaskStep(
+                    id=f"{step_id}_scroll",
+                    description=f"Scroll page {direction}",
+                    action_name="scroll_page",
+                    arguments={"direction": direction, "amount": amount}
+                )
+                steps.append(step)
+                continue
+
+            # 9. Search
+            if action_raw.startswith("search ") or action_raw.startswith("search_web "):
+                q = target or action_raw.split(" ", 1)[-1].strip()
+                step = TaskStep(
+                    id=f"{step_id}_search",
+                    description=f"Search Google for '{q}'",
+                    action_name="browser_navigate",
+                    arguments={"url": f"https://www.google.com/search?q={urllib.parse.quote_plus(q)}"},
+                    success_predicates=[
+                        SuccessPredicate(predicate_type="url_contains", target="google.com/search")
+                    ]
+                )
+                steps.append(step)
+                terminal_predicates.append(SuccessPredicate(predicate_type="url_contains", target="google.com/search"))
+                continue
+
+            # 10. Files
+            if action_raw.startswith("files list "):
+                dir_name = target or action_raw.split()[-1]
+                step = TaskStep(
+                    id=f"{step_id}_list_files",
+                    description=f"List files in '{dir_name}' directory",
+                    action_name="list_directory",
+                    arguments={"directory": dir_name}
+                )
+                steps.append(step)
+                continue
+
+            logger.debug(f"[TaskPlanner] Unhandled route action '{action_raw}', falling back to LLM.")
+            return None
+
+        if not steps:
+            return None
+
+        return TaskPlan(
+            goal=goal,
+            steps=steps,
+            terminal_predicates=terminal_predicates,
+        )
 
     def is_autonomous_intent(self, goal: str) -> bool:
         """
@@ -604,21 +1014,100 @@ print("Scaffolded FastAPI app and tests successfully.")
         if not g:
             return False
 
-        # 1. Match against fast path plans
+        # 1. Match against fast path plans (including deterministic intent router)
         dummy_world = WorldState()
         if self._try_fast_path_plan(goal, dummy_world) is not None:
             return True
 
-        # 2. Conjunctions indicating multi-step computer tasks (e.g. "open ... and write ...")
-        conjunctions = r'\b(and\s+(?:play|write|type|save|send|click|open|launch)|then\s+|and\s+then\s+)\b'
+        # 2. Check simple intent router for computer-use action categories
+        try:
+            from backend.utils.intent_router import route_simple_intents
+            routes = route_simple_intents(goal)
+            if routes and any(r.category in ("apps", "close", "open", "window", "automation", "screenshot", "system") for r in routes):
+                return True
+        except Exception:
+            pass
+
+        # 3. Conjunctions indicating multi-step computer tasks (e.g. "open ... and write ...")
+        conjunctions = r'\b(and\s+(?:play|write|type|save|send|click|open|launch|close)|then\s+|and\s+then\s+)\b'
         if re.search(conjunctions, g):
             return True
 
-        # 3. Direct computer-use action directives
-        if re.search(r'^(?:play|browse|open\s+notepad|search\s+.+\s+on\s+(?:youtube|google|github)|send\s+whatsapp)\b', g):
+        # 4. Direct computer-use action directives
+        if re.search(r'^(?:play|browse|open\s+|close\s+|launch\s+|search\s+.+\s+on\s+(?:youtube|google|github)|send\s+whatsapp)\b', g):
             return True
 
         return False
+
+    def infer_step_predicates(self, action_name: str, arguments: Dict[str, Any]) -> List[SuccessPredicate]:
+        """Infer measurable success predicates for an action based on tool name and arguments."""
+        preds: List[SuccessPredicate] = []
+        clean_action = str(action_name).lower()
+        args = arguments or {}
+
+        if clean_action in ("browser_navigate", "browse_url", "open_url_in_browser"):
+            url = str(args.get("url") or "")
+            if url:
+                preds.append(SuccessPredicate(predicate_type="url_contains", target=url))
+        elif clean_action in ("close_browser_tab", "close_tab"):
+            target = str(args.get("url") or args.get("title") or "")
+            preds.append(SuccessPredicate(predicate_type="tab_closed", target=target))
+        elif clean_action in ("close_window", "close_app"):
+            target = str(args.get("window_title") or args.get("title") or args.get("app_name") or "")
+            preds.append(SuccessPredicate(predicate_type="window_closed", target=target))
+        elif clean_action in ("launch_app", "launch_application", "focus_window", "open_app"):
+            app = str(args.get("app_name") or args.get("name") or args.get("window_title") or "")
+            preds.append(SuccessPredicate(predicate_type="window_active", target=app))
+        elif clean_action in ("write_file", "create_file", "save_file", "create_pdf_document"):
+            path = str(args.get("file_path") or args.get("path") or args.get("filename") or "")
+            if path:
+                preds.append(SuccessPredicate(predicate_type="file_exists", target=path))
+        elif clean_action in ("set_clipboard", "copy_to_clipboard"):
+            text = str(args.get("text") or args.get("content") or "")
+            if text:
+                preds.append(SuccessPredicate(predicate_type="text_contains", target=text))
+        elif clean_action in ("browser_wait_media", "play_media"):
+            preds.append(SuccessPredicate(predicate_type="media_playing", target="true"))
+
+        return preds
+
+    def create_plan_from_tool_calls(self, goal: str, tool_calls: List[Dict[str, Any]]) -> TaskPlan:
+        """Construct an executable TaskPlan directly from LLM-proposed tool calls."""
+        steps: List[TaskStep] = []
+        terminal_preds: List[SuccessPredicate] = []
+
+        for idx, tc in enumerate(tool_calls):
+            fn_name = str(tc.get("name") or "")
+            fn_args = tc.get("arguments") or {}
+            if isinstance(fn_args, str):
+                try:
+                    fn_args = json.loads(fn_args)
+                except Exception:
+                    fn_args = {}
+            elif not isinstance(fn_args, dict):
+                fn_args = dict(fn_args) if hasattr(fn_args, "items") else {}
+
+            # Item 2.6: Never allow LLM to self-authorize confirmation
+            fn_args = dict(fn_args)
+            fn_args.pop("confirmed", None)
+
+            step_id = f"step_{idx + 1}_{fn_name}"
+            preds = self.infer_step_predicates(fn_name, fn_args)
+            step = TaskStep(
+                id=step_id,
+                description=f"Execute {fn_name}",
+                action_name=fn_name,
+                arguments=fn_args,
+                success_predicates=preds,
+            )
+            steps.append(step)
+            terminal_preds.extend(preds)
+
+        return TaskPlan(
+            goal=goal,
+            steps=steps,
+            terminal_predicates=terminal_preds,
+        )
 
     async def _create_llm_plan(self, goal: str, world: WorldState) -> TaskPlan:
         """Generate a structured multi-step plan using the active LLM."""
@@ -626,6 +1115,18 @@ print("Scaffolded FastAPI app and tests successfully.")
         from backend.tools.mcp_bridge import mcp_bridge
 
         available_tools = list(mcp_bridge.tools.keys())
+        priority_tools = [
+            "launch_app", "close_app", "focus_window", "close_window",
+            "browser_navigate", "close_browser_tab", "switch_browser_tab",
+            "type_text", "press_hotkey", "press_key", "mouse_click",
+            "scroll_page", "capture_screen", "set_volume", "set_brightness",
+            "execute_python_code", "run_terminal_command", "send_whatsapp_message"
+        ]
+        ordered_tools = [t for t in priority_tools if t in mcp_bridge.tools]
+        for t in available_tools:
+            if t not in ordered_tools:
+                ordered_tools.append(t)
+        selected_tools = ordered_tools[:120]
 
         prompt = f"""You are the FRIDAY Senior Task Planning Engine.
 Decompose the following user goal into a minimal, robust sequence of executable steps.
@@ -638,17 +1139,21 @@ CURRENT ENVIRONMENT:
 - Visible Context: {world.visible_text_summary[:300]}
 
 AVAILABLE TOOLS (Choose ONLY from this list):
-{', '.join(available_tools[:40])}
+{', '.join(selected_tools)}
 
-INSTRUCTIONS:
+INSTRUCTIONS & CRITICAL SAFETY RULES:
 1. Formulate 1 to 5 sequential steps.
 2. For each step, provide:
    - "description": Human-readable explanation
    - "action_name": Valid tool name from available list
    - "arguments": Dict of arguments
    - "success_predicates": List of conditions to verify step completion:
-     {{"predicate_type": "url_contains"|"window_active"|"ui_element_visible"|"media_playing"|"file_exists", "target": "..."}}
+     {{"predicate_type": "url_contains"|"window_active"|"window_closed"|"ui_element_visible"|"media_playing"|"file_exists", "target": "..."}}
 3. Provide "terminal_predicates": What proves the ENTIRE goal is accomplished.
+4. SAFETY RULES:
+   - NEVER use "press_hotkey" with Alt+F4 to close applications. Always use "close_app" with {{"app_name": "..."}} or "close_window" with {{"title_keyword": "..."}}.
+   - To launch or open an application, use "launch_app" with {{"app_name": "..."}}.
+   - To navigate to a URL, use "browser_navigate" with {{"url": "..."}}.
 
 Return ONLY a valid JSON object matching this schema:
 {{
@@ -680,12 +1185,14 @@ Return ONLY a valid JSON object matching this schema:
             steps = []
             for i, s in enumerate(data.get("steps", [])):
                 preds = [SuccessPredicate(**p) for p in s.get("success_predicates", [])]
+                step_args = dict(s.get("arguments", {}))
+                step_args.pop("confirmed", None)
                 steps.append(
                     TaskStep(
                         id=s.get("id") or f"step_{i+1}",
                         description=s.get("description", f"Step {i+1}"),
                         action_name=s.get("action_name", ""),
-                        arguments=s.get("arguments", {}),
+                        arguments=step_args,
                         success_predicates=preds
                     )
                 )
@@ -726,8 +1233,8 @@ Return ONLY a valid JSON object matching this schema:
             plan.advance()
             return plan
 
-        # If the browser action failed, attempt desktop search fallback
-        if curr_step.action_name.startswith("browser_"):
+        # If the browser action failed due to UI occlusion/focus, attempt refocus (not on network failure)
+        if curr_step.action_name.startswith("browser_") and "NETWORK" not in reason:
             logger.info("[TaskPlanner Replan] Injecting window focus step before browser retry.")
             plan.steps.insert(
                 plan.current_step_index,
@@ -735,7 +1242,7 @@ Return ONLY a valid JSON object matching this schema:
                     id=f"replan_focus_{int(plan.current_step_index)}",
                     description="Refocus browser window",
                     action_name="focus_window",
-                    arguments={"keyword": "Chrome"},
+                    arguments={"window_title": "Chrome", "title_keyword": "Chrome"},
                     success_predicates=[SuccessPredicate(predicate_type="window_active", target="Chrome")]
                 )
             )

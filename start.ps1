@@ -14,6 +14,10 @@ if (-not $VENV_DIR) {
     & "$VENV_DIR\Scripts\python.exe" -m pip install -r requirements.txt
 }
 
-# Run the FastAPI Web Dashboard & WebSocket Server
+# Run the FastAPI Web Dashboard & WebSocket Server (passes custom arguments if provided)
 Write-Host "[+] Activating $VENV_DIR & Launching FRIDAY..." -ForegroundColor Green
-& "$VENV_DIR\Scripts\python.exe" .\main.py -w
+if ($args.Count -gt 0) {
+    & "$VENV_DIR\Scripts\python.exe" .\main.py $args
+} else {
+    & "$VENV_DIR\Scripts\python.exe" .\main.py -w
+}

@@ -17,3 +17,6 @@ test
 .claude
 data/*
 venv
+*.md 
+!README.md
+scratch/

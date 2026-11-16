@@ -1,18 +1,39 @@
+# -*- coding: utf-8 -*-
 """
 FRIDAY Document & Data Analysis Tools
 Extracts and analyzes content from PDFs, Microsoft Word (.docx), and Excel (.xlsx) / CSV spreadsheets.
 """
 
+from __future__ import annotations
+
+import asyncio
+import base64
+import concurrent.futures
+import datetime
 import logging
 import os
 import re
 import time
 from typing import Any, Dict, List, Optional
-import pypdf
+
 import docx
+from docx.shared import Inches, Pt, RGBColor
+import markdown
 import pandas as pd
+import pypdf
 
 logger = logging.getLogger(__name__)
+
+__all__ = [
+    "read_pdf_document",
+    "read_docx_document",
+    "analyze_spreadsheet",
+    "generate_data_chart",
+    "create_word_document",
+    "create_pdf_document",
+    "draft_and_paste_document",
+    "register_document_tools",
+]
 
 
 def read_pdf_document(file_path: str, max_pages: int = 20, **kwargs) -> Dict[str, Any]:
@@ -104,7 +125,6 @@ def analyze_spreadsheet(file_path: str, query_type: str = "summary", **kwargs) -
 
         rows, cols = df.shape
         columns_info = list(df.columns)
-        dtypes = {col: str(dtype) for col, dtype in df.dtypes.items()}
 
         if query_type == "head":
             preview = df.head(10).to_string()
@@ -126,7 +146,6 @@ def analyze_spreadsheet(file_path: str, query_type: str = "summary", **kwargs) -
         return {"success": False, "error": str(e)}
 
 
-
 def generate_data_chart(
     chart_type: str,
     title: str,
@@ -140,7 +159,7 @@ def generate_data_chart(
     """
     Generate publication-grade, high-DPI (300 DPI) data visualization charts using Matplotlib.
     Supported chart_type: 'bar', 'horizontal_bar', 'line', 'pie', 'donut', 'area', 'scatter'.
-    
+
     Data formats:
       - Dictionary of labels and values: {"labels": ["Q1", "Q2", "Q3"], "values": [120, 230, 310]}
       - Direct key-value mapping: {"Ollama": 45, "Groq": 85, "OpenRouter": 60}
@@ -150,8 +169,6 @@ def generate_data_chart(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
-    import datetime
-    import re
 
     try:
         # Normalize data format
@@ -182,6 +199,13 @@ def generate_data_chart(
                     labels.append(f"Item {idx+1}")
                     values.append(float(item))
 
+        # Normalize labels and values length
+        if len(labels) < len(values):
+            for idx in range(len(labels), len(values)):
+                labels.append(f"Item {idx+1}")
+        elif len(values) < len(labels):
+            values.extend([0.0] * (len(labels) - len(values)))
+
         # Modern Hex Color Palette
         palette = ["#06b6d4", "#3b82f6", "#8b5cf6", "#10b981", "#f59e0b", "#f43f5e", "#ec4899", "#14b8a6"]
 
@@ -207,7 +231,7 @@ def generate_data_chart(
                     s_vals = s.get("values", [])
                     c = palette[s_idx % len(palette)]
                     offset = (s_idx - len(series_data) / 2 + 0.5) * width
-                    rects = ax.bar(x + offset, s_vals, width, label=s_name, color=c, edgecolor="none", zorder=3)
+                    ax.bar(x + offset, s_vals, width, label=s_name, color=c, edgecolor="none", zorder=3)
                 ax.set_xticks(x)
                 ax.set_xticklabels(labels, color=text_color, fontsize=10)
                 ax.legend(facecolor=panel_color, edgecolor=grid_color, labelcolor=text_color)
@@ -251,36 +275,42 @@ def generate_data_chart(
                 ax.legend(facecolor=panel_color, edgecolor=grid_color, labelcolor=text_color)
             else:
                 c = palette[0]
-                ax.plot(labels, values, marker='o', linewidth=3, markersize=7, color=c, zorder=3)
-                ax.fill_between(range(len(labels)), values, color=c, alpha=0.15, zorder=2)
+                x_pos = np.arange(len(labels))
+                ax.plot(x_pos, values, marker='o', linewidth=3, markersize=7, color=c, zorder=3)
+                ax.fill_between(x_pos, values, color=c, alpha=0.15, zorder=2)
+                ax.set_xticks(x_pos)
+                ax.set_xticklabels(labels, color=text_color, fontsize=10)
             ax.tick_params(colors=text_color, labelsize=10)
 
         elif c_type in ("pie", "donut"):
             ax.set_facecolor(bg_color)
-            wedges, texts, autotexts = ax.pie(
+            pie_result = ax.pie(
                 values,
                 labels=labels,
                 autopct='%1.1f%%',
                 startangle=140,
-                colors=[palette[i % len(palette)] for i in range(len(labels))],
+                colors=[palette[i % len(palette)] for i in range(len(values))],
                 textprops={'color': text_color, 'fontsize': 10},
                 wedgeprops={'edgecolor': bg_color, 'linewidth': 2, 'width': 0.5 if c_type == 'donut' else 1.0}
             )
-            for at in autotexts:
-                at.set_color('#ffffff')
-                at.set_fontweight('bold')
+            if len(pie_result) > 2:
+                for at in pie_result[2]:
+                    at.set_color('#ffffff')
+                    at.set_fontweight('bold')
 
         elif c_type in ("area",):
             c = palette[0]
-            ax.fill_between(range(len(labels)), values, color=c, alpha=0.4, zorder=2)
-            ax.plot(range(len(labels)), values, color=c, linewidth=2.5, zorder=3)
-            ax.set_xticks(range(len(labels)))
+            x_pos = np.arange(len(labels))
+            ax.fill_between(x_pos, values, color=c, alpha=0.4, zorder=2)
+            ax.plot(x_pos, values, color=c, linewidth=2.5, zorder=3)
+            ax.set_xticks(x_pos)
             ax.set_xticklabels(labels, color=text_color, fontsize=10)
 
         elif c_type in ("scatter",):
             c = palette[0]
-            ax.scatter(range(len(labels)), values, s=120, color=c, alpha=0.85, edgecolors=text_color, linewidth=1.5, zorder=3)
-            ax.set_xticks(range(len(labels)))
+            x_pos = np.arange(len(labels))
+            ax.scatter(x_pos, values, s=120, color=c, alpha=0.85, edgecolors=text_color, linewidth=1.5, zorder=3)
+            ax.set_xticks(x_pos)
             ax.set_xticklabels(labels, color=text_color, fontsize=10)
 
         # Styling grid & spines
@@ -319,20 +349,242 @@ def generate_data_chart(
         return {"success": False, "error": str(e)}
 
 
+def _add_formatted_runs(paragraph: Any, text: str) -> None:
+    """Parse inline **bold** and *italic* markdown syntax into Word runs."""
+    parts = re.split(r'(\*\*.*?\*\*|\*.*?\*)', text)
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**") and len(part) >= 4:
+            run = paragraph.add_run(part[2:-2])
+            run.font.bold = True
+        elif part.startswith("*") and part.endswith("*") and len(part) >= 2:
+            run = paragraph.add_run(part[1:-1])
+            run.font.italic = True
+        else:
+            paragraph.add_run(part)
+
+
+def _render_markdown_table_to_docx(doc: Any, table_lines: List[str]) -> None:
+    """Parse markdown table rows and insert a styled docx table."""
+    try:
+        parsed_rows = []
+        for line in table_lines:
+            # Skip separator row like |---|---|
+            if re.match(r'^\|(\s*:?-+:?\s*\|)+$', line):
+                continue
+            cells = [c.strip() for c in line.strip('|').split('|')]
+            if cells:
+                parsed_rows.append(cells)
+
+        if not parsed_rows:
+            return
+
+        cols_count = max(len(r) for r in parsed_rows)
+        for r in parsed_rows:
+            while len(r) < cols_count:
+                r.append("")
+
+        table = doc.add_table(rows=len(parsed_rows), cols=cols_count)
+        table.style = 'Table Grid'
+
+        for row_idx, row_data in enumerate(parsed_rows):
+            row = table.rows[row_idx]
+            is_header = (row_idx == 0)
+            for col_idx, cell_value in enumerate(row_data):
+                cell = row.cells[col_idx]
+                cell.text = ""
+                p = cell.paragraphs[0]
+                p.paragraph_format.space_before = Pt(3)
+                p.paragraph_format.space_after = Pt(3)
+                run = p.add_run(cell_value)
+                if is_header:
+                    run.font.bold = True
+                    run.font.color.rgb = RGBColor(15, 23, 42)
+
+        after_p = doc.add_paragraph()
+        after_p.paragraph_format.space_before = Pt(6)
+    except Exception as e:
+        logger.warning(f"Error rendering markdown table to docx: {e}")
+
+
+def create_word_document(
+    title: str,
+    content_markdown: str,
+    filename: Optional[str] = None,
+    save_dir: Optional[str] = None,
+    open_after_create: bool = True,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Create a formatted Microsoft Word (.docx) document from Markdown content.
+    Supports title, styled headings (#, ##, ###), bullet lists, bold/italic text, tables, and auto-opening.
+    """
+    try:
+        clean_title = str(title).strip()
+        if not clean_title:
+            clean_title = "Untitled Document"
+
+        if not filename:
+            safe_name = re.sub(r'[^\w\s-]', '', clean_title).strip().replace(' ', '_')
+            filename = f"{safe_name}.docx"
+        elif not filename.endswith(".docx"):
+            filename = f"{filename}.docx"
+
+        if save_dir and os.path.isdir(os.path.abspath(os.path.expanduser(save_dir))):
+            target_folder = os.path.abspath(os.path.expanduser(save_dir))
+        else:
+            user_home = os.path.expanduser("~")
+            downloads_dir = os.path.join(user_home, "Downloads")
+            target_folder = downloads_dir if os.path.exists(downloads_dir) else os.getcwd()
+
+        os.makedirs(target_folder, exist_ok=True)
+        out_path = os.path.join(target_folder, filename)
+
+        doc = docx.Document()
+
+        for section in doc.sections:
+            section.top_margin = Inches(1)
+            section.bottom_margin = Inches(1)
+            section.left_margin = Inches(1)
+            section.right_margin = Inches(1)
+
+        # Title
+        title_p = doc.add_paragraph()
+        title_run = title_p.add_run(clean_title)
+        title_run.font.size = Pt(22)
+        title_run.font.bold = True
+        title_run.font.color.rgb = RGBColor(30, 41, 59)
+        title_p.paragraph_format.space_after = Pt(14)
+
+        lines = content_markdown.strip().splitlines()
+        i = 0
+        in_code_block = False
+        code_lines: List[str] = []
+
+        while i < len(lines):
+            line = lines[i]
+            stripped = line.strip()
+
+            if stripped.startswith("```"):
+                if in_code_block:
+                    code_text = "\n".join(code_lines)
+                    cp = doc.add_paragraph()
+                    c_run = cp.add_run(code_text)
+                    c_run.font.name = "Consolas"
+                    c_run.font.size = Pt(9.5)
+                    cp.paragraph_format.left_indent = Inches(0.25)
+                    code_lines = []
+                    in_code_block = False
+                else:
+                    in_code_block = True
+                    code_lines = []
+                i += 1
+                continue
+
+            if in_code_block:
+                code_lines.append(line)
+                i += 1
+                continue
+
+            if not stripped:
+                i += 1
+                continue
+
+            if stripped.startswith("# ") and not stripped.startswith("## "):
+                h = doc.add_heading(level=1)
+                hrun = h.add_run(stripped[2:].strip())
+                hrun.font.size = Pt(16)
+                hrun.font.bold = True
+                h.paragraph_format.space_before = Pt(14)
+                h.paragraph_format.space_after = Pt(6)
+                i += 1
+                continue
+
+            if stripped.startswith("## ") and not stripped.startswith("### "):
+                h = doc.add_heading(level=2)
+                hrun = h.add_run(stripped[3:].strip())
+                hrun.font.size = Pt(13)
+                hrun.font.bold = True
+                h.paragraph_format.space_before = Pt(12)
+                h.paragraph_format.space_after = Pt(4)
+                i += 1
+                continue
+
+            if stripped.startswith("### "):
+                h = doc.add_heading(level=3)
+                hrun = h.add_run(stripped[4:].strip())
+                hrun.font.size = Pt(11.5)
+                hrun.font.bold = True
+                h.paragraph_format.space_before = Pt(10)
+                h.paragraph_format.space_after = Pt(3)
+                i += 1
+                continue
+
+            if stripped.startswith(("* ", "- ", "+ ")):
+                bullet_text = stripped[2:].strip()
+                p = doc.add_paragraph(style='List Bullet')
+                _add_formatted_runs(p, bullet_text)
+                i += 1
+                continue
+
+            num_match = re.match(r'^\d+\.\s+(.*)', stripped)
+            if num_match:
+                num_text = num_match.group(1).strip()
+                p = doc.add_paragraph(style='List Number')
+                _add_formatted_runs(p, num_text)
+                i += 1
+                continue
+
+            if stripped.startswith("|") and stripped.endswith("|"):
+                table_lines = []
+                while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
+                    table_lines.append(lines[i].strip())
+                    i += 1
+
+                _render_markdown_table_to_docx(doc, table_lines)
+                continue
+
+            p = doc.add_paragraph()
+            _add_formatted_runs(p, stripped)
+            p.paragraph_format.space_after = Pt(6)
+            i += 1
+
+        doc.save(out_path)
+        file_size = os.path.getsize(out_path)
+
+        if open_after_create:
+            try:
+                os.startfile(out_path)
+            except Exception as e:
+                logger.warning(f"Could not open created Word document: {e}")
+
+        return {
+            "success": True,
+            "file_path": out_path,
+            "filename": filename,
+            "size_bytes": file_size,
+            "title": clean_title,
+            "message": f"Successfully created Word document at '{out_path}'"
+        }
+    except Exception as e:
+        logger.error(f"Error creating Word document: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def _inline_local_images_as_base64(html_content: str) -> str:
     """Inline all local file images in HTML as base64 Data URIs for pixel-perfect PDF rendering."""
-    import base64
-    import re
-    import os
-
     def repl(match):
         full_tag = match.group(0)
         src = match.group(1)
         if src.startswith("data:") or src.startswith("http://") or src.startswith("https://"):
             return full_tag
-        
+
         clean_path = src.replace("file:///", "").replace("file://", "")
-        # Handle Windows paths
+        # Handle Windows drive paths like /C:/Users/...
+        if clean_path.startswith("/") and len(clean_path) > 2 and clean_path[2] == ":":
+            clean_path = clean_path[1:]
+
         if os.path.exists(clean_path):
             ext = os.path.splitext(clean_path)[1].lower().strip(".")
             mime = "image/png" if ext == "png" else ("image/jpeg" if ext in ("jpg", "jpeg") else ("image/svg+xml" if ext == "svg" else "image/png"))
@@ -348,10 +600,16 @@ def _inline_local_images_as_base64(html_content: str) -> str:
 
 
 def _render_html_to_pdf_sync(html_content: str, output_path: str) -> None:
-    """Render HTML content to a pixel-perfect PDF using Playwright headless Chromium."""
+    """Render HTML content to a pixel-perfect PDF using Playwright headless Chromium or installed Chrome/Edge."""
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        try:
+            browser = p.chromium.launch(channel="chrome", headless=True)
+        except Exception:
+            try:
+                browser = p.chromium.launch(channel="msedge", headless=True)
+            except Exception:
+                browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content(html_content, wait_until="load")
         page.pdf(
@@ -377,13 +635,8 @@ def create_pdf_document(
     Create a beautifully formatted, publication-grade PDF document or research report from Markdown.
     Automatically styles headers, metadata, tables, callouts, images/charts, and code blocks.
     Saves to the user's Downloads folder or specified path, and opens it on Windows.
+    Falls back to Word (.docx) format if the PDF rendering engine is unavailable.
     """
-    import asyncio
-    import concurrent.futures
-    import datetime
-    import markdown
-    import re
-
     try:
         # Determine output directory and safe filename
         if not output_dir:
@@ -392,7 +645,7 @@ def create_pdf_document(
                 output_dir = user_downloads
             else:
                 output_dir = os.path.abspath("data/documents")
-        
+
         os.makedirs(output_dir, exist_ok=True)
 
         if not filename:
@@ -637,263 +890,56 @@ def create_pdf_document(
         except RuntimeError:
             loop = None
 
-        if loop and loop.is_running():
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(_render_html_to_pdf_sync, styled_html, output_path)
-                future.result(timeout=30)
-        else:
-            _render_html_to_pdf_sync(styled_html, output_path)
+        try:
+            if loop and loop.is_running():
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(_render_html_to_pdf_sync, styled_html, output_path)
+                    future.result(timeout=30)
+            else:
+                _render_html_to_pdf_sync(styled_html, output_path)
 
-        if not os.path.exists(output_path):
-            return {"success": False, "error": f"Failed to verify created PDF at {output_path}"}
+            if not os.path.exists(output_path):
+                raise RuntimeError(f"Failed to verify created PDF at {output_path}")
 
-        file_size = os.path.getsize(output_path)
-        logger.info(f"Successfully created PDF document: {output_path} ({file_size} bytes)")
+            file_size = os.path.getsize(output_path)
+            logger.info(f"Successfully created PDF document: {output_path} ({file_size} bytes)")
 
-        # Automatically open in Windows default PDF viewer if requested
-        if open_after_create:
-            try:
-                os.startfile(output_path)
-                logger.info(f"Launched default PDF viewer for {output_path}")
-            except Exception as e:
-                logger.warning(f"Could not automatically open PDF: {e}")
+            # Automatically open in Windows default PDF viewer if requested
+            if open_after_create:
+                try:
+                    os.startfile(output_path)
+                    logger.info(f"Launched default PDF viewer for {output_path}")
+                except Exception as e:
+                    logger.warning(f"Could not automatically open PDF: {e}")
 
-        return {
-            "success": True,
-            "file_path": output_path,
-            "filename": os.path.basename(output_path),
-            "size_bytes": file_size,
-            "title": title,
-            "message": f"Successfully created PDF report at: {output_path}"
-        }
+            return {
+                "success": True,
+                "file_path": output_path,
+                "filename": os.path.basename(output_path),
+                "size_bytes": file_size,
+                "title": title,
+                "message": f"Successfully created PDF report at: {output_path}"
+            }
+        except Exception as pdf_err:
+            logger.warning(f"Playwright PDF generation failed: {pdf_err}. Falling back to Word (.docx) format.")
+            docx_filename = os.path.splitext(filename)[0] + ".docx"
+            docx_res = create_word_document(
+                title=title,
+                content_markdown=content_markdown,
+                filename=docx_filename,
+                save_dir=output_dir,
+                open_after_create=open_after_create
+            )
+            if docx_res.get("success"):
+                docx_res["fallback"] = "docx"
+                docx_res["note"] = f"Generated as Word document (.docx) because PDF engine encountered: {pdf_err}"
+                return docx_res
+            return {
+                "success": False,
+                "error": f"PDF creation failed ({pdf_err}) and Word fallback failed: {docx_res.get('error')}"
+            }
     except Exception as e:
         logger.error(f"Error creating PDF document: {e}")
-        return {"success": False, "error": str(e)}
-
-
-def _add_formatted_runs(paragraph: Any, text: str) -> None:
-    """Parse inline **bold** and *italic* markdown syntax into Word runs."""
-    parts = re.split(r'(\*\*.*?\*\*|\*.*?\*)', text)
-    for part in parts:
-        if not part:
-            continue
-        if part.startswith("**") and part.endswith("**") and len(part) >= 4:
-            run = paragraph.add_run(part[2:-2])
-            run.font.bold = True
-        elif part.startswith("*") and part.endswith("*") and len(part) >= 2:
-            run = paragraph.add_run(part[1:-1])
-            run.font.italic = True
-        else:
-            paragraph.add_run(part)
-
-
-def _render_markdown_table_to_docx(doc: Any, table_lines: List[str]) -> None:
-    """Parse markdown table rows and insert a styled docx table."""
-    try:
-        from docx.shared import Pt, RGBColor
-        parsed_rows = []
-        for line in table_lines:
-            # Skip separator row like |---|---|
-            if re.match(r'^\|(\s*:?-+:?\s*\|)+$', line):
-                continue
-            cells = [c.strip() for c in line.strip('|').split('|')]
-            if cells:
-                parsed_rows.append(cells)
-
-        if not parsed_rows:
-            return
-
-        cols_count = max(len(r) for r in parsed_rows)
-        for r in parsed_rows:
-            while len(r) < cols_count:
-                r.append("")
-
-        table = doc.add_table(rows=len(parsed_rows), cols=cols_count)
-        table.style = 'Table Grid'
-
-        for row_idx, row_data in enumerate(parsed_rows):
-            row = table.rows[row_idx]
-            is_header = (row_idx == 0)
-            for col_idx, cell_value in enumerate(row_data):
-                cell = row.cells[col_idx]
-                cell.text = ""
-                p = cell.paragraphs[0]
-                p.paragraph_format.space_before = Pt(3)
-                p.paragraph_format.space_after = Pt(3)
-                run = p.add_run(cell_value)
-                if is_header:
-                    run.font.bold = True
-                    run.font.color.rgb = RGBColor(15, 23, 42)
-
-        after_p = doc.add_paragraph()
-        after_p.paragraph_format.space_before = Pt(6)
-    except Exception as e:
-        logger.warning(f"Error rendering markdown table to docx: {e}")
-
-
-def create_word_document(
-    title: str,
-    content_markdown: str,
-    filename: Optional[str] = None,
-    save_dir: Optional[str] = None,
-    open_after_create: bool = True,
-    **kwargs
-) -> Dict[str, Any]:
-    """
-    Create a formatted Microsoft Word (.docx) document from Markdown content.
-    Supports title, styled headings (#, ##, ###), bullet lists, bold/italic text, tables, and auto-opening.
-    """
-    try:
-        from docx.shared import Inches, Pt, RGBColor
-
-        clean_title = str(title).strip()
-        if not clean_title:
-            clean_title = "Untitled Document"
-
-        if not filename:
-            safe_name = re.sub(r'[^\w\s-]', '', clean_title).strip().replace(' ', '_')
-            filename = f"{safe_name}.docx"
-        elif not filename.endswith(".docx"):
-            filename = f"{filename}.docx"
-
-        if save_dir and os.path.isdir(os.path.abspath(os.path.expanduser(save_dir))):
-            target_folder = os.path.abspath(os.path.expanduser(save_dir))
-        else:
-            user_home = os.path.expanduser("~")
-            downloads_dir = os.path.join(user_home, "Downloads")
-            target_folder = downloads_dir if os.path.exists(downloads_dir) else os.getcwd()
-
-        os.makedirs(target_folder, exist_ok=True)
-        out_path = os.path.join(target_folder, filename)
-
-        doc = docx.Document()
-
-        for section in doc.sections:
-            section.top_margin = Inches(1)
-            section.bottom_margin = Inches(1)
-            section.left_margin = Inches(1)
-            section.right_margin = Inches(1)
-
-        # Title
-        title_p = doc.add_paragraph()
-        title_run = title_p.add_run(clean_title)
-        title_run.font.size = Pt(22)
-        title_run.font.bold = True
-        title_run.font.color.rgb = RGBColor(30, 41, 59)
-        title_p.paragraph_format.space_after = Pt(14)
-
-        lines = content_markdown.strip().splitlines()
-        i = 0
-        in_code_block = False
-        code_lines: List[str] = []
-
-        while i < len(lines):
-            line = lines[i]
-            stripped = line.strip()
-
-            if stripped.startswith("```"):
-                if in_code_block:
-                    code_text = "\n".join(code_lines)
-                    cp = doc.add_paragraph()
-                    c_run = cp.add_run(code_text)
-                    c_run.font.name = "Consolas"
-                    c_run.font.size = Pt(9.5)
-                    cp.paragraph_format.left_indent = Inches(0.25)
-                    code_lines = []
-                    in_code_block = False
-                else:
-                    in_code_block = True
-                    code_lines = []
-                i += 1
-                continue
-
-            if in_code_block:
-                code_lines.append(line)
-                i += 1
-                continue
-
-            if not stripped:
-                i += 1
-                continue
-
-            if stripped.startswith("# ") and not stripped.startswith("## "):
-                h = doc.add_heading(level=1)
-                hrun = h.add_run(stripped[2:].strip())
-                hrun.font.size = Pt(16)
-                hrun.font.bold = True
-                h.paragraph_format.space_before = Pt(14)
-                h.paragraph_format.space_after = Pt(6)
-                i += 1
-                continue
-
-            if stripped.startswith("## ") and not stripped.startswith("### "):
-                h = doc.add_heading(level=2)
-                hrun = h.add_run(stripped[3:].strip())
-                hrun.font.size = Pt(13)
-                hrun.font.bold = True
-                h.paragraph_format.space_before = Pt(12)
-                h.paragraph_format.space_after = Pt(4)
-                i += 1
-                continue
-
-            if stripped.startswith("### "):
-                h = doc.add_heading(level=3)
-                hrun = h.add_run(stripped[4:].strip())
-                hrun.font.size = Pt(11.5)
-                hrun.font.bold = True
-                h.paragraph_format.space_before = Pt(10)
-                h.paragraph_format.space_after = Pt(3)
-                i += 1
-                continue
-
-            if stripped.startswith(("* ", "- ", "+ ")):
-                bullet_text = stripped[2:].strip()
-                p = doc.add_paragraph(style='List Bullet')
-                _add_formatted_runs(p, bullet_text)
-                i += 1
-                continue
-
-            num_match = re.match(r'^\d+\.\s+(.*)', stripped)
-            if num_match:
-                num_text = num_match.group(1).strip()
-                p = doc.add_paragraph(style='List Number')
-                _add_formatted_runs(p, num_text)
-                i += 1
-                continue
-
-            if stripped.startswith("|") and stripped.endswith("|"):
-                table_lines = []
-                while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
-                    table_lines.append(lines[i].strip())
-                    i += 1
-
-                _render_markdown_table_to_docx(doc, table_lines)
-                continue
-
-            p = doc.add_paragraph()
-            _add_formatted_runs(p, stripped)
-            p.paragraph_format.space_after = Pt(6)
-            i += 1
-
-        doc.save(out_path)
-        file_size = os.path.getsize(out_path)
-
-        if open_after_create:
-            try:
-                os.startfile(out_path)
-            except Exception as e:
-                logger.warning(f"Could not open created Word document: {e}")
-
-        return {
-            "success": True,
-            "file_path": out_path,
-            "filename": filename,
-            "size_bytes": file_size,
-            "title": clean_title,
-            "message": f"Successfully created Word document at '{out_path}'"
-        }
-    except Exception as e:
-        logger.error(f"Error creating Word document: {e}")
         return {"success": False, "error": str(e)}
 
 
@@ -903,8 +949,8 @@ def draft_and_paste_document(content: str, **kwargs) -> Dict[str, Any]:
     Ideal for drafting responses directly into Slack, Discord, email compose, Google Docs, Word, or code editor.
     """
     try:
-        import pyperclip
         import pyautogui
+        import pyperclip
 
         clean_content = str(content).strip()
         if not clean_content:

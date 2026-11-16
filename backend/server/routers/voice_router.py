@@ -24,7 +24,7 @@ class TTSRequest(BaseModel):
     voice: Optional[str] = None
 
 
-@voice_router.post("/api/tts")
+@voice_router.post("/api/tts", dependencies=[Depends(verify_security_token)])
 async def handle_tts(req: Request):
     """Synthesize and stream audio response."""
     body = {}
@@ -38,29 +38,38 @@ async def handle_tts(req: Request):
 
     from backend.voice.engine import voice_engine
     voice_engine.speak(text)
-    return {"success": True, "message": "Speech synthesis completed"}
+    return {
+        "success": True,
+        "message": "Speech synthesis started on host audio device",
+        "playback_destination": "host_audio_device",
+        "notice": "TTS audio plays on the server/host machine speakers."
+    }
 
 
-@voice_router.post("/api/tts/stop")
-@voice_router.post("/api/tts/barge-in")
-@voice_router.post("/api/voice/barge-in")
-async def handle_tts_stop():
+@voice_router.post("/api/tts/stop", dependencies=[Depends(verify_security_token)])
+@voice_router.post("/api/tts/barge-in", dependencies=[Depends(verify_security_token)])
+@voice_router.post("/api/voice/barge-in", dependencies=[Depends(verify_security_token)])
+async def handle_tts_stop(cancel_task: bool = False):
     """Stop active speech synthesis immediately (Barge-In) via authoritative session manager."""
     from backend.voice.engine import voice_engine
     from backend.voice.session import voice_session_manager
     from backend.voice.tts_session import tts_session_manager
 
     voice_engine.stop_tts()
-    tts_session_manager.cancel_all(reason="barge_in_endpoint")
-    await voice_session_manager.on_barge_in(reason="barge_in_endpoint")
+    tts_session_manager.cancel_all(reason="barge_in_endpoint", preserve_bookmark=not cancel_task)
+    await voice_session_manager.on_barge_in(reason="barge_in_endpoint", cancel_task=cancel_task, preserve_bookmark=not cancel_task)
 
-    try:
-        from backend.agent.task_controller import task_controller
-        await task_controller.cancel_current_task(reason="Barge-in API endpoint called")
-    except Exception as ex:
-        logger.debug(f"[VoiceRouter] Task controller cancel error: {ex}")
+    if cancel_task:
+        try:
+            from backend.agent.task_queue import task_queue_manager
+            task_queue_manager.clear()
+            tts_session_manager.clear_bookmark()
+            from backend.agent.task_controller import task_controller
+            await task_controller.cancel_current_task(reason="User explicitly requested task cancellation")
+        except Exception as ex:
+            logger.debug(f"[VoiceRouter] Task controller cancel error: {ex}")
 
-    return {"success": True, "message": "TTS audio playback interrupted and task cancelled"}
+    return {"success": True, "message": "TTS audio playback interrupted"}
 
 
 @voice_router.get("/api/tts/voices")
@@ -97,18 +106,20 @@ async def switch_voice(req: Request):
 
 @voice_router.get("/api/tts/status")
 async def get_tts_status():
-    """Get active TTS status."""
+    """Get active TTS status with explicit host audio playback metadata."""
     from backend.voice.tts_session import tts_session_manager
     from backend.voice.kokoro_tts import kokoro_tts
     return {
         "success": True,
         "playing": tts_session_manager.is_speaking(),
         "queued": 0,
-        "current_voice_id": kokoro_tts.current_voice
+        "current_voice_id": kokoro_tts.current_voice,
+        "playback_destination": "host_audio_device",
+        "notice": "Web-mode TTS plays on host server sound device."
     }
 
 
-@voice_router.post("/api/voice/transcribe")
+@voice_router.post("/api/voice/transcribe", dependencies=[Depends(verify_security_token)])
 async def handle_transcribe_audio(req: Request):
     """
     Transcribe audio recorded from client (e.g. MediaRecorder or AudioContext)
@@ -157,7 +168,7 @@ async def handle_transcribe_audio(req: Request):
         return {"success": False, "error": str(e), "text": ""}
 
 
-@voice_router.post("/api/voice/process")
+@voice_router.post("/api/voice/process", dependencies=[Depends(verify_security_token)])
 async def process_voice_input(req: Request):
     """Process voice transcription from UI with Stop phrase detection and Barge-In support."""
     body = {}
@@ -170,101 +181,67 @@ async def process_voice_input(req: Request):
     if not text.strip():
         return {"success": False, "error": "Empty voice text"}
 
+    from backend.observability import new_request_id
+    new_request_id("voice")
     logger.info(f"[VoiceRouter] Processing Voice Command: '{text}'")
-    from backend.agent.core import friday_agent
-    from backend.voice.engine import voice_engine
-    from backend.voice.kokoro_tts import kokoro_tts
+
     from backend.voice.session import voice_session_manager
-    from backend.voice.tts_session import tts_session_manager
+    return await voice_session_manager.handle_user_utterance(
+        text,
+        speak=True,
+        source="voice",
+        session_id="voice"
+    )
 
-    # 1. Stop Phrase Detection / Fast Barge-In
-    clean_lower = text.lower().strip().rstrip(".!?,")
-    stop_phrases = {
-        "stop", "friday stop", "hey friday stop", "hi friday stop",
-        "shut up", "be quiet", "cancel", "halt", "stop speaking",
-        "pause", "stop reading", "quiet", "silence", "stop it"
-    }
-    task_cancel_phrases = {
-        "stop task", "cancel task", "stop the task", "cancel the task", "cancel that"
-    }
 
-    if clean_lower in stop_phrases or any(clean_lower.endswith(f" {s}") for s in ["stop", "shut up", "be quiet", "silence", "cancel"]):
-        logger.info(f"Stop phrase triggered: '{text}'. Halting audio playback immediately.")
-        voice_engine.stop_tts()
-        await voice_session_manager.on_barge_in(reason="voice_stop_phrase")
-        return {"success": True, "action": "stop_speaking", "message": "Voice playback stopped."}
+@voice_router.post("/api/voice/devices/recover", dependencies=[Depends(verify_security_token)])
+async def recover_voice_devices():
+    """Re-initialize audio devices and return device status (Phase 3 Item 3.5)."""
+    from backend.voice.session import recover_audio_devices
+    ok = recover_audio_devices()
+    return {"success": ok, "message": "Audio devices re-initialized" if ok else "Audio device recovery failed"}
 
-    if clean_lower in task_cancel_phrases:
-        logger.info(f"Task cancellation phrase triggered: '{text}'. Halting tasks & audio.")
-        voice_engine.stop_tts()
-        await voice_session_manager.on_barge_in(reason="task_cancel")
-        try:
-            from backend.agent.controller import autonomous_controller
-            autonomous_controller.cancel_current_goal(reason="user_voice_cancel")
-        except Exception:
-            pass
-        return {"success": True, "action": "task_cancelled", "message": "Task cancelled."}
 
-    # 2. Acoustic Feedback & Speaker Echo Suppression
-    from backend.voice.echo_filter import echo_filter
-    if echo_filter.is_echo(text):
-        logger.info(f"[VoiceRouter] Acoustic feedback suppressed: '{text}' matches recent assistant speech.")
-        await voice_session_manager.emit_event("voice_echo_detected", {"text": text})
+@voice_router.get("/api/voice/devices")
+async def list_voice_devices():
+    """List available audio input and output devices."""
+    try:
+        import sounddevice as sd
+        devices = sd.query_devices()
+        default_in, default_out = sd.default.device
+        inputs = []
+        for i, d in enumerate(devices):
+            if d.get("max_input_channels", 0) > 0:
+                inputs.append({
+                    "id": i,
+                    "name": d["name"],
+                    "channels": d.get("max_input_channels", 1),
+                    "is_default": (i == default_in)
+                })
         return {
             "success": True,
-            "action": "echo_suppressed",
-            "message": "Acoustic feedback suppressed.",
-            "query": text
+            "default_input_id": default_in,
+            "default_output_id": default_out,
+            "input_devices": inputs
         }
-
-    # 3. If assistant was speaking, any genuine non-echo user speech triggers Barge-In
-    if tts_session_manager.is_speaking():
-        logger.info(f"[VoiceRouter] User barged in during speech with: '{text}'. Stopping active audio.")
-        await voice_session_manager.on_barge_in(reason="user_utterance")
-
-    # 4. Execute via Agent with Concurrent Pipelined Speech Synthesis
-    await voice_session_manager.on_agent_processing_start(text)
-    await ws_manager.broadcast("status", {"state": "thinking"})
-    await ws_manager.broadcast("user_query", {"query": text, "source": "voice"})
-
-    # Log user voice command to persistent SQLite memory
-    try:
-        memory_store.log_interaction(role="user", content=text)
     except Exception as e:
-        logger.warning(f"[VoiceRouter] Failed to log user query to memory: {e}")
+        return {"success": False, "error": str(e), "input_devices": []}
 
-    res = await friday_agent.run_step(text)
-    ans = res.get("response", "")
-    tools_called = res.get("tools_called", [])
 
-    # Register assistant speech into echo filter immediately BEFORE playback begins
-    echo_filter.record_speech(ans)
 
-    # Log assistant response to persistent SQLite memory
-    try:
-        memory_store.log_interaction(role="assistant", content=ans)
-    except Exception as e:
-        logger.warning(f"[VoiceRouter] Failed to log assistant response to memory: {e}")
-
-    await voice_session_manager.on_agent_processing_complete(ans, tools_called)
-
-    # Broadcast response text to frontend BEFORE speech playback begins
-    await ws_manager.broadcast("agent_response", {
-        "text": ans,
-        "tools_called": tools_called,
-        "source": "voice"
-    })
-
-    # Pipelined voice playback (asynchronous so HTTP response returns with zero delay)
-    if ans:
-        asyncio.create_task(kokoro_tts.speak_stream_async(ans))
-
-    await ws_manager.broadcast("status", {"state": "idle"})
-
+@voice_router.get("/api/voice/wake-word/status")
+async def get_wake_word_status():
+    """Get status of the native wake-word engine and loaded models."""
+    from backend.voice.engine import voice_engine
+    detector = getattr(voice_engine, "wake_detector", None)
     return {
         "success": True,
-        "query": text,
-        "response": ans,
-        "tools_called": tools_called
+        "available": getattr(detector, "is_available", False),
+        "engine_type": getattr(detector, "engine_type", "none"),
+        "models": getattr(detector, "loaded_models", []),
+        "threshold": getattr(detector, "threshold", 0.5),
+        "is_active": getattr(detector, "is_active", False)
     }
+
+
 

@@ -3,20 +3,16 @@ import { OrbVisualizer } from './components/OrbVisualizer';
 import { ChatDrawer } from './components/ChatDrawer';
 import { QuickActions } from './components/QuickActions';
 import { ModelSelector } from './components/ModelSelector';
+import { ConfirmActionModal, PendingConfirmation } from './components/ConfirmActionModal';
+import { ErrorToast } from './components/ErrorToast';
 import { useAssistantSettings } from './hooks/useAssistantSettings';
 import { useAssistantWebSocket } from './hooks/useAssistantWebSocket';
 import { useVoiceRecognition } from './hooks/useVoiceRecognition';
 import { echoDetector } from './voice/EchoDetector';
-import { MessageSquare, Activity, Mic, MicOff, Cpu } from 'lucide-react';
+import { MessageSquare, Activity, Mic, MicOff, Cpu, Square } from 'lucide-react';
 import { VisualTimerHUD } from './components/VisualTimerHUD';
 import { useActiveTimers } from './hooks/useActiveTimers';
-
-const getApiBase = () => {
-  if (window.location.port === '5173' || window.location.port === '5174') {
-    return 'http://127.0.0.1:9999';
-  }
-  return window.location.origin || 'http://127.0.0.1:9999';
-};
+import { getApiBase, apiPost, stopSpeechAndTask, loadSessionToken } from './api';
 
 export const App: React.FC = () => {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -26,6 +22,13 @@ export const App: React.FC = () => {
     mem: 0,
     battery: 100,
   });
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Fetch the per-runtime session token once so mutating requests can carry X-Friday-Token.
+  useEffect(() => {
+    loadSessionToken();
+  }, []);
 
   // 1. Assistant Settings Hook (Models & Voices)
   const {
@@ -64,6 +67,14 @@ export const App: React.FC = () => {
     }
   });
 
+  const ttsVoiceCallbacksRef = React.useRef<{
+    onTtsStarted?: (sessionId: string, text: string) => void;
+    onTtsChunkStarted?: (sessionId: string, text: string) => void;
+    onTtsFinished?: (sessionId: string) => void;
+    onTtsCancelled?: (sessionId: string) => void;
+    onWakeDetected?: () => void;
+  }>({});
+
   // 2. WebSocket Telemetry Hook
   const {
     state,
@@ -78,6 +89,11 @@ export const App: React.FC = () => {
     isVoiceActive,
     onModelSwitched: handleModelSwitched,
     onVoiceSwitched: handleVoiceSwitched,
+    onTtsStarted: (sid, txt) => ttsVoiceCallbacksRef.current.onTtsStarted?.(sid, txt),
+    onTtsChunkStarted: (sid, chunk) => ttsVoiceCallbacksRef.current.onTtsChunkStarted?.(sid, chunk),
+    onTtsFinished: (sid) => ttsVoiceCallbacksRef.current.onTtsFinished?.(sid),
+    onTtsCancelled: (sid) => ttsVoiceCallbacksRef.current.onTtsCancelled?.(sid),
+    onWakeDetected: () => ttsVoiceCallbacksRef.current.onWakeDetected?.(),
   });
 
   // 3. Active Timers & Alarms State
@@ -86,14 +102,14 @@ export const App: React.FC = () => {
   // 4. Command Dispatcher
   const handleSendMessage = useCallback(
     async (text: string, isVoice: boolean = false) => {
-      const apiBase = getApiBase();
-      fetch(`${apiBase}/api/tts/stop`, { method: 'POST' }).catch(() => {});
+      stopSpeechAndTask();
 
+      const userMsgId = `user-${Date.now()}`;
       const now = new Date().toLocaleTimeString();
       setMessages((prev) => [
         ...prev,
         {
-          id: `user-${Date.now()}`,
+          id: userMsgId,
           role: 'user',
           text,
           timestamp: now,
@@ -104,13 +120,32 @@ export const App: React.FC = () => {
       // Do NOT set isSpeakingRef.current = true while thinking; assistant is not speaking yet!
 
       try {
-        const endpoint = isVoice ? `${apiBase}/api/voice/process` : `${apiBase}/api/command`;
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command: text, text, speak: true }),
-        });
+        const path = isVoice ? '/api/voice/process' : '/api/command';
+        const res = await apiPost(path, { command: text, text, speak: true });
+        if (!res.ok) {
+          throw new Error(`Request failed (${res.status})`);
+        }
         const data = await res.json();
+
+        // If backend ignored utterance because wake word was missing
+        if (data.action === 'ignored_no_wake_word') {
+          setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+          setState('idle');
+          return;
+        }
+
+        // Destructive/irreversible action requiring explicit confirmation -> show modal.
+        if (data.requires_confirmation && data.pending_confirmation) {
+          setPendingConfirmation({
+            tool: data.pending_confirmation.tool,
+            arguments: data.pending_confirmation.arguments,
+            prompt: data.pending_confirmation.prompt || data.response || 'Please confirm this action.',
+          });
+          setState('idle');
+          isSpeakingRef.current = false;
+          return;
+        }
+
         const responseText = data.response || data.text || '';
 
         if (responseText) {
@@ -152,11 +187,52 @@ export const App: React.FC = () => {
       } catch (err) {
         isSpeakingRef.current = false;
         setState('idle');
+        setErrorMessage(err instanceof Error ? err.message : 'Command failed. Is the FRIDAY backend running?');
         console.error('Command dispatch error:', err);
       }
     },
     [setState, setMessages, isSpeakingRef, lastSpokenTextRef, ttsCooldownTimerRef, isWsConnected]
   );
+
+  // Stop / Cancel: halts TTS playback and cancels any running autonomous task.
+  const handleStop = useCallback(() => {
+    stopSpeechAndTask();
+    isSpeakingRef.current = false;
+    setState(isVoiceActive ? 'listening' : 'idle');
+  }, [setState, isSpeakingRef, isVoiceActive]);
+
+  // Confirm a pending destructive action by executing it deterministically with confirmed=true.
+  const handleConfirmAction = useCallback(async () => {
+    const pending = pendingConfirmation;
+    setPendingConfirmation(null);
+    if (!pending) return;
+    setState('thinking');
+    try {
+      const res = await apiPost('/api/command/confirm', {
+        tool: pending.tool,
+        arguments: pending.arguments || {},
+      });
+      const data = await res.json();
+      const msg = data.response || (data.success ? 'Done.' : 'Action failed.');
+      setMessages((prev) => [
+        ...prev,
+        { id: `asst-${Date.now()}`, role: 'assistant', text: msg, timestamp: new Date().toLocaleTimeString() },
+      ]);
+      if (!data.success) setErrorMessage(msg);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Confirmation failed.');
+    } finally {
+      setState(isVoiceActive ? 'listening' : 'idle');
+    }
+  }, [pendingConfirmation, setState, setMessages, isVoiceActive]);
+
+  const handleCancelAction = useCallback(() => {
+    setPendingConfirmation(null);
+    setMessages((prev) => [
+      ...prev,
+      { id: `asst-${Date.now()}`, role: 'assistant', text: 'Okay, cancelled.', timestamp: new Date().toLocaleTimeString() },
+    ]);
+  }, [setMessages]);
 
   // 4. Voice Recognition Hook
   const handleVoiceCommand = useCallback(
@@ -178,7 +254,15 @@ export const App: React.FC = () => {
     [setState]
   );
 
-  const { voiceTranscript, toggleMicrophone } = useVoiceRecognition({
+  const {
+    voiceTranscript,
+    toggleMicrophone,
+    onTtsStarted,
+    onTtsChunkStarted,
+    onTtsFinished,
+    onTtsCancelled,
+    onWakeDetected,
+  } = useVoiceRecognition({
     isVoiceActive,
     setIsVoiceActive,
     onVoiceCommand: handleVoiceCommand,
@@ -187,6 +271,16 @@ export const App: React.FC = () => {
     ttsCooldownTimerRef,
     onStateChange: handleStateChange,
   });
+
+  useEffect(() => {
+    ttsVoiceCallbacksRef.current = {
+      onTtsStarted,
+      onTtsChunkStarted,
+      onTtsFinished,
+      onTtsCancelled,
+      onWakeDetected,
+    };
+  }, [onTtsStarted, onTtsChunkStarted, onTtsFinished, onTtsCancelled, onWakeDetected]);
 
   // 5. Hardware Vitals Polling
   useEffect(() => {
@@ -345,6 +439,19 @@ export const App: React.FC = () => {
           >
             SEND
           </button>
+
+          {(state === 'thinking' || state === 'speaking') && (
+            <button
+              type="button"
+              onClick={handleStop}
+              title="Stop / Cancel"
+              aria-label="Stop or cancel the current action"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/90 hover:bg-rose-400 text-white font-mono text-xs font-bold transition-all shadow-lg shadow-rose-500/25 active:scale-95"
+            >
+              <Square className="w-3.5 h-3.5" />
+              STOP
+            </button>
+          )}
         </form>
 
         <QuickActions onAction={handleQuickAction} />
@@ -372,6 +479,16 @@ export const App: React.FC = () => {
         onVoiceChange={selectVoice}
         availableModels={availableModels}
       />
+
+      {/* Destructive-action confirmation modal */}
+      <ConfirmActionModal
+        pending={pendingConfirmation}
+        onConfirm={handleConfirmAction}
+        onCancel={handleCancelAction}
+      />
+
+      {/* Transient error surface */}
+      <ErrorToast message={errorMessage} onDismiss={() => setErrorMessage(null)} />
     </div>
   );
 };

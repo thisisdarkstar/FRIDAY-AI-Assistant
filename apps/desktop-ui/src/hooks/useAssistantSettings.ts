@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { apiPost } from '../api';
 
 const getApiBase = () => {
   if (window.location.port === '5173' || window.location.port === '5174') {
@@ -96,12 +97,7 @@ export function useAssistantSettings() {
     localStorage.setItem('friday_selected_provider', provider);
 
     try {
-      const apiBase = getApiBase();
-      await fetch(`${apiBase}/api/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: modelId, provider }),
-      });
+      await apiPost('/api/settings', { model: modelId, provider });
       await refreshModels();
     } catch (e) {
       console.error('Failed to persist model switch:', e);
@@ -113,12 +109,7 @@ export function useAssistantSettings() {
     localStorage.setItem('friday_selected_voice', voiceId);
 
     try {
-      const apiBase = getApiBase();
-      await fetch(`${apiBase}/api/tts/voice/switch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice: voiceId }),
-      });
+      await apiPost('/api/tts/voice/switch', { voice: voiceId });
     } catch (e) {
       console.error('Failed to persist voice switch:', e);
     }

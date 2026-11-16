@@ -4,14 +4,18 @@ Powered by Kokoro-82M ONNX Runtime with Edge-TTS Fallback & Instant Barge-In Can
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+TTS_CACHE_DIR = Path("data/tts_cache")
+TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 AVAILABLE_VOICES = [
@@ -190,8 +194,8 @@ class KokoroTTSEngine:
         )
         clean = emoji_pattern.sub('', clean)
 
-        # 4. Strip common text-based emoticons (:), :-), :D, <3, etc.)
-        clean = re.sub(r'(?:[:=;8][\-]?[)D(\]pP3/\\*@|oO])|(?:<3+)|(?:\^_\^)', '', clean)
+        # 4. Strip common text-based emoticons (:), :-), :D, <3, etc.) - protect timestamps (14:30), ratios (3:4), list numbers
+        clean = re.sub(r'(?<![a-zA-Z0-9])(?:[:=;][\-]?[)D(\]pPoO]|(?::3)|(?:<3+)|(?:\^_\^))(?![a-zA-Z0-9])', '', clean)
 
         # 5. Simplify spoken URLs so TTS does not pronounce "h-t-t-p-s colon slash slash"
         clean = re.sub(r'https?://(?:www\.)?youtube\.com[^\s]*', 'YouTube', clean, flags=re.IGNORECASE)
@@ -209,9 +213,21 @@ class KokoroTTSEngine:
         clean = re.sub(r'\s+', ' ', clean)
         return clean.strip()
 
+    def _map_to_kokoro_voice(self, voice_id: str) -> str:
+        """Map any voice profile or name to a supported Kokoro offline voice."""
+        vid = (voice_id or "").strip().lower()
+        if vid.startswith(("af_", "am_", "bf_", "bm_")):
+            return vid
+        male_tokens = {"guy", "prabhat", "ryan", "andrew", "eric", "thomas", "brian", "steffan", "william", "male"}
+        if any(tok in vid for tok in male_tokens):
+            return "am_adam"
+        return "af_sarah"
+
     async def synthesize(self, text: str, voice: Optional[str] = None) -> Tuple[Optional[np.ndarray], int]:
         """
         Synthesize text to raw audio samples (float32 array) and sample rate.
+        Supports Kokoro ONNX, Edge-TTS with dynamic voice, and offline Windows SAPI fallback.
+        Emits tts_error event to HUD on network/synthesis failure.
         """
         clean_text = self._clean_speech_text(text)
         if not clean_text:
@@ -219,25 +235,44 @@ class KokoroTTSEngine:
 
         voice_id = voice or self.current_voice or self.default_voice
 
-        # 1. Try local Kokoro-82M if it matches Kokoro voice patterns (e.g. af_sarah, am_adam)
-        if self.kokoro is not None and (voice_id.startswith("af_") or voice_id.startswith("am_") or voice_id.startswith("bf_") or voice_id.startswith("bm_")):
+        # 0. Hash-Based Audio Cache Lookup (< 1ms instant retrieval)
+        cache_key = hashlib.md5(f"{voice_id}::{self.speed}::{clean_text}".encode("utf-8")).hexdigest()
+        cache_file = TTS_CACHE_DIR / f"{cache_key}.npz"
+        if cache_file.exists():
+            try:
+                with np.load(cache_file) as cached:
+                    logger.debug(f"[TTS Cache] Hit for '{clean_text[:30]}' ({cache_key})")
+                    return cached["samples"], int(cached["sample_rate"])
+            except Exception as cache_read_err:
+                logger.debug(f"[TTS Cache] Read error: {cache_read_err}")
+
+        def _save_cache(samples: Optional[np.ndarray], sample_rate: int) -> Tuple[Optional[np.ndarray], int]:
+            if samples is not None and len(samples) > 0:
+                try:
+                    np.savez_compressed(cache_file, samples=samples, sample_rate=sample_rate)
+                except Exception as cache_write_err:
+                    logger.debug(f"[TTS Cache] Write error: {cache_write_err}")
+            return samples, sample_rate
+
+        # 1. Try local Kokoro-82M if voice_id explicitly specifies a Kokoro voice
+        if self.kokoro is not None and voice_id.startswith(("af_", "am_", "bf_", "bm_")):
             try:
                 loop = asyncio.get_running_loop()
                 samples, sample_rate = await loop.run_in_executor(
                     None,
                     lambda: self.kokoro.create(clean_text, voice=voice_id, speed=self.speed)
                 )
-                return samples, sample_rate
+                if samples is not None and len(samples) > 0:
+                    return _save_cache(samples, sample_rate)
             except Exception as e:
-                logger.warning(f"Kokoro synthesis failed: {e}. Falling back to Edge-TTS.")
+                logger.warning(f"Explicit Kokoro voice synthesis failed: {e}. Falling back to Edge-TTS.")
 
-        # 2. Fallback to Edge-TTS with dynamic voice
+        # 2. Try Edge-TTS with dynamic voice
         try:
             import edge_tts
             import io
             import soundfile as sf
             
-            # Map Kokoro voice names to high-quality Edge-TTS if needed
             edge_voice = voice_id if "Neural" in voice_id else "en-US-AriaNeural"
             
             communicate = edge_tts.Communicate(clean_text, edge_voice)
@@ -247,13 +282,86 @@ class KokoroTTSEngine:
                     audio_data += chunk["data"]
                     
             if audio_data:
-                # Decode to float32 numpy array
                 with io.BytesIO(audio_data) as f:
                     samples, sample_rate = sf.read(f, dtype="float32")
-                return samples, sample_rate
+                return _save_cache(samples, sample_rate)
         except Exception as e:
             logger.error(f"Edge-TTS synthesis error with voice '{voice_id}': {e}")
+            try:
+                from backend.server.websocket_manager import ws_manager
+                await ws_manager.broadcast("tts_error", {
+                    "voice": voice_id,
+                    "error": str(e),
+                    "offline_fallback": True,
+                })
+            except Exception:
+                pass
 
+        # 3. Offline Resilience Fallback: Kokoro (Item 3.3)
+        # Fix the af_/am_ gating so default voices fall back to working offline Kokoro
+        if self.kokoro is not None:
+            offline_voice = self._map_to_kokoro_voice(voice_id)
+            try:
+                loop = asyncio.get_running_loop()
+                samples, sample_rate = await loop.run_in_executor(
+                    None,
+                    lambda: self.kokoro.create(clean_text, voice=offline_voice, speed=self.speed)
+                )
+                if samples is not None and len(samples) > 0:
+                    logger.info(f"Synthesized offline using Kokoro fallback voice '{offline_voice}'.")
+                    return _save_cache(samples, sample_rate)
+            except Exception as k_err:
+                logger.warning(f"Kokoro offline fallback failed ({k_err}).")
+
+        # 4. Secondary Offline Resilience Fallback: Windows SAPI (Item 3.3)
+        sapi_samples, sapi_rate = await self._synthesize_offline_sapi(clean_text)
+        return _save_cache(sapi_samples, sapi_rate)
+
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """Return statistics on disk-cached audio snippets."""
+        try:
+            files = list(TTS_CACHE_DIR.glob("*.npz"))
+            total_bytes = sum(f.stat().st_size for f in files)
+            return {
+                "cached_files": len(files),
+                "total_size_mb": round(total_bytes / (1024 * 1024), 2),
+                "directory": str(TTS_CACHE_DIR),
+            }
+        except Exception as e:
+            return {"error": str(e), "cached_files": 0}
+
+    def clear_cache(self) -> int:
+        """Purge all cached audio snippets from disk."""
+        count = 0
+        try:
+            for f in TTS_CACHE_DIR.glob("*.npz"):
+                f.unlink(missing_ok=True)
+                count += 1
+        except Exception as e:
+            logger.warning(f"Error clearing TTS cache: {e}")
+        return count
+
+    async def _synthesize_offline_sapi(self, clean_text: str) -> Tuple[Optional[np.ndarray], int]:
+        """Secondary Offline Resilience Fallback: Windows SAPI (Item 3.3)."""
+        try:
+            import win32com.client
+            loop = asyncio.get_running_loop()
+            def _sapi_synth():
+                speaker = win32com.client.Dispatch("SAPI.SpVoice")
+                stream = win32com.client.Dispatch("SAPI.SpMemoryStream")
+                stream.Format.Type = 39 # SAFT48kHz16BitMono
+                speaker.AudioOutputStream = stream
+                speaker.Speak(clean_text)
+                raw_bytes = bytes(stream.GetData())
+                if raw_bytes:
+                    return np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0, 48000
+                return None, 48000
+            samples, sr = await loop.run_in_executor(None, _sapi_synth)
+            if samples is not None and len(samples) > 0:
+                logger.info("Synthesized offline using Windows SAPI voice fallback.")
+                return samples, sr
+        except Exception as sapi_err:
+            logger.debug(f"Windows SAPI fallback failed: {sapi_err}")
         return None, 24000
 
     def _split_into_spoken_sentences(self, text: str) -> list:
@@ -296,15 +404,7 @@ class KokoroTTSEngine:
             if not c:
                 continue
 
-            # If a single sentence is exceptionally long (>20 words), split on semicolon or comma for faster TTFT
-            if len(c.split()) > 20 and ',' in c:
-                sub_parts = re.split(r'(?<=[,;])\s+', c)
-                for sp in sub_parts:
-                    sp = sp.strip()
-                    if sp:
-                        sentences.append(sp)
-            else:
-                sentences.append(c)
+            sentences.append(c)
 
         return sentences if sentences else [clean_text]
 
@@ -345,6 +445,10 @@ class KokoroTTSEngine:
         if session is None or not isinstance(session, TTSSession):
             session = await tts_session_manager.create_session(full_text, voice)
 
+        # Retain chunks on session for accurate speech bookmarking and resume
+        session.chunks = chunks
+        session.total_chunks = len(chunks)
+
         if session.is_cancelled:
             return False
 
@@ -374,6 +478,10 @@ class KokoroTTSEngine:
 
         # Consumer Loop: Plays audio chunks seamlessly with zero gap
         played_any = False
+        stream = None
+        current_sr = None
+        current_channels = None
+
         try:
             chunk_idx = 0
             while not session.is_cancelled and self.is_speaking:
@@ -413,20 +521,88 @@ class KokoroTTSEngine:
                 except Exception:
                     pass
 
-                sd.play(samples, sample_rate)
+                # Maintain persistent stream across sentence chunks to eliminate inter-sentence gaps
+                channels = 1 if (hasattr(samples, "ndim") and samples.ndim == 1) else (samples.shape[1] if hasattr(samples, "shape") else 1)
+                try:
+                    if stream is None or current_sr != sample_rate or current_channels != channels:
+                        if stream is not None:
+                            try:
+                                stream.stop()
+                                stream.close()
+                            except Exception:
+                                pass
+                        try:
+                            stream = sd.OutputStream(
+                                samplerate=sample_rate,
+                                channels=channels,
+                                dtype="float32"
+                            )
+                            stream.start()
+                            current_sr = sample_rate
+                            current_channels = channels
+                            session.active_stream = stream
+                        except Exception as open_err:
+                            logger.warning(f"[StreamingTTS] OutputStream initialization error ({open_err}); attempting audio recovery...")
+                            from backend.voice.session import recover_audio_devices
+                            recover_audio_devices()
+                            try:
+                                stream = sd.OutputStream(
+                                    samplerate=sample_rate,
+                                    channels=channels,
+                                    dtype="float32"
+                                )
+                                stream.start()
+                                current_sr = sample_rate
+                                current_channels = channels
+                                session.active_stream = stream
+                            except Exception as re_err:
+                                logger.error(f"[StreamingTTS] Secondary OutputStream initialization failed: {re_err}")
+                                stream = None
 
-                # Monitor playback in 30ms slices while checking session cancellation
-                steps = int(duration / 0.03)
-                for _ in range(steps):
-                    if session.is_cancelled or not self.is_speaking:
+                    if stream is not None:
+                        blocksize = int(sample_rate * 0.03)
+                        for i in range(0, len(samples), blocksize):
+                            if session.is_cancelled or not self.is_speaking:
+                                break
+                            stream.write(samples[i:i + blocksize])
+                            await asyncio.sleep(0.001)
+                    else:
+                        raise RuntimeError("OutputStream unavailable")
+                except Exception as stream_err:
+                    logger.debug(f"[StreamingTTS] OutputStream error ({stream_err}), using sd.play fallback")
+                    try:
+                        sd.play(samples, sample_rate)
+                        steps = int(duration / 0.03)
+                        for _ in range(steps):
+                            if session.is_cancelled or not self.is_speaking:
+                                sd.stop()
+                                break
+                            await asyncio.sleep(0.03)
                         sd.stop()
-                        break
-                    await asyncio.sleep(0.03)
-                sd.stop()
+                    except Exception as play_err:
+                        logger.warning(f"[StreamingTTS] Audio playback error on device: {play_err}")
+                        from backend.voice.session import recover_audio_devices
+                        recover_audio_devices()
+                        try:
+                            await ws_manager.broadcast("tts_error", {
+                                "error": f"Audio device error: {play_err}",
+                                "text": chunk_text
+                            })
+                        except Exception:
+                            pass
 
         except Exception as e:
             logger.error(f"[StreamingTTS Consumer Error] {e}")
         finally:
+            if stream is not None:
+                try:
+                    stream.stop()
+                    stream.close()
+                except Exception:
+                    pass
+                if session.active_stream is stream:
+                    session.active_stream = None
+            session.stop_stream()
             sd.stop()
             self.is_speaking = False
             if producer_task in self._active_tasks:
@@ -470,19 +646,26 @@ class KokoroTTSEngine:
             self.is_speaking = False
         return False
 
-    def interrupt(self):
+    def interrupt(self, preserve_bookmark: bool = True):
         """Instantly terminates active audio playback and cancels background synthesis queues on Barge-In."""
         try:
             import sounddevice as sd
             from backend.voice.tts_session import tts_session_manager
             self.is_speaking = False
+            cur_session = tts_session_manager.get_current_session()
+            if cur_session:
+                if preserve_bookmark:
+                    tts_session_manager.create_bookmark(reason="hardware_interrupt")
+                else:
+                    tts_session_manager.clear_bookmark()
+                cur_session.stop_stream()
             sd.stop()
-            tts_session_manager.cancel_all(reason="hardware_interrupt")
+            tts_session_manager.cancel_all(reason="hardware_interrupt", preserve_bookmark=preserve_bookmark)
             for t in list(self._active_tasks):
                 if not t.done():
                     t.cancel()
             self._active_tasks.clear()
-            logger.info("Barge-In triggered: TTS audio playback interrupted and synthesis queues purged instantly.")
+            logger.info(f"Barge-In triggered: TTS audio playback interrupted (preserve_bookmark={preserve_bookmark}).")
         except Exception as e:
             logger.debug(f"Error interrupting TTS: {e}")
 

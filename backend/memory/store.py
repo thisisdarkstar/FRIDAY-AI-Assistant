@@ -12,6 +12,73 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# --- API Key Encryption at Rest (Step 5) ---
+# Custom-provider API keys were previously stored as plaintext in SQLite. We now encrypt
+# them with Fernet (AES-128-CBC + HMAC) using a machine-local key. Existing plaintext keys
+# remain readable (transparent migration) and are re-encrypted on next save.
+_ENC_PREFIX = "enc::v1::"
+
+
+def _get_key_cipher():
+    """Return a Fernet cipher backed by a machine-local key file, or None if unavailable."""
+    try:
+        from cryptography.fernet import Fernet
+    except Exception:
+        return None
+    try:
+        key_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data")
+        key_dir = os.path.abspath(key_dir)
+        os.makedirs(key_dir, exist_ok=True)
+        key_path = os.path.join(key_dir, ".friday_key")
+        if os.path.exists(key_path):
+            with open(key_path, "rb") as f:
+                key = f.read().strip()
+        else:
+            key = Fernet.generate_key()
+            with open(key_path, "wb") as f:
+                f.write(key)
+            try:
+                os.chmod(key_path, 0o600)
+            except Exception:
+                pass
+        return Fernet(key)
+    except Exception as e:
+        logger.warning(f"[MemoryStore] Could not initialize key cipher: {e}")
+        return None
+
+
+def _encrypt_secret(plaintext: str) -> str:
+    """Encrypt a secret for storage. Falls back to plaintext if crypto is unavailable."""
+    if not plaintext:
+        return ""
+    if plaintext.startswith(_ENC_PREFIX):
+        return plaintext  # already encrypted
+    cipher = _get_key_cipher()
+    if cipher is None:
+        return plaintext
+    try:
+        token = cipher.encrypt(plaintext.encode("utf-8")).decode("utf-8")
+        return _ENC_PREFIX + token
+    except Exception as e:
+        logger.warning(f"[MemoryStore] Secret encryption failed, storing as-is: {e}")
+        return plaintext
+
+
+def _decrypt_secret(stored: Optional[str]) -> str:
+    """Decrypt a stored secret. Transparently returns legacy plaintext values."""
+    if not stored:
+        return ""
+    if not stored.startswith(_ENC_PREFIX):
+        return stored  # legacy plaintext
+    cipher = _get_key_cipher()
+    if cipher is None:
+        return ""
+    try:
+        return cipher.decrypt(stored[len(_ENC_PREFIX):].encode("utf-8")).decode("utf-8")
+    except Exception as e:
+        logger.warning(f"[MemoryStore] Secret decryption failed: {e}")
+        return ""
+
 
 class MemoryStore:
     """Manages persistent memory, user profile preferences, and searchable interaction history."""
@@ -62,6 +129,15 @@ class MemoryStore:
                     timestamp TEXT NOT NULL
                 )
             """)
+            # Backward-compatible migration: add session_id to existing DBs that predate it.
+            try:
+                cursor.execute("ALTER TABLE conversation_history ADD COLUMN session_id TEXT DEFAULT 'default'")
+            except sqlite3.OperationalError:
+                pass  # column already exists
+            try:
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_conv_session ON conversation_history(session_id, id)")
+            except sqlite3.OperationalError:
+                pass
             # Full-text search virtual table for fast memory retrieval
             cursor.execute("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
@@ -238,29 +314,188 @@ class MemoryStore:
 
     # --- Conversation History ---
 
-    def log_interaction(self, role: str, content: str, intent: Optional[str] = None) -> None:
-        """Log a turn of user or assistant dialogue."""
+    def log_interaction(self, role: str, content: str, intent: Optional[str] = None, session_id: str = "default") -> None:
+        """Log a turn of user or assistant dialogue, scoped to a session."""
         now = datetime.now(timezone.utc).isoformat()
         with self._get_connection() as conn:
             conn.cursor().execute("""
-                INSERT INTO conversation_history (role, content, intent, timestamp)
-                VALUES (?, ?, ?, ?)
-            """, (role, content, intent, now))
+                INSERT INTO conversation_history (role, content, intent, timestamp, session_id)
+                VALUES (?, ?, ?, ?, ?)
+            """, (role, content, intent, now, session_id or "default"))
             conn.commit()
 
-    def get_recent_history(self, limit: int = 10) -> List[Dict[str, str]]:
-        """Get the latest N conversation turns."""
+    def get_recent_history(self, limit: int = 10, session_id: Optional[str] = None) -> List[Dict[str, str]]:
+        """Get the latest N conversation turns, optionally scoped to a single session."""
         with self._get_connection() as conn:
-            rows = conn.cursor().execute("""
-                SELECT role, content, intent, timestamp
-                FROM conversation_history
-                ORDER BY id DESC
-                LIMIT ?
-            """, (limit,)).fetchall()
+            if session_id:
+                rows = conn.cursor().execute("""
+                    SELECT role, content, intent, timestamp
+                    FROM conversation_history
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                """, (session_id, limit)).fetchall()
+            else:
+                rows = conn.cursor().execute("""
+                    SELECT role, content, intent, timestamp
+                    FROM conversation_history
+                    ORDER BY id DESC
+                    LIMIT ?
+                """, (limit,)).fetchall()
             return [
                 {"role": r["role"], "content": r["content"], "intent": r["intent"], "timestamp": r["timestamp"]}
                 for r in reversed(rows)
             ]
+
+    def get_relevant_context(
+        self,
+        query: str,
+        session_id: str = "default",
+        recent_limit: int = 6,
+        relevant_limit: int = 3,
+    ) -> List[Dict[str, str]]:
+        """
+        Build conversation context that combines RECENCY and RELEVANCE instead of blindly
+        injecting the last N global turns (which caused cross-task contamination).
+
+        - Recency: the most recent turns from THIS session (short-term working memory).
+        - Relevance: older turns from this session whose content best matches the query
+          (via FTS-style LIKE scan), so pertinent earlier facts are recalled without dragging
+          in unrelated topics.
+        Returns turns in chronological order, de-duplicated.
+        """
+        recent = self.get_recent_history(limit=recent_limit, session_id=session_id)
+
+        relevant: List[Dict[str, str]] = []
+        q = (query or "").strip()
+        if q:
+            # Simple keyword relevance within the session (avoids cross-session bleed).
+            terms = [t for t in q.lower().split() if len(t) > 3][:6]
+            if terms:
+                with self._get_connection() as conn:
+                    like_clauses = " OR ".join(["LOWER(content) LIKE ?"] * len(terms))
+                    params: List[Any] = [f"%{t}%" for t in terms]
+                    params.extend([session_id, relevant_limit])
+                    try:
+                        rows = conn.cursor().execute(f"""
+                            SELECT role, content, intent, timestamp
+                            FROM conversation_history
+                            WHERE ({like_clauses}) AND session_id = ?
+                            ORDER BY id DESC
+                            LIMIT ?
+                        """, params).fetchall()
+                        relevant = [
+                            {"role": r["role"], "content": r["content"], "intent": r["intent"], "timestamp": r["timestamp"]}
+                            for r in reversed(rows)
+                        ]
+                    except sqlite3.OperationalError:
+                        relevant = []
+
+        # Merge relevance (older, pertinent) before recency (latest), de-duplicated by (role, content).
+        seen = set()
+        merged: List[Dict[str, str]] = []
+        for turn in relevant + recent:
+            key = (turn["role"], turn["content"])
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(turn)
+        return merged
+
+    def prune_expired_history(self, max_age_hours: float = 72.0, session_id: Optional[str] = None) -> int:
+        """Delete conversation turns older than max_age_hours. Returns rows deleted."""
+        cutoff = datetime.now(timezone.utc).timestamp() - (max_age_hours * 3600)
+        cutoff_iso = datetime.fromtimestamp(cutoff, tz=timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            if session_id:
+                cur.execute("DELETE FROM conversation_history WHERE timestamp < ? AND session_id = ?", (cutoff_iso, session_id))
+            else:
+                cur.execute("DELETE FROM conversation_history WHERE timestamp < ?", (cutoff_iso,))
+            conn.commit()
+            return cur.rowcount
+
+    def compact_old_history(self, session_id: str = "default", keep_recent: int = 40) -> int:
+        """
+        Compaction: when a session accumulates many turns, delete the oldest ones beyond
+        keep_recent so context/DB growth stays bounded during long-running daily use.
+        Returns rows deleted. (Recent turns and long-term facts are preserved.)
+        """
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            row = cur.execute(
+                "SELECT COUNT(*) AS c FROM conversation_history WHERE session_id = ?",
+                (session_id,)
+            ).fetchone()
+            total = row["c"] if row else 0
+            if total <= keep_recent:
+                return 0
+            # Find the id cutoff: keep the newest keep_recent rows.
+            cutoff_row = cur.execute("""
+                SELECT id FROM conversation_history
+                WHERE session_id = ?
+                ORDER BY id DESC
+                LIMIT 1 OFFSET ?
+            """, (session_id, keep_recent)).fetchone()
+            if not cutoff_row:
+                return 0
+            cutoff_id = cutoff_row["id"]
+            cur.execute(
+                "DELETE FROM conversation_history WHERE session_id = ? AND id <= ?",
+                (session_id, cutoff_id)
+            )
+            conn.commit()
+            return cur.rowcount
+
+    def run_maintenance(
+        self,
+        max_age_hours: float = 72.0,
+        keep_recent: int = 40,
+    ) -> Dict[str, int]:
+        """
+        Bounded-growth maintenance for the conversation log.
+
+        `prune_expired_history` and `compact_old_history` existed but had no production caller,
+        so `conversation_history` grew without limit for the lifetime of the install. This is the
+        single entrypoint that is actually invoked (at startup and on a periodic server task).
+
+        Returns a summary of rows removed.
+        """
+        summary = {"expired_deleted": 0, "compacted_deleted": 0, "sessions_compacted": 0}
+        try:
+            summary["expired_deleted"] = self.prune_expired_history(max_age_hours=max_age_hours)
+        except Exception as e:
+            logger.warning(f"[MemoryStore] History prune failed: {e}")
+
+        try:
+            with self._get_connection() as conn:
+                rows = conn.cursor().execute(
+                    "SELECT DISTINCT session_id FROM conversation_history"
+                ).fetchall()
+            session_ids = [r["session_id"] for r in rows if r and r["session_id"]]
+        except Exception as e:
+            logger.warning(f"[MemoryStore] Could not enumerate sessions for compaction: {e}")
+            session_ids = []
+
+        for sid in session_ids:
+            try:
+                deleted = self.compact_old_history(session_id=sid, keep_recent=keep_recent)
+                if deleted:
+                    summary["compacted_deleted"] += deleted
+                    summary["sessions_compacted"] += 1
+            except Exception as e:
+                logger.warning(f"[MemoryStore] Compaction failed for session '{sid}': {e}")
+
+        total = summary["expired_deleted"] + summary["compacted_deleted"]
+        if total:
+            logger.info(
+                f"[MemoryStore] Maintenance removed {total} conversation rows "
+                f"({summary['expired_deleted']} expired, {summary['compacted_deleted']} compacted "
+                f"across {summary['sessions_compacted']} session(s))."
+            )
+        else:
+            logger.debug("[MemoryStore] Maintenance: nothing to prune.")
+        return summary
 
     def clear_conversation_history(self) -> None:
         """Clear all conversation turns from SQLite history."""
@@ -393,6 +628,8 @@ class MemoryStore:
 
         models_json_str = json.dumps(clean_models)
 
+        stored_key = _encrypt_secret(final_key)
+
         with self._get_connection() as conn:
             conn.cursor().execute("""
                 INSERT INTO custom_providers (id, name, base_url, api_key, model_name, models_json, created_at, updated_at)
@@ -404,7 +641,7 @@ class MemoryStore:
                     model_name=excluded.model_name,
                     models_json=excluded.models_json,
                     updated_at=excluded.updated_at
-            """, (clean_id, clean_name, clean_url, final_key, clean_model, models_json_str, now, now))
+            """, (clean_id, clean_name, clean_url, stored_key, clean_model, models_json_str, now, now))
             conn.commit()
 
         return {
@@ -443,7 +680,7 @@ class MemoryStore:
                     "id": row["id"],
                     "name": row["name"],
                     "base_url": row["base_url"],
-                    "api_key": row["api_key"],
+                    "api_key": _decrypt_secret(row["api_key"]),
                     "model_name": row["model_name"],
                     "models": models,
                     "created_at": row["created_at"],
@@ -469,12 +706,13 @@ class MemoryStore:
                 if not models and r["model_name"]:
                     models = [r["model_name"]]
 
+                dec_key = _decrypt_secret(r["api_key"])
                 results.append({
                     "id": r["id"],
                     "name": r["name"],
                     "base_url": r["base_url"],
-                    "api_key": r["api_key"],
-                    "has_api_key": bool(r["api_key"]),
+                    "api_key": dec_key,
+                    "has_api_key": bool(dec_key),
                     "model_name": r["model_name"],
                     "models": models,
                     "created_at": r["created_at"],

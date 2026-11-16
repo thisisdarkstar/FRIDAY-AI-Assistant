@@ -64,10 +64,21 @@ class AcousticEchoFilter:
        from false-positive echo rejection.
     """
 
-    def __init__(self, max_history: int = 40, echo_window_seconds: float = 35.0):
+    def __init__(self, max_history: int = 40, echo_window_seconds: float = 8.0):
+        # Echo physically only occurs WHILE (or just after) the assistant is speaking. A long
+        # window caused genuine follow-up commands to be wrongly suppressed as echo, so we keep
+        # the window short (~8s covers speaker->mic bleed and trailing reverb).
         self.echo_window_seconds = echo_window_seconds
-        # Stores tuples of (normalized_text, token_list, token_set, bigrams, timestamp)
-        self._spoken_history: Deque[Tuple[str, List[str], Set[str], Set[str], float]] = collections.deque(maxlen=max_history)
+        # Stores tuples of (normalized_text, token_list, token_set, bigrams, trigrams, timestamp)
+        self._spoken_history: Deque[Tuple[str, List[str], Set[str], Set[str], Set[str], float]] = collections.deque(maxlen=max_history)
+
+    def reset(self) -> None:
+        """Clear spoken history."""
+        self._spoken_history.clear()
+
+    def get_recent_history(self) -> List[str]:
+        """Return list of recently recorded normalized texts."""
+        return [entry[0] for entry in self._spoken_history]
 
     def record_speech(self, text: str) -> None:
         """Register text that the assistant has spoken or is scheduled to speak."""
@@ -83,7 +94,8 @@ class AcousticEchoFilter:
         tokens = _get_meaningful_tokens(norm)
         token_set = set(tokens)
         bigrams = _extract_ngrams(tokens, 2)
-        self._spoken_history.append((norm, tokens, token_set, bigrams, now))
+        trigrams = _extract_ngrams(tokens, 3)
+        self._spoken_history.append((norm, tokens, token_set, bigrams, trigrams, now))
 
         # Also register individual sentences if the utterance is multi-sentence
         sentences = re.split(r'[.!?:\n]+', raw)
@@ -94,12 +106,13 @@ class AcousticEchoFilter:
                     s_tokens = _get_meaningful_tokens(s_norm)
                     s_token_set = set(s_tokens)
                     s_bigrams = _extract_ngrams(s_tokens, 2)
-                    self._spoken_history.append((s_norm, s_tokens, s_token_set, s_bigrams, now))
+                    s_trigrams = _extract_ngrams(s_tokens, 3)
+                    self._spoken_history.append((s_norm, s_tokens, s_token_set, s_bigrams, s_trigrams, now))
 
     def is_echo(
         self,
         transcript: str,
-        overlap_threshold: float = 0.38,
+        overlap_threshold: float = 0.70,
         min_match_words: int = 3
     ) -> bool:
         """
@@ -143,16 +156,30 @@ class AcousticEchoFilter:
         self._purge_expired(now)
 
         input_bigrams = _extract_ngrams(input_tokens, 2)
+        input_trigrams = _extract_ngrams(input_tokens, 3)
         input_token_set = set(input_tokens)
 
         # Check against active TTS session if currently speaking
         active_chunk = ""
+        is_speaker_active = False
         try:
             from backend.voice.tts_session import tts_session_manager
             if tts_session_manager.is_speaking():
+                is_speaker_active = True
                 active_chunk = tts_session_manager.get_currently_playing_chunk()
+            else:
+                curr_session = tts_session_manager.get_current_session()
+                if curr_session and curr_session.completed_at:
+                    if (now - curr_session.completed_at) < 1.2:
+                        is_speaker_active = True
         except Exception:
             pass
+
+        # Standalone timing fallback when tts_session_manager is not used
+        if not is_speaker_active and self._spoken_history:
+            most_recent_spoken_time = max(s[5] for s in self._spoken_history)
+            if (now - most_recent_spoken_time) < 1.2:
+                is_speaker_active = True
 
         if active_chunk:
             active_norm = _normalize_text(active_chunk)
@@ -161,7 +188,7 @@ class AcousticEchoFilter:
                     logger.info(f"[EchoClassifier] Instant echo match against currently playing chunk: '{norm_input}'")
                     return True
 
-        for spoken_norm, spoken_tokens, spoken_token_set, spoken_bigrams, spoken_time in self._spoken_history:
+        for spoken_norm, spoken_tokens, spoken_token_set, spoken_bigrams, spoken_trigrams, spoken_time in self._spoken_history:
             # 1. Direct Substring Check:
             # Is the transcribed text contained within the spoken sentence?
             if len(norm_input) >= 8 and norm_input in spoken_norm:
@@ -171,18 +198,41 @@ class AcousticEchoFilter:
                 )
                 return True
 
-            # 2. Bigram Alignment:
-            # If at least 2 bigrams match (e.g. "doomsday trailer", "info on nati"), strong evidence of speaker feedback
-            if input_bigrams and spoken_bigrams:
-                bigram_overlap = input_bigrams & spoken_bigrams
-                if len(bigram_overlap) >= 2 or (len(input_bigrams) == 1 and len(bigram_overlap) == 1 and not is_short_command):
+            # Speaker Silent Guard (Item 3.9):
+            # If the speaker has been silent for > 1.2s, physical acoustic bleed is impossible.
+            # Do NOT suppress user speech on loose bigram or stem overlap.
+            if not is_speaker_active:
+                # Only suppress if verbatim sentence equality or near-complete token match (>= 85%)
+                if norm_input == spoken_norm:
+                    return True
+                matches = sum(1 for t in input_tokens if t in spoken_token_set)
+                if matches / float(len(input_tokens)) >= 0.85:
+                    return True
+                continue
+
+            # 2. Tri-gram Alignment (Raised N-gram requirement):
+            if input_trigrams and spoken_trigrams:
+                trigram_overlap = input_trigrams & spoken_trigrams
+                if len(trigram_overlap) >= 2 or (len(input_trigrams) == 1 and len(trigram_overlap) == 1 and not is_short_command):
                     logger.info(
-                        f"[EchoClassifier] Echo detected via bigram overlap {bigram_overlap} "
+                        f"[EchoClassifier] Echo detected via trigram overlap {trigram_overlap} "
                         f"in '{norm_input}' vs '{spoken_norm[:40]}...'"
                     )
                     return True
 
-            # 3. Fuzzy Stem & Token Overlap Check:
+            # 3. Bigram Alignment (Strict ratio & minimum count):
+            if input_bigrams and spoken_bigrams:
+                bigram_overlap = input_bigrams & spoken_bigrams
+                bigram_ratio = len(bigram_overlap) / float(len(input_bigrams))
+                if (len(bigram_overlap) >= 3 and bigram_ratio >= 0.60) or (len(input_bigrams) <= 2 and len(bigram_overlap) == len(input_bigrams) and not is_short_command):
+                    logger.info(
+                        f"[EchoClassifier] Echo detected via bigram overlap {bigram_overlap} "
+                        f"({len(bigram_overlap)}/{len(input_bigrams)} = {bigram_ratio:.2f}) "
+                        f"in '{norm_input}' vs '{spoken_norm[:40]}...'"
+                    )
+                    return True
+
+            # 4. Fuzzy Stem & Token Overlap Check:
             if not spoken_token_set:
                 continue
 
@@ -191,14 +241,11 @@ class AcousticEchoFilter:
                 if t in spoken_token_set:
                     matches += 1
                 else:
-                    # Phonetic/stem check for STT phoneme drift
                     if any(_stems_match(t, st) for st in spoken_token_set):
                         matches += 1
 
             overlap_ratio = matches / float(len(input_tokens))
-
-            # Dynamic threshold: for longer inputs, >= 38% overlap is echo; for shorter inputs, require stricter match
-            req_overlap = 0.50 if is_short_command else overlap_threshold
+            req_overlap = 0.60 if is_short_command else overlap_threshold
             req_matches = 3 if not is_short_command else 2
 
             if matches >= req_matches and overlap_ratio >= req_overlap:
@@ -215,14 +262,15 @@ class AcousticEchoFilter:
         """Check if short command is an exact verbatim substring of a recent utterance."""
         if len(norm_input) < min_len:
             return False
-        for spoken_norm, _, _, _, _ in self._spoken_history:
+        for entry in self._spoken_history:
+            spoken_norm = entry[0]
             if norm_input in spoken_norm:
                 return True
         return False
 
     def _purge_expired(self, now: float) -> None:
         """Remove entries older than echo_window_seconds."""
-        while self._spoken_history and (now - self._spoken_history[0][4]) > self.echo_window_seconds:
+        while self._spoken_history and (now - self._spoken_history[0][-1]) > self.echo_window_seconds:
             self._spoken_history.popleft()
 
     def clear(self) -> None:

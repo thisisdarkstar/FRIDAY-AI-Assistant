@@ -115,17 +115,26 @@ class AntigravityBrowserAgent:
                     else:
                         self.context = await self.browser.new_context(no_viewport=True)
                 except Exception:
-                    # 2. Launch visible Chromium window
-                    logger.info("[BrowserAgent] Launching visible Chromium browser window with full viewport...")
-                    self.browser = await self.pw.chromium.launch(
-                        headless=False,
-                        args=[
+                    # 2. Launch visible Chromium/Chrome window
+                    logger.info("[BrowserAgent] Launching visible Chrome browser window with full viewport...")
+                    launch_kwargs = {
+                        "headless": False,
+                        "args": [
                             "--disable-blink-features=AutomationControlled",
                             "--start-maximized",
                             "--no-sandbox",
                             "--disable-dev-shm-usage"
                         ]
-                    )
+                    }
+                    try:
+                        # Attempt to launch system Google Chrome first
+                        self.browser = await self.pw.chromium.launch(channel="chrome", **launch_kwargs)
+                    except Exception as chrome_err:
+                        try:
+                            self.browser = await self.pw.chromium.launch(channel="msedge", **launch_kwargs)
+                        except Exception:
+                            logger.warning(f"[BrowserAgent] Channel 'chrome' and 'msedge' launch failed ({chrome_err}), falling back to bundled chromium...")
+                            self.browser = await self.pw.chromium.launch(**launch_kwargs)
                     self.context = await self.browser.new_context(
                         no_viewport=True,
                         user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
@@ -720,6 +729,26 @@ Do NOT include text outside the JSON object."""
             "steps_taken": max_steps,
             "action_log": action_log
         }
+
+    async def close(self) -> None:
+        """Cleanly close all browser pages, context, and playwright instance."""
+        try:
+            if self.context:
+                await self.context.close()
+                self.context = None
+            if self.browser:
+                await self.browser.close()
+                self.browser = None
+            if self.pw:
+                await self.pw.stop()
+                self.pw = None
+            self.page = None
+        except Exception as e:
+            logger.debug(f"[BrowserAgent] Error closing browser: {e}")
+
+    async def close_browser(self) -> None:
+        """Alias for close()."""
+        await self.close()
 
 
 # Global Browser Agent Instance

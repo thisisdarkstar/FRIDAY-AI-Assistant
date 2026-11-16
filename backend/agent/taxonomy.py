@@ -211,7 +211,7 @@ def classify_failure(
         failure_type = FailureType.INVALID_INPUT
 
     # 10. Application Not Running / Crashed
-    elif "process not running" in err_lower or "window not found" in err_lower or "target application closed" in err_lower:
+    elif ("application" in err_lower and "not found" in err_lower) or "app not found" in err_lower or "process not running" in err_lower or "window not found" in err_lower or "target application closed" in err_lower:
         failure_type = FailureType.APPLICATION_NOT_RUNNING
     elif "crash" in err_lower or "segmentation fault" in err_lower or "core dumped" in err_lower or "exit code -9" in err_lower:
         failure_type = FailureType.APPLICATION_CRASHED

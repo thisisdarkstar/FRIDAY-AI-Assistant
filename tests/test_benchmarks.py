@@ -10,7 +10,7 @@ import tempfile
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from backend.agent.controller import AutonomousAgentController
+from backend.agent.task_controller import TaskController
 from backend.agent.observer import UnifiedObserver
 from backend.agent.planner import TaskPlanner
 from backend.agent.recovery import RecoveryManager
@@ -67,7 +67,7 @@ class TestBenchmarkSuiteL1ToL6:
 
             mock_obs = MagicMock(spec=UnifiedObserver)
             mock_obs.capture_world_state = AsyncMock(side_effect=_cap)
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+            controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
             with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
                 result = await controller.execute_goal(goal, max_iterations=5)
@@ -93,7 +93,7 @@ class TestBenchmarkSuiteL1ToL6:
             mock_obs.capture_world_state = AsyncMock(return_value=WorldState(
                 browser=BrowserState(is_available=True, active_tab_url="https://www.google.com/search?q=quantum+computing+breakthroughs")
             ))
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+            controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
             with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
                 result = await controller.execute_goal(goal, max_iterations=5)
@@ -138,7 +138,7 @@ class TestBenchmarkSuiteL1ToL6:
 
             mock_obs = MagicMock(spec=UnifiedObserver)
             mock_obs.capture_world_state = AsyncMock(side_effect=_cap_l3)
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+            controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
             with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
                 result = await controller.execute_goal(goal, max_iterations=5)
@@ -177,7 +177,7 @@ class TestBenchmarkSuiteL1ToL6:
 
             mock_obs = MagicMock(spec=UnifiedObserver)
             mock_obs.capture_world_state = AsyncMock(side_effect=_cap_l4)
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+            controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
             clip_vals = ["", "", "4000"]
             clip_idx = 0
@@ -216,7 +216,7 @@ class TestBenchmarkSuiteL1ToL6:
             try:
                 mock_obs = MagicMock(spec=UnifiedObserver)
                 mock_obs.capture_world_state = AsyncMock(return_value=WorldState())
-                controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+                controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
                 with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
                     result = await controller.execute_goal(goal, max_iterations=5)
@@ -249,7 +249,7 @@ class TestBenchmarkSuiteL1ToL6:
 
                 mock_obs = MagicMock(spec=UnifiedObserver)
                 mock_obs.capture_world_state = AsyncMock(return_value=WorldState())
-                controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+                controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
                 with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
                     result = await controller.execute_goal(goal, max_iterations=5)
@@ -280,7 +280,7 @@ class TestAcceptanceCriteriaAToE:
                 return {"success": True}
 
             planner = TaskPlanner()
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+            controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
             with patch.object(mcp_bridge, "call_tool", new=AsyncMock(side_effect=_call_tool)):
                 await controller.execute_goal("open notepad", max_iterations=2)
@@ -321,7 +321,7 @@ class TestAcceptanceCriteriaAToE:
             recovery = MagicMock(spec=RecoveryManager)
             recovery.attempt_recovery = AsyncMock(return_value=False)
 
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), recovery)
+            controller = TaskController(planner, mock_obs, GoalVerifier(), recovery)
 
             # Even though tool returns success: True, predicate fails so goal is NOT complete
             with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
@@ -384,7 +384,7 @@ class TestAcceptanceCriteriaAToE:
             mock_obs = MagicMock(spec=UnifiedObserver)
             mock_obs.capture_world_state = AsyncMock(side_effect=_capture)
 
-            controller = AutonomousAgentController(planner, mock_obs, GoalVerifier(), RecoveryManager())
+            controller = TaskController(planner, mock_obs, GoalVerifier(), RecoveryManager())
 
             with patch.object(mcp_bridge, "call_tool", new=AsyncMock(return_value={"success": True})):
                 result = await controller.execute_goal(goal, max_iterations=6)

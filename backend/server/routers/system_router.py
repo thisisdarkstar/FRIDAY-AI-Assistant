@@ -45,7 +45,7 @@ async def control_volume(req: Request):
     """Set system audio volume."""
     body = await req.json()
     level = body.get("level", 50)
-    res = await asyncio.to_thread(set_system_volume, level)
+    res = await asyncio.to_thread(set_volume, level)
     return res
 
 
@@ -54,7 +54,7 @@ async def control_brightness(req: Request):
     """Set screen brightness level."""
     body = await req.json()
     level = body.get("level", 80)
-    res = await asyncio.to_thread(set_screen_brightness, level)
+    res = await asyncio.to_thread(set_brightness, level)
     return res
 
 

@@ -8,7 +8,38 @@ level so that the real subprocess/ctypes calls are never reached.
 """
 
 from __future__ import annotations
+import os
 import pytest
+
+os.environ.setdefault("FRIDAY_DISABLE_FAILSAFE", "1")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _authenticate_test_clients():
+    """
+    Make `TestClient(app)` behave like the real HUD: carry the runtime session token.
+
+    Loopback requests without a valid X-Friday-Token used to be accepted (auth was opt-in), so
+    the API tests never sent one. Auth is now strict by default, which is what a local assistant
+    that can drive the OS requires. Rather than weaken the default for the suite, TestClient gets
+    the token automatically. Tests that specifically assert auth behaviour call
+    `verify_security_token` / `verify_websocket_credentials` directly, so they are unaffected.
+    """
+    from fastapi.testclient import TestClient
+
+    from backend.server.security import get_session_token
+
+    original_init = TestClient.__init__
+
+    def init_with_token(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        self.headers.update({"X-Friday-Token": get_session_token()})
+
+    TestClient.__init__ = init_with_token
+    try:
+        yield
+    finally:
+        TestClient.__init__ = original_init
 
 
 @pytest.fixture(autouse=True)

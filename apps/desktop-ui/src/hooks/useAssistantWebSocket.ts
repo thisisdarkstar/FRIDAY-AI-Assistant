@@ -1,26 +1,28 @@
 import { useState, useEffect, useRef } from 'react';
 import { AssistantState } from '../components/OrbVisualizer';
 import { ChatMessage } from '../components/ChatDrawer';
-
-const getWsUrl = () => {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host =
-    window.location.port === '5173' || window.location.port === '5174'
-      ? '127.0.0.1:9999'
-      : window.location.host || '127.0.0.1:9999';
-  return `${protocol}//${host}/ws`;
-};
+import { getAuthenticatedWsUrl } from '../api';
 
 interface UseAssistantWebSocketProps {
   isVoiceActive?: boolean;
   onModelSwitched?: (model: string, provider: string) => void;
   onVoiceSwitched?: (voiceId: string) => void;
+  onTtsStarted?: (sessionId: string, text: string) => void;
+  onTtsChunkStarted?: (sessionId: string, text: string) => void;
+  onTtsFinished?: (sessionId: string) => void;
+  onTtsCancelled?: (sessionId: string) => void;
+  onWakeDetected?: () => void;
 }
 
 export function useAssistantWebSocket({
   isVoiceActive = false,
   onModelSwitched,
   onVoiceSwitched,
+  onTtsStarted,
+  onTtsChunkStarted,
+  onTtsFinished,
+  onTtsCancelled,
+  onWakeDetected,
 }: UseAssistantWebSocketProps = {}) {
   const [state, setState] = useState<AssistantState>('idle');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -34,28 +36,48 @@ export function useAssistantWebSocket({
   const onModelSwitchedRef = useRef(onModelSwitched);
   const onVoiceSwitchedRef = useRef(onVoiceSwitched);
   const isVoiceActiveRef = useRef(isVoiceActive);
+  const onTtsStartedRef = useRef(onTtsStarted);
+  const onTtsChunkStartedRef = useRef(onTtsChunkStarted);
+  const onTtsFinishedRef = useRef(onTtsFinished);
+  const onTtsCancelledRef = useRef(onTtsCancelled);
+  const onWakeDetectedRef = useRef(onWakeDetected);
 
   useEffect(() => {
     onModelSwitchedRef.current = onModelSwitched;
     onVoiceSwitchedRef.current = onVoiceSwitched;
     isVoiceActiveRef.current = isVoiceActive;
-  }, [onModelSwitched, onVoiceSwitched, isVoiceActive]);
+    onTtsStartedRef.current = onTtsStarted;
+    onTtsChunkStartedRef.current = onTtsChunkStarted;
+    onTtsFinishedRef.current = onTtsFinished;
+    onTtsCancelledRef.current = onTtsCancelled;
+    onWakeDetectedRef.current = onWakeDetected;
+  }, [
+    onModelSwitched,
+    onVoiceSwitched,
+    isVoiceActive,
+    onTtsStarted,
+    onTtsChunkStarted,
+    onTtsFinished,
+    onTtsCancelled,
+    onWakeDetected,
+  ]);
 
   useEffect(() => {
     let reconnectTimeout: any = null;
     let isMounted = true;
 
-    const connectWs = () => {
+    const connectWs = async (forceRefresh = false) => {
       if (!isMounted) return;
       try {
-        const wsUrl = getWsUrl();
+        const wsUrl = await getAuthenticatedWsUrl(forceRefresh);
+        if (!isMounted) return;
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
           if (!isMounted) return;
           setIsWsConnected(true);
-          console.log('[HUD WS] Connected to FRIDAY backend at', wsUrl);
+          console.log('[HUD WS] Connected to FRIDAY backend');
         };
 
         ws.onmessage = (event) => {
@@ -73,6 +95,7 @@ export function useAssistantWebSocket({
               if (text) {
                 lastSpokenTextRef.current = text.toLowerCase().trim();
               }
+              onTtsStartedRef.current?.(data.data?.session_id || '', text);
             } else if (eventType === 'tts_chunk_started') {
               isSpeakingRef.current = true;
               setState('speaking');
@@ -82,6 +105,7 @@ export function useAssistantWebSocket({
                   ? `${lastSpokenTextRef.current} ${chunk}`
                   : chunk;
               }
+              onTtsChunkStartedRef.current?.(data.data?.session_id || '', chunk);
             } else if (
               eventType === 'tts_end' ||
               eventType === 'tts_finished' ||
@@ -91,6 +115,11 @@ export function useAssistantWebSocket({
               clearTimeout(ttsCooldownTimerRef.current);
               isSpeakingRef.current = false;
               setState(isVoiceActiveRef.current ? 'listening' : 'idle');
+              if (eventType === 'tts_cancelled' || eventType === 'voice.barge_in') {
+                onTtsCancelledRef.current?.(data.data?.session_id || '');
+              } else {
+                onTtsFinishedRef.current?.(data.data?.session_id || '');
+              }
             } else if (eventType === 'agent_processing') {
               setState('thinking');
             } else if (eventType === 'model_switched') {
@@ -103,24 +132,42 @@ export function useAssistantWebSocket({
               }
             } else if (eventType === 'tool_call') {
               setState('thinking');
+              const toolName = data.data?.name || data.data?.tool || 'tool';
+              const args = data.data?.arguments || {};
               setMessages((prev) => [
                 ...prev,
                 {
                   id: `tool-${Date.now()}`,
                   role: 'tool',
-                  toolName: data.data.name,
-                  text: `Tool: ${data.data.name}(${JSON.stringify(data.data.arguments || {})})`,
+                  toolName: toolName,
+                  text: `Tool: ${toolName}(${JSON.stringify(args)})`,
                   timestamp: now,
                 },
               ]);
             } else if (eventType === 'tool_result') {
+              const toolName = data.data?.name || data.data?.tool || 'tool';
+              const resData = data.data?.result !== undefined ? data.data.result : data.data;
               setMessages((prev) => [
                 ...prev,
                 {
                   id: `res-${Date.now()}`,
                   role: 'tool',
-                  toolName: data.data.name,
-                  text: `Result: ${JSON.stringify(data.data.result || {}).slice(0, 250)}`,
+                  toolName: toolName,
+                  text: `Result: ${JSON.stringify(resData).slice(0, 250)}`,
+                  timestamp: now,
+                },
+              ]);
+            } else if (eventType === 'task_progress') {
+              setState('thinking');
+            } else if (eventType === 'task_failed') {
+              const errText = data.data?.error || 'Task execution failed';
+              const fType = data.data?.failure_type || 'UNKNOWN';
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: `fail-${Date.now()}`,
+                  role: 'assistant',
+                  text: `[Error: ${fType}] ${errText}`,
                   timestamp: now,
                 },
               ]);
@@ -149,6 +196,7 @@ export function useAssistantWebSocket({
               }
             } else if (eventType === 'wake_detected') {
               setState('listening');
+              onWakeDetectedRef.current?.();
             } else if (
               eventType === 'timer_created' ||
               eventType === 'timer_cancelled' ||
@@ -170,7 +218,7 @@ export function useAssistantWebSocket({
           if (!isMounted) return;
           setIsWsConnected(false);
           clearTimeout(reconnectTimeout);
-          reconnectTimeout = setTimeout(connectWs, 3000);
+          reconnectTimeout = setTimeout(() => connectWs(true), 3000);
         };
 
         ws.onerror = () => {
