@@ -15,8 +15,25 @@ import pyautogui
 logger = logging.getLogger(__name__)
 
 
-def capture_screen_base64(max_dimension: int = 1024) -> str:
+def _attach_interactive_desktop():
+    """Ensure current thread is attached to the interactive user input desktop on Windows."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        # DESKTOP_READOBJECTS (0x0001) | DESKTOP_CREATEWINDOW (0x0002) | DESKTOP_WRITEOBJECTS (0x0008) | 0x0100
+        flags = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0100
+        h_input = user32.OpenInputDesktop(0, False, flags)
+        if h_input:
+            user32.SetThreadDesktop(h_input)
+    except Exception as e:
+        logger.debug(f"Desktop attachment check: {e}")
+
+
+def capture_screen_base64(max_dimension: int = 768) -> str:
     """Capture current screen and return as optimized base64 JPEG string."""
+    _attach_interactive_desktop()
     try:
         screenshot = ImageGrab.grab()
     except Exception as e:
@@ -97,15 +114,23 @@ async def _analyze_with_local(prompt: str, b64_image: str) -> Dict[str, Any]:
 
     base_url = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
     vision_model = os.getenv("VISION_MODEL", "friday-vision:latest")
-    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=45.0)
+    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=60.0)
 
     logger.info(f"Analyzing screen with local endpoint ({base_url}, model: {vision_model})...")
     chat_completion = await client.chat.completions.create(
         model=vision_model,
         messages=_vision_messages(prompt, b64_image),
         temperature=0.2,
+        max_completion_tokens=300,
     )
-    analysis = chat_completion.choices[0].message.content or ""
+    msg = chat_completion.choices[0].message
+    analysis = (msg.content or "").strip()
+    if not analysis:
+        # For reasoning VLMs like Qwen3-VL, capture reasoning/thinking stream
+        raw_msg = msg.model_dump() if hasattr(msg, "model_dump") else {}
+        reasoning = getattr(msg, "reasoning", "") or raw_msg.get("reasoning") or raw_msg.get("thinking") or ""
+        analysis = str(reasoning).strip()
+
     return {"success": True, "analysis": analysis, "model": vision_model, "backend": "local"}
 
 
@@ -198,6 +223,7 @@ def extract_text_ocr(bbox: Optional[list] = None) -> Dict[str, Any]:
 
 def capture_window_screenshot(window_title: Optional[str] = None, save_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
     """Capture a screenshot of a specific application window or the active screen."""
+    _attach_interactive_desktop()
     try:
         import pygetwindow as gw
         target_title = window_title or kwargs.get("title", kwargs.get("window", ""))
@@ -244,6 +270,7 @@ def click_text_on_screen(
     Find text displayed on the screen using OCR and automatically click or double-click its center coordinates.
     Ideal for clicking buttons, links, or text labels that lack direct UI automation identifiers.
     """
+    _attach_interactive_desktop()
     try:
         import pytesseract
 
