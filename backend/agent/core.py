@@ -485,10 +485,10 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
                 # Normalize argument aliases from DesktopIntent
                 if clean_tool in ("launch_app", "close_app"):
-                    if "name" in args and "app_name" not in args:
-                        args["app_name"] = args["name"]
-                    elif "app" in args and "app_name" not in args:
-                        args["app_name"] = args["app"]
+                    target_app = args.get("app_name") or args.get("name") or args.get("app") or ""
+                    if target_app:
+                        args["app_name"] = target_app
+                        args["name"] = target_app
                 elif clean_tool == "get_weather" and "city" in args and "location" not in args:
                     args["location"] = args["city"]
                 elif clean_tool == "mute_audio":
@@ -1092,6 +1092,15 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         succeeded = bool(auto_res.get("success"))
         executed_actions = auto_res.get("executed_actions") or []
 
+        # 0. Time & Date queries
+        if "get_current_time" in executed_actions or "get_time" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict) and r.get("formatted"):
+                    return r["formatted"]
+            from datetime import datetime
+            return f"It is currently {datetime.now().strftime('%I:%M %p on %A, %B %d, %Y')}."
+
         # 1. Close/Terminate actions
         if any(w in goal_lower for w in ("close", "exit", "quit", "kill", "terminate", "shut down")):
             app_target = "the application"
@@ -1252,10 +1261,11 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             {"role": "system", "content": sys_content}
         ]
         
-        # Context Isolation: For simple GREETINGS, do not inject prior task history to avoid topic contamination
+        # Context Isolation: For simple GREETINGS or DesktopIntent neural router, do not inject prior task history to avoid topic contamination
         if history is None:
-            if intent == "GREETING":
-                # Fresh greeting: isolate from historical queries (e.g. past movie/actor searches)
+            if intent == "GREETING" or is_intent_init:
+                # DesktopIntent operates strictly on single-turn intent routing with 2-turn action-conditioning
+                # injected via effective_query below. Do not inject multi-turn conversational chat history from SQLite.
                 pass
             else:
                 # Retrieve the most recent conversation context (last 8 turns)
@@ -1294,7 +1304,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                             continue
                         history_entries.append({"role": r_role, "content": r_content})
                 messages.extend(history_entries)
-        elif history:
+        elif history and not is_intent_init:
             for h in history:
                 h_role = h.get("role")
                 h_content = (h.get("content") or "").strip()
@@ -1474,15 +1484,25 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 # Check for DesktopIntent chat_response:
                 chat_call = next((tc for tc in extracted_calls if tc.get("name") == "chat_response"), None)
                 if chat_call:
-                    ans_msg = chat_call.get("arguments", {}).get("message", "")
-                    total_time = int((time.time() - start_time) * 1000)
-                    return {
-                        "success": True,
-                        "response": ans_msg or "Hello! Systems online.",
-                        "tools_called": ["chat_response"],
-                        "latency_ms": total_time,
-                        "terminal_verified": True
-                    }
+                    from backend.utils.neural_safeguards import apply_safeguards
+                    safeguarded = apply_safeguards([{"tool": "chat_response", "args": chat_call.get("arguments", {})}], user_query)
+                    if safeguarded and safeguarded[0].get("tool") != "chat_response":
+                        logger.info(f"[FridayAgentCore] Safeguard 3 overridden chat_response with imperative actions: {safeguarded}")
+                        extracted_calls = [
+                            {"id": f"call_safeguard_{i}", "name": item["tool"], "arguments": item.get("args", {})}
+                            for i, item in enumerate(safeguarded)
+                        ]
+                        chat_call = None
+                    else:
+                        ans_msg = chat_call.get("arguments", {}).get("message", "")
+                        total_time = int((time.time() - start_time) * 1000)
+                        return {
+                            "success": True,
+                            "response": ans_msg or "Hello! Systems online.",
+                            "tools_called": ["chat_response"],
+                            "latency_ms": total_time,
+                            "terminal_verified": True
+                        }
 
                 # Check for DesktopIntent clarification_required:
                 clarify_call = next((tc for tc in extracted_calls if tc.get("name") == "clarification_required"), None)
@@ -1512,7 +1532,18 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         "terminal_verified": True
                     }
 
-                # Pure-text turn: if no tool was called, return verified text directly (Item 1.1)
+                # Safeguard 3: If no tool was called, check if the prompt clearly requested an imperative desktop action
+                if not extracted_calls:
+                    from backend.utils.neural_safeguards import apply_safeguards
+                    recovered = apply_safeguards([], user_query)
+                    if recovered:
+                        logger.info(f"[FridayAgentCore] Safeguard 3 recovered imperative action(s) from pure text turn: {recovered}")
+                        extracted_calls = [
+                            {"id": f"call_safeguard_{i}", "name": item["tool"], "arguments": item.get("args", {})}
+                            for i, item in enumerate(recovered)
+                        ]
+
+                # Pure-text turn: if still no tool was called, return verified text directly (Item 1.1)
                 if not extracted_calls:
                     raw_text = (message.content or "").strip()
                     final_text = self._sanitize_agent_response(

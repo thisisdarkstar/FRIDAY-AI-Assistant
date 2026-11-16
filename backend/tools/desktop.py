@@ -36,6 +36,22 @@ def _get_volume_interface():
 
 # --- Audio & Volume Tools ---
 
+def get_current_time(**kwargs) -> Dict[str, Any]:
+    """Get current local time, date, and day of the week."""
+    from datetime import datetime
+    now = datetime.now()
+    formatted = f"It is currently {now.strftime('%I:%M %p on %A, %B %d, %Y')}."
+    return {
+        "success": True,
+        "time": now.strftime("%I:%M %p"),
+        "date": now.strftime("%A, %B %d, %Y"),
+        "day": now.strftime("%A"),
+        "iso": now.isoformat(),
+        "message": formatted,
+        "formatted": formatted
+    }
+
+
 def set_volume(level: Optional[int] = None, **kwargs) -> Dict[str, Any]:
     """Set Windows master volume level (0-100). Accepts level, volume_percent, or volume."""
     try:
@@ -461,6 +477,22 @@ def launch_application(app_name: Optional[str] = None, confirmed: bool = False, 
 
 def register_desktop_tools(bridge: Any) -> None:
     """Register all desktop control tools into the MCP bridge."""
+    # Date & Time
+    bridge.register_manual_tool(
+        name="get_current_time",
+        description="Get current local time, date, and day of the week",
+        input_schema={"type": "object", "properties": {}},
+        handler=get_current_time,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="get_time",
+        description="Get current local time, date, and day of the week",
+        input_schema={"type": "object", "properties": {}},
+        handler=get_current_time,
+        server_name="system"
+    )
+
     # Volume
     bridge.register_manual_tool(
         name="set_volume",

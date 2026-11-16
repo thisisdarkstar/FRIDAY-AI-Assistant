@@ -57,6 +57,13 @@ TOOL_CANONICAL_MAP = {
     "insert_text": "type_text",
     "input_text": "type_text",
     "open_app": "launch_app",
+    "launch_application": "launch_app",
+    "start_app": "launch_app",
+    "get_time": "get_current_time",
+    "time": "get_current_time",
+    "current_time": "get_current_time",
+    "get_date": "get_current_time",
+    "date": "get_current_time",
 }
 
 APP_CANONICAL_MAP = {
@@ -93,6 +100,8 @@ ACTION_PATTERNS = [
     (r"\b(?:take|grab|capture)\s+(?:a\s+)?screenshot", "take_screenshot", lambda m: {}),
     (r"\b(?:open|launch|start)\s+([a-zA-Z0-9_\s]+)", "launch_app", lambda m: {"name": m.group(1).strip()}),
     (r"\b(?:close|quit|kill|exit)\s+([a-zA-Z0-9_\s]+)", "close_app", lambda m: {"name": m.group(1).strip()}),
+    (r"\b(?:what(?:\'s|\s+is)?\s+(?:the\s+)?time|what\s+time\s+is\s+it|current\s+time)\b", "get_current_time", lambda m: {}),
+    (r"\b(?:what(?:\'s|\s+is)?\s+(?:the\s+)?date|what\s+date\s+is\s+it|today(?:\'s)?\s+date)\b", "get_current_time", lambda m: {}),
 ]
 
 

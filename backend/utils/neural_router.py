@@ -320,6 +320,14 @@ class FridayNeuralRouter:
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
             )
+        elif tool == "get_battery_status":
+            return SimpleIntentRoute(
+                category="system",
+                canonical_action="system get_battery_status",
+                target=None,
+                normalized_text=raw_text,
+                matched_rule="neural_desktop_intent",
+            )
         elif tool == "get_time_or_date":
             qtype = str(args.get("query_type", "time")).lower()
             act = "system get_time" if "time" in qtype else "system get_date"
