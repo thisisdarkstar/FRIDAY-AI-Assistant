@@ -1101,6 +1101,54 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             from datetime import datetime
             return f"It is currently {datetime.now().strftime('%I:%M %p on %A, %B %d, %Y')}."
 
+        if "get_battery_status" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict):
+                    pct = r.get("percent")
+                    plugged = r.get("power_plugged")
+                    status_str = "plugged in and charging" if plugged else "on battery"
+                    if pct is not None:
+                        return f"Your battery is at {pct}%, currently {status_str}."
+                    if r.get("message"):
+                        return r["message"]
+            return "Battery status checked."
+
+        if "get_system_info" in executed_actions or "get_system_health" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict) and r.get("summary"):
+                    return r["summary"]
+            return "All core system metrics are nominal."
+
+        if "get_volume_status" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict):
+                    lvl = r.get("level")
+                    muted = r.get("is_muted")
+                    if lvl is not None:
+                        mute_str = " (muted)" if muted else ""
+                        return f"The current master volume is at {lvl}%{mute_str}."
+            return "Volume status checked."
+
+        if "get_system_theme" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict):
+                    theme = r.get("theme") or r.get("system_theme")
+                    if theme:
+                        return f"Windows is currently running in {theme.lower()} mode."
+            return "System theme checked."
+
+        if "get_monitors_info" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict):
+                    count = r.get("count") or len(r.get("monitors", []))
+                    return f"Detected {count} active display monitor(s)."
+            return "Display monitors checked."
+
         # 1. Close/Terminate actions
         if any(w in goal_lower for w in ("close", "exit", "quit", "kill", "terminate", "shut down")):
             app_target = "the application"

@@ -854,6 +854,46 @@ print("Scaffolded FastAPI app and tests successfully.")
                 steps.append(step)
                 continue
 
+            if action_raw in ("system get_time", "system get_date", "system get_day"):
+                step = TaskStep(
+                    id=f"{step_id}_time",
+                    description="Get current time and date",
+                    action_name="get_current_time",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system get_battery_status":
+                step = TaskStep(
+                    id=f"{step_id}_battery",
+                    description="Check battery status",
+                    action_name="get_battery_status",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw in ("system get_system_info", "system get_system_health", "system get_system_stats"):
+                step = TaskStep(
+                    id=f"{step_id}_sysinfo",
+                    description="Get system health and hardware diagnostics",
+                    action_name="get_system_info",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw == "system lock":
+                step = TaskStep(
+                    id=f"{step_id}_lock",
+                    description="Lock workstation",
+                    action_name="lock_workstation",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
             # 7. Screenshot
             if action_raw == "screenshot take_screenshot":
                 step = TaskStep(
@@ -991,6 +1031,30 @@ print("Scaffolded FastAPI app and tests successfully.")
                     arguments={"directory": dir_name}
                 )
                 steps.append(step)
+                continue
+
+            # 11. General Registered MCP Tool Step Fallback
+            from backend.tools.registry import default_registry
+            parts = action_raw.split(None, 1)
+            candidate_tool = parts[1] if len(parts) > 1 else parts[0]
+            if candidate_tool in default_registry.tools:
+                tool_args = {}
+                if target:
+                    try:
+                        tool_args = json.loads(target) if target.startswith("{") else {"target": target}
+                    except Exception:
+                        tool_args = {"target": target}
+                preds = self.infer_step_predicates(candidate_tool, tool_args if isinstance(tool_args, dict) else {})
+                step = TaskStep(
+                    id=f"{step_id}_{candidate_tool}",
+                    description=f"Execute {candidate_tool}",
+                    action_name=candidate_tool,
+                    arguments=tool_args if isinstance(tool_args, dict) else {},
+                    success_predicates=preds
+                )
+                steps.append(step)
+                if is_last and preds:
+                    terminal_predicates.extend(preds)
                 continue
 
             logger.debug(f"[TaskPlanner] Unhandled route action '{action_raw}', falling back to LLM.")

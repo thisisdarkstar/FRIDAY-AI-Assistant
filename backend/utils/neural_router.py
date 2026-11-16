@@ -374,4 +374,17 @@ class FridayNeuralRouter:
         elif tool == "delegate_to_reasoning_model":
             return None
 
+        # 12. General MCP Registry Tool Route
+        from backend.tools.registry import default_registry
+        if tool in default_registry.tools:
+            tool_def = default_registry.tools[tool]
+            server = getattr(tool_def, "server_name", "system") or "system"
+            return SimpleIntentRoute(
+                category=server,
+                canonical_action=f"{server} {tool}",
+                target=json.dumps(args) if args else None,
+                normalized_text=raw_text,
+                matched_rule="neural_mcp_bridge",
+            )
+
         return None

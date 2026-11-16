@@ -38,8 +38,9 @@ TOOL_CANONICAL_MAP = {
     "system_status": "get_system_info",
     "file_delete": "delete_file",
     "remove_file": "delete_file",
-    "organize_directory": "organize_files",
-    "organize_directory_by_type": "organize_files",
+    "organize_directory": "organize_directory_by_type",
+    "organize_files": "organize_directory_by_type",
+    "organize_directory_by_type": "organize_directory_by_type",
     "change_volume": "set_volume",
     "volume_set": "set_volume",
     "adjust_volume": "set_volume",
@@ -64,6 +65,19 @@ TOOL_CANONICAL_MAP = {
     "current_time": "get_current_time",
     "get_date": "get_current_time",
     "date": "get_current_time",
+    "get_volume": "get_volume_status",
+    "volume_status": "get_volume_status",
+    "check_volume": "get_volume_status",
+    "theme": "get_system_theme",
+    "theme_status": "get_system_theme",
+    "system_theme": "get_system_theme",
+    "toggle_dark_mode": "set_system_theme",
+    "dark_mode": "set_system_theme",
+    "monitors_info": "get_monitors_info",
+    "get_monitors": "get_monitors_info",
+    "list_monitors": "get_monitors_info",
+    "list_screens": "get_monitors_info",
+    "list_towers": "get_monitors_info",
 }
 
 APP_CANONICAL_MAP = {
@@ -140,6 +154,14 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
                 args["level"] = max(0, min(100, lvl))
             except Exception:
                 pass
+
+        if clean_tool in ("set_system_theme", "toggle_dark_mode"):
+            q_low = user_query.lower()
+            if any(w in q_low for w in ("what", "which", "is it", "check", "current", "show")):
+                clean_tool = "get_system_theme"
+                args = {}
+            else:
+                clean_tool = "set_system_theme"
 
         if clean_tool == "manage_window" and "action" in args:
             args["action"] = str(args["action"]).lower()

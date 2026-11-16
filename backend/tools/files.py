@@ -841,3 +841,16 @@ def register_file_tools(bridge: Any) -> None:
         handler=organize_directory_by_type,
         server_name="files"
     )
+    bridge.register_manual_tool(
+        name="organize_files",
+        description="Organize files in a directory into categorized subfolders by file type (Documents, Images, Audio, Video, Archives, Installers, Code)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "directory_path": {"type": "string", "default": "~/Downloads", "description": "Directory to clean and categorize"},
+                "simulate": {"type": "boolean", "default": False, "description": "Preview proposed folder organization without moving files"}
+            }
+        },
+        handler=organize_directory_by_type,
+        server_name="files"
+    )

@@ -88,3 +88,10 @@ def register_health_tools(bridge: Any) -> None:
         handler=run_system_health_check,
         server_name="system"
     )
+    bridge.register_manual_tool(
+        name="get_system_info",
+        description="Run a full pre-flight diagnostic check on hardware, CPU, RAM, storage, and system status",
+        input_schema={"type": "object", "properties": {}},
+        handler=run_system_health_check,
+        server_name="system"
+    )
