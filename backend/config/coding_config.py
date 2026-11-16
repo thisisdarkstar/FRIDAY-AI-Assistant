@@ -235,7 +235,7 @@ class CodingConfig:
         if self._provider in ("local", "openai_compatible"):
             return self._DEFAULT_LOCAL_MODEL
         if self._provider == "ollama":
-            return "qwen2.5:1.5b"
+            return "friday:latest"
         if self._provider == "gemini":
             return "gemini-2.0-flash"
         if self._provider == "groq":

@@ -92,12 +92,12 @@ async def _analyze_with_groq(prompt: str, b64_image: str, api_key: str) -> Dict[
 
 
 async def _analyze_with_local(prompt: str, b64_image: str) -> Dict[str, Any]:
-    """Analyze the captured screen with a local (Ollama) vision model."""
+    """Analyze the captured screen with a local (Ollama) vision model (default: friday-vision:latest)."""
     from openai import AsyncOpenAI
 
     base_url = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
-    vision_model = os.getenv("VISION_MODEL", "llava")
-    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=20.0)
+    vision_model = os.getenv("VISION_MODEL", "friday-vision:latest")
+    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=45.0)
 
     logger.info(f"Analyzing screen with local endpoint ({base_url}, model: {vision_model})...")
     chat_completion = await client.chat.completions.create(
@@ -113,8 +113,8 @@ async def analyze_screen(prompt: str = "Describe what is on the screen and ident
     """
     Capture the screen and describe or diagnose it using a vision-capable LLM.
 
-    Tries Groq first (fast) when a key is present, then degrades to the local vision model.
-    A cloud failure of any kind falls through to local rather than failing the whole request.
+    Prefers the local Friday Vision model (friday-vision:latest) by default for low latency,
+    and falls back to Groq if explicitly requested or on local failure.
     """
     attempt_errors: List[str] = []
 
@@ -128,30 +128,47 @@ async def analyze_screen(prompt: str = "Describe what is on the screen and ident
             "fallback_message": "Could not capture the screen to analyze it.",
         }
 
+    provider = os.getenv("VISION_PROVIDER", "local").lower()
     groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if groq_api_key and groq_api_key != "your_groq_api_key_here":
-        try:
-            return await _analyze_with_groq(prompt, b64_image, groq_api_key)
-        except Exception as e:
-            if _is_model_unavailable_error(e):
-                logger.warning(
-                    f"Groq vision model unavailable ({e}). "
-                    f"Set GROQ_VISION_MODEL to a currently supported model; falling back to local vision."
-                )
-            else:
-                logger.warning(f"Groq vision attempt failed ({e}); falling back to local vision.")
-            attempt_errors.append(f"groq: {e}")
 
-    try:
-        return await _analyze_with_local(prompt, b64_image)
-    except Exception as e:
-        attempt_errors.append(f"local: {e}")
-        logger.error(f"Error analyzing screen: {'; '.join(attempt_errors)}")
-        return {
-            "success": False,
-            "error": "; ".join(attempt_errors),
-            "fallback_message": "Could not analyze screen. Make sure a valid Groq API key or a local vision model (e.g. llava) is available.",
-        }
+    # Preferred local vision route (default: friday-vision:latest)
+    if provider == "local":
+        try:
+            return await _analyze_with_local(prompt, b64_image)
+        except Exception as e:
+            attempt_errors.append(f"local: {e}")
+            logger.warning(f"Local vision failed ({e}); checking Groq fallback if configured...")
+            if groq_api_key and groq_api_key != "your_groq_api_key_here":
+                try:
+                    return await _analyze_with_groq(prompt, b64_image, groq_api_key)
+                except Exception as ge:
+                    attempt_errors.append(f"groq: {ge}")
+    else:
+        # Preferred cloud route
+        if groq_api_key and groq_api_key != "your_groq_api_key_here":
+            try:
+                return await _analyze_with_groq(prompt, b64_image, groq_api_key)
+            except Exception as e:
+                if _is_model_unavailable_error(e):
+                    logger.warning(
+                        f"Groq vision model unavailable ({e}). "
+                        f"Set GROQ_VISION_MODEL to a currently supported model; falling back to local vision."
+                    )
+                else:
+                    logger.warning(f"Groq vision attempt failed ({e}); falling back to local vision.")
+                attempt_errors.append(f"groq: {e}")
+
+        try:
+            return await _analyze_with_local(prompt, b64_image)
+        except Exception as e:
+            attempt_errors.append(f"local: {e}")
+
+    logger.error(f"Error analyzing screen: {'; '.join(attempt_errors)}")
+    return {
+        "success": False,
+        "error": "; ".join(attempt_errors),
+        "fallback_message": "Could not analyze screen. Make sure friday-vision:latest is running in Ollama.",
+    }
 
 
 def extract_text_ocr(bbox: Optional[list] = None) -> Dict[str, Any]:
@@ -353,6 +370,95 @@ def click_text_on_screen(
         return {"success": False, "error": str(e)}
 
 
+async def locate_element_vision(
+    element_description: str,
+    b64_image: Optional[str] = None,
+    click: bool = False,
+    double_click: bool = False,
+    **kwargs
+) -> Dict[str, Any]:
+    """
+    Locate any UI element, icon, button, or widget on screen using friday-vision:latest VLM.
+    Extracts spatial coordinates even for non-text graphical elements (e.g. search bar, gear icon, close button),
+    and optionally clicks its calibrated center point.
+    """
+    import re
+    clean_desc = str(element_description).strip()
+    if not clean_desc:
+        return {"success": False, "error": "element_description is required"}
+
+    if not b64_image:
+        try:
+            b64_image = capture_screen_base64()
+        except Exception as e:
+            return {"success": False, "error": f"Screen capture failed: {e}"}
+
+    prompt = (
+        f"You are a computer UI visual grounding assistant. "
+        f"Locate the UI element '{clean_desc}' on this screen. "
+        f"Output the bounding box coordinates strictly in normalized [ymin, xmin, ymax, xmax] format (0-1000) "
+        f"or [xmin, ymin, xmax, ymax], followed by a brief description of where it is."
+    )
+
+    try:
+        v_res = await _analyze_with_local(prompt, b64_image)
+        analysis = v_res.get("analysis", "")
+    except Exception as e:
+        return {"success": False, "error": f"Vision grounding inference failed: {e}"}
+
+    # Parse bounding box from analysis
+    bbox_match = re.search(r'\[\s*(\d{1,4})\s*,\s*(\d{1,4})\s*,\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\]', analysis)
+
+    sw, sh = pyautogui.size()
+    click_x = None
+    click_y = None
+
+    if bbox_match:
+        c1, c2, c3, c4 = [float(x) for x in bbox_match.groups()]
+        scale_base = 1000.0 if max(c1, c2, c3, c4) > 100 else 100.0
+
+        ymin = min(c1, c3) / scale_base
+        ymax = max(c1, c3) / scale_base
+        xmin = min(c2, c4) / scale_base
+        xmax = max(c2, c4) / scale_base
+
+        click_x = int(((xmin + xmax) / 2.0) * sw)
+        click_y = int(((ymin + ymax) / 2.0) * sh)
+    else:
+        # Fallback coordinate parsing: percentage like "around (30%, 40%)" or "(x: 30%, y: 40%)"
+        pct_match = re.search(r'\(?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*,\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)?', analysis)
+        if pct_match:
+            px, py = float(pct_match.group(1)) / 100.0, float(pct_match.group(2)) / 100.0
+            click_x = int(px * sw)
+            click_y = int(py * sh)
+
+    if click_x is not None and click_y is not None:
+        click_x = max(0, min(sw - 1, click_x))
+        click_y = max(0, min(sh - 1, click_y))
+
+        if click:
+            pyautogui.click(click_x, click_y, clicks=2 if double_click else 1)
+
+        return {
+            "success": True,
+            "element": clean_desc,
+            "coordinates": {"x": click_x, "y": click_y},
+            "clicked_x": click_x,
+            "clicked_y": click_y,
+            "clicked": bool(click),
+            "double_click": bool(double_click),
+            "vision_analysis": analysis,
+            "message": f"Located '{clean_desc}' at ({click_x}, {click_y})" + (" and clicked" if click else "")
+        }
+
+    return {
+        "success": False,
+        "element": clean_desc,
+        "vision_analysis": analysis,
+        "error": f"Could not extract bounding box coordinates for '{clean_desc}' from vision model."
+    }
+
+
 async def inspect_screen_and_act(
     instruction: str,
     target_element: Optional[str] = None,
@@ -367,7 +473,7 @@ async def inspect_screen_and_act(
     1. Captures screen and performs multimodal visual analysis on the current display state.
     2. Identifies UI elements, buttons, or error dialogs corresponding to the instruction.
     3. If target_element or an actionable text label is specified/detected and auto_act=True:
-       Dispatches pixel-calibrated click or action to the element.
+       Dispatches pixel-calibrated click or action to the element (Tier 1 OCR -> Tier 2 friday-vision:latest).
     4. Confirms and verifies execution.
     """
     import re
@@ -392,10 +498,11 @@ async def inspect_screen_and_act(
             if candidate.lower() not in ("it", "the button", "here", "screen", "button", "link"):
                 target = candidate
 
-    # 3. Action execution
+    # 3. Action execution (Two-Tier Perception Loop: OCR -> friday-vision)
     action_result = None
     if auto_act and target:
         try:
+            # Tier 1: Fast OCR match (<100ms)
             action_result = click_text_on_screen(
                 text_query=target,
                 match_index=match_index,
@@ -404,12 +511,27 @@ async def inspect_screen_and_act(
         except Exception as e:
             action_result = {"success": False, "verified": False, "error": str(e)}
 
+        # Tier 2: friday-vision:latest visual grounding fallback (if OCR failed or element is graphical)
+        if not action_result or not action_result.get("success"):
+            try:
+                v_res = await locate_element_vision(
+                    element_description=target,
+                    click=True,
+                    double_click=double_click
+                )
+                if v_res.get("success"):
+                    action_result = v_res
+            except Exception as ve:
+                logger.debug(f"Visual grounding fallback failed: {ve}")
+
     acted = bool(action_result and action_result.get("success"))
     verified = acted or bool(analysis_text)
 
     msg = f"Inspected screen: {analysis_text[:120]}..." if analysis_text else "Inspected screen."
     if acted:
-        msg = f"Inspected screen and clicked '{target}' ({action_result.get('clicked_x')}, {action_result.get('clicked_y')})"
+        cx = action_result.get("clicked_x") or action_result.get("coordinates", {}).get("x", 0)
+        cy = action_result.get("clicked_y") or action_result.get("coordinates", {}).get("y", 0)
+        msg = f"Inspected screen and clicked '{target}' ({cx}, {cy})"
 
     return {
         "success": True,
@@ -519,6 +641,33 @@ def register_vision_tools(bridge: Any) -> None:
             "required": ["instruction"]
         },
         handler=inspect_screen_and_act,
+        server_name="vision"
+    )
+
+    bridge.register_manual_tool(
+        name="locate_element_vision",
+        description="Visually locate any UI element, icon, button, or control on screen using friday-vision:latest VLM and return or click its coordinates",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "element_description": {
+                    "type": "string",
+                    "description": "Visual description of the element to locate (e.g. 'search icon', 'Submit button', 'red close button')"
+                },
+                "click": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Whether to click the located element center coordinates"
+                },
+                "double_click": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Whether to double-click instead of single click"
+                }
+            },
+            "required": ["element_description"]
+        },
+        handler=locate_element_vision,
         server_name="vision"
     )
 

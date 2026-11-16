@@ -21,7 +21,7 @@ export interface ModelOption {
 
 export function useAssistantSettings() {
   const [currentModel, setCurrentModel] = useState<string>(
-    () => localStorage.getItem('friday_selected_model') || 'qwen2.5:1.5b'
+    () => localStorage.getItem('friday_selected_model') || 'friday:latest'
   );
   const [currentVoice, setCurrentVoice] = useState<string>(
     () => localStorage.getItem('friday_selected_voice') || 'en-US-AriaNeural'

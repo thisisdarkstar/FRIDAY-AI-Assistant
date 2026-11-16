@@ -187,11 +187,10 @@ async def confirm_pending_action(req: ConfirmActionRequest):
 async def get_available_models(url: Optional[str] = None):
     """List available LLM models and currently active provider/model."""
     models_list = [
-        {"id": "friday:0.5b-ultimate", "name": "FRIDAY 0.5B Ultimate (Ollama)", "provider": "ollama"},
-        {"id": "friday:1.5b", "name": "FRIDAY 1.5B Heavy (Ollama)", "provider": "ollama"},
+        {"id": "friday:latest", "name": "FRIDAY 0.5B Ultimate (Ollama)", "provider": "ollama"},
+        {"id": "friday-vision:latest", "name": "FRIDAY Vision 2B (Ollama)", "provider": "ollama"},
         {"id": "hermes3:latest", "name": "Hermes 3 Llama 3.1 8B (Ollama)", "provider": "ollama"},
         {"id": "hermes3:70b", "name": "Hermes 3 Llama 3.1 70B (Ollama)", "provider": "ollama"},
-        {"id": "qwen2.5:1.5b", "name": "Qwen 2.5 1.5B (Ollama)", "provider": "ollama"},
         {"id": "qwen2.5:7b", "name": "Qwen 2.5 7B (Ollama)", "provider": "ollama"},
         {"id": "llama-3.3-70b-versatile", "name": "Llama 3.3 70B (Groq)", "provider": "groq"},
         {"id": "qwen-2.5-coder-32b", "name": "Qwen 2.5 Coder 32B (Groq)", "provider": "groq"},
@@ -417,7 +416,7 @@ async def delete_custom_provider(provider_id: str):
     # If current provider was using this deleted provider, fallback to ollama or groq
     if friday_agent.provider == f"custom:{provider_id}" or friday_agent.provider == provider_id:
         fallback_provider = "groq" if (os.getenv("GROQ_API_KEY") and os.getenv("GROQ_API_KEY") != "your_groq_api_key_here") else "ollama"
-        fallback_model = "llama-3.3-70b-versatile" if fallback_provider == "groq" else "qwen2.5:1.5b"
+        fallback_model = "llama-3.3-70b-versatile" if fallback_provider == "groq" else "friday:latest"
         friday_agent.configure_model(provider=fallback_provider, model_name=fallback_model)
 
     await ws_manager.broadcast("custom_providers_updated", {"deleted_id": provider_id})

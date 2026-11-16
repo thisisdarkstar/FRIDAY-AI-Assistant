@@ -22,8 +22,8 @@ import requests
 logger = logging.getLogger(__name__)
 
 OLLAMA_ENDPOINT = os.getenv("OLLAMA_API_BASE", "http://127.0.0.1:11434") + "/api/generate"
-DEFAULT_PRIMARY_MODEL = "friday:0.5b-ultimate"
-DEFAULT_FALLBACK_MODEL = "friday:1.5b"
+DEFAULT_PRIMARY_MODEL = os.getenv("ROUTER_MODEL", "friday:latest")
+DEFAULT_FALLBACK_MODEL: Optional[str] = None  # 1.5B eliminated to reserve VRAM for friday-vision:latest
 
 # =============================================================================
 # 1. CANONICAL MAPS & SYNONYMS (Safeguards 1 & 2)
@@ -196,12 +196,15 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
 def query_with_fallback(
     prompt: str,
     primary_model: str = DEFAULT_PRIMARY_MODEL,
-    fallback_model: str = DEFAULT_FALLBACK_MODEL,
+    fallback_model: Optional[str] = DEFAULT_FALLBACK_MODEL,
     endpoint: str = OLLAMA_ENDPOINT,
     session: Optional[requests.Session] = None,
     timeout: float = 6.0,
 ) -> Tuple[List[Dict[str, Any]], str]:
-    """Queries primary 0.5B model, applies safeguards, and seamlessly cascades to 1.5B if required."""
+    """Queries primary 0.5B model and applies deterministic safeguards.
+    Cascade is only attempted if a fallback_model is explicitly configured.
+    (friday:1.5b eliminated to reserve 4GB VRAM budget for friday-vision:latest).
+    """
     s = session or requests.Session()
 
     def _call_ollama(model: str) -> Optional[List[Dict[str, Any]]]:
@@ -213,6 +216,10 @@ def query_with_fallback(
         }
         try:
             resp = s.post(endpoint, json=payload, timeout=timeout)
+            if resp.status_code == 404:
+                alt_model = "friday:latest" if model != "friday:latest" else "friday:0.5b-ultimate"
+                payload["model"] = alt_model
+                resp = s.post(endpoint, json=payload, timeout=timeout)
             if resp.status_code != 200:
                 return None
             raw = resp.json().get("response", "").strip()
@@ -233,8 +240,8 @@ def query_with_fallback(
     conjunction_count = len(re.findall(r"\b(?:after that|and then|then|followed by)\b", prompt.lower()))
     is_suspected_dropout = conjunction_count >= 1 and len(safeguarded) <= 1
 
-    if not safeguarded or is_suspected_dropout:
-        # Step 3: Cascade to 1.5B Fallback
+    if (not safeguarded or is_suspected_dropout) and fallback_model:
+        # Step 3: Optional Cascade if fallback_model is explicitly configured
         fallback_calls = _call_ollama(fallback_model)
         if fallback_calls:
             fb_safeguarded = apply_safeguards(fallback_calls, prompt)

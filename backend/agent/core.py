@@ -91,14 +91,14 @@ class SentenceStreamAccumulator:
 
 MODEL_DISPLAY_TO_ID = {
     "friday 0.5b ultimate (ollama)": "friday:0.5b-ultimate",
-    "friday 1.5b (ollama)": "friday:1.5b",
+    "friday (ollama)": "friday:latest",
+    "friday vision (ollama)": "friday-vision:latest",
     "desktopintent 0.5b (ollama)": "friday:0.5b-ultimate",
     "llama 3.3 70b (groq)": "llama-3.3-70b-versatile",
     "qwen 2.5 coder 32b (groq)": "qwen-2.5-coder-32b",
     "deepseek r1 distill 70b (groq)": "deepseek-r1-distill-llama-70b",
     "hermes 3 llama 3.1 8b (ollama)": "hermes3:latest",
     "hermes 3 llama 3.1 70b (ollama)": "hermes3:70b",
-    "qwen 2.5 1.5b (ollama)": "qwen2.5:1.5b",
     "qwen 2.5 7b (ollama)": "qwen2.5:7b",
     "claude 3.5 sonnet (openrouter)": "anthropic/claude-3.5-sonnet",
     "llama 3.3 70b instruct (openrouter)": "meta-llama/llama-3.3-70b-instruct",
@@ -178,7 +178,7 @@ class FridayAgentCore:
             else:
                 self.api_base = api_base or os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
                 self.api_key = api_key or os.getenv("LLM_API_KEY", "ollama")
-                self.model_name = model_name or stored_model or os.getenv("LLM_MODEL", "qwen2.5:1.5b")
+                self.model_name = model_name or stored_model or os.getenv("LLM_MODEL", "friday:latest")
                 
                 self.client = AsyncOpenAI(
                     base_url=self.api_base,
@@ -798,7 +798,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             # 1. If currently Groq, fallback to Ollama
             if cur == "groq":
                 endpoint = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
-                model = os.getenv("LLM_MODEL", "qwen2.5:1.5b")
+                model = os.getenv("LLM_MODEL", "friday:latest")
                 return ModelSnapshot(
                     provider="ollama",
                     model_name=model,
@@ -825,7 +825,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             # 3. If currently not Ollama, fallback to Ollama
             if cur != "ollama":
                 endpoint = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
-                model = os.getenv("LLM_MODEL", "qwen2.5:1.5b")
+                model = os.getenv("LLM_MODEL", "friday:latest")
                 return ModelSnapshot(
                     provider="ollama",
                     model_name=model,

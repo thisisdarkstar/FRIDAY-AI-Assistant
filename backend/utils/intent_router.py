@@ -5,7 +5,7 @@ Provides a high-performance, two-tier intent routing architecture:
    negation guards, deactivation/sleep, anaphora pronoun resolution,
    and instant zero-argument commands (mute, lock, time, date).
 2. Tier 2: Neural Intent Router (FridayNeuralRouter + 5 Deterministic Safeguards)
-   powered by fine-tuned friday:0.5b-ultimate with friday:1.5b cascade
+   powered by fine-tuned friday:0.5b-ultimate
    for 100% reliable compound multi-app orchestration and natural language.
 3. Offline Fallback Layer for basic application open/close if Ollama is unreachable.
 """
@@ -421,7 +421,7 @@ def route_simple_intents(
     """
     Two-Tier Intent Router:
     1. Check Tier 1 Microsecond Reflexes (<0.05ms): History anaphora, sleep, reminders, negation, instant reflexes.
-    2. Check Tier 2 Neural Router (friday:0.5b-ultimate + safeguards + 1.5b cascade) for all natural phrasing.
+    2. Check Tier 2 Neural Router (friday:0.5b-ultimate + safeguards) for all natural phrasing.
     3. Graceful offline fallback if Ollama is unreachable.
     """
     normalized = normalize_intent_text(text, source=source)
@@ -466,7 +466,7 @@ def route_simple_intents(
     if reflex:
         return [reflex]
 
-    # 7. Tier 2: Neural Intent Router (friday:0.5b-ultimate + safeguards + 1.5b cascade)
+    # 7. Tier 2: Neural Intent Router (friday:0.5b-ultimate + safeguards)
     try:
         from backend.utils.neural_router import FridayNeuralRouter
         neural_router = FridayNeuralRouter.get_instance()

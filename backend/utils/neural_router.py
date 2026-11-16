@@ -1,7 +1,7 @@
 """DesktopIntent-LLM to FRIDAY AI Integration Bridge.
 
 Translates fine-tuned DesktopIntent neural JSON tool calls (from friday:0.5b-ultimate
-and friday:1.5b cascade) directly into FRIDAY's native `SimpleIntentRoute` dataclass objects.
+with deterministic safeguards) directly into FRIDAY's native `SimpleIntentRoute` dataclass objects.
 Provides sub-300ms deterministic neural routing with 100% accuracy on compound and multi-app tasks.
 """
 
@@ -33,7 +33,7 @@ class FridayNeuralRouter:
     def __init__(
         self,
         model_name: str = DEFAULT_PRIMARY_MODEL,
-        fallback_model: str = DEFAULT_FALLBACK_MODEL,
+        fallback_model: Optional[str] = DEFAULT_FALLBACK_MODEL,
         endpoint: str = OLLAMA_ENDPOINT,
     ):
         self.model_name = model_name
@@ -77,8 +77,8 @@ class FridayNeuralRouter:
         prompt: str,
         timeout: float = 6.0,
     ) -> List[SimpleIntentRoute]:
-        """Queries DesktopIntent-LLM, applies deterministic safeguards, cascades to 1.5B
-        on complex compound chains, and converts tool calls to FRIDAY's SimpleIntentRoute objects.
+        """Queries DesktopIntent-LLM, applies deterministic safeguards,
+        and converts tool calls to FRIDAY's SimpleIntentRoute objects.
         """
         if not prompt or not prompt.strip():
             return []
