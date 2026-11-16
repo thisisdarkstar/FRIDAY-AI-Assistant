@@ -135,9 +135,6 @@ def conduct_deep_research(
     import json
     import re
     import datetime
-    from backend.tools.search import search_web
-    from backend.tools.documents import generate_data_chart, create_pdf_document
-
     clean_topic = str(topic).strip()
     logger.info(f"Starting Autonomous Deep Research on: '{clean_topic}' (depth={depth})")
 

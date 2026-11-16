@@ -53,6 +53,9 @@ TOOL_CANONICAL_MAP = {
     "telegram_send": "send_telegram_message",
     "capture_screen": "take_screenshot",
     "screenshot": "take_screenshot",
+    "write_text": "type_text",
+    "insert_text": "type_text",
+    "input_text": "type_text",
     "open_app": "launch_app",
 }
 
@@ -77,6 +80,9 @@ APP_CANONICAL_MAP = {
     "calculator app": "calc",
     "calculator": "calc",
     "notepad app": "notepad",
+    "task manager": "task manager",
+    "task manager app": "task manager",
+    "windows settings": "settings",
 }
 
 # Strong action trigger patterns that should NEVER be swallowed by a greeting
@@ -132,6 +138,9 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
                 clean_tool = "close_app"
                 args = {"name": args.get("app") or args.get("name")}
 
+        if clean_tool == "type_text" and "content" in args and "text" not in args:
+            args["text"] = args["content"]
+
         safeguarded_calls.append({"tool": clean_tool, "args": args})
 
     # Safeguard 4.5: Verb Polarity Consistency Guardrail
@@ -152,6 +161,11 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
         for c in safeguarded_calls:
             if c.get("tool") in ("launch_app", "open_app"):
                 c["tool"] = "close_app"
+            elif c.get("tool") == "press_shortcut":
+                act_str = str(c.get("args", {}).get("action", "")).lower()
+                if "task" in act_str or ("task manager" in q_lower and act_str in ("close", "exit", "quit")):
+                    c["tool"] = "close_app"
+                    c["args"] = {"name": "task manager"}
 
     # Safeguard 3: Action-over-Chitchat Precedence Check
     # If the model ONLY output chat_response, but the prompt clearly contains an imperative command:
@@ -185,7 +199,7 @@ def query_with_fallback(
     fallback_model: str = DEFAULT_FALLBACK_MODEL,
     endpoint: str = OLLAMA_ENDPOINT,
     session: Optional[requests.Session] = None,
-    timeout: float = 2.5,
+    timeout: float = 6.0,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """Queries primary 0.5B model, applies safeguards, and seamlessly cascades to 1.5B if required."""
     s = session or requests.Session()

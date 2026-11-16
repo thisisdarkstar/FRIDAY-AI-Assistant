@@ -75,7 +75,7 @@ class FridayNeuralRouter:
     def route_intents(
         self,
         prompt: str,
-        timeout: float = 2.5,
+        timeout: float = 6.0,
     ) -> List[SimpleIntentRoute]:
         """Queries DesktopIntent-LLM, applies deterministic safeguards, cascades to 1.5B
         on complex compound chains, and converts tool calls to FRIDAY's SimpleIntentRoute objects.
@@ -292,8 +292,8 @@ class FridayNeuralRouter:
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
             )
-        elif tool == "type_text":
-            txt = str(args.get("text", "")).strip()
+        elif tool in ("type_text", "write_text"):
+            txt = str(args.get("text") or args.get("content") or "").strip()
             return SimpleIntentRoute(
                 category="automation",
                 canonical_action=f"automation type_text {txt}",
