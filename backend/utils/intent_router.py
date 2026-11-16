@@ -13,6 +13,7 @@ Provides a high-performance, two-tier intent routing architecture:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import logging
 import re
 from typing import Any, List, Literal, Optional
@@ -171,7 +172,13 @@ def normalize_intent_text(text: str, source: Literal["voice", "text"] = "voice")
 
 def is_negated_command(text: str) -> bool:
     """Return True if the text represents a command negation ('don't shut down', 'never restart')."""
-    return bool(_NEGATION_PREFIX.match(text.strip()))
+    t = text.strip().lower()
+    # Explicitly exempt media, timer, alarm, and process cancellation commands from whole-sentence negation
+    if re.match(r'^(?:stop|pause|halt)\s+(?:music|song|playback|track|audio|timer|alarm|recording)\b', t):
+        return False
+    if re.match(r'^(?:cancel|abort)\s+(?:timer|alarm|reminder|download|shutdown)\b', t):
+        return False
+    return bool(_NEGATION_PREFIX.match(t))
 
 
 # =============================================================================
@@ -310,6 +317,26 @@ def classify_history_reference(
 # =============================================================================
 
 def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
+    # Monitor-specific screenshot reflex
+    mon_match = re.search(r'\b(?:screen|monitor|display)\s*(\d+)\b', text)
+    if mon_match:
+        mon_idx = int(mon_match.group(1))
+        return _make_route(
+            category="system",
+            canonical_action="system capture_monitor_screenshot",
+            target=json.dumps({"monitor_index": mon_idx}),
+            normalized_text=text,
+            matched_rule="capture_monitor_screenshot",
+        )
+    if re.search(r'\b(?:all\s+(?:monitors|screens|displays)|every\s+screen)\b', text):
+        return _make_route(
+            category="system",
+            canonical_action="system capture_monitor_screenshot",
+            target=json.dumps({"all_monitors": True}),
+            normalized_text=text,
+            matched_rule="capture_monitor_screenshot",
+        )
+
     # Combined take + open patterns
     if re.fullmatch(r"(?:take\s+(?:a\s+|the\s+|my\s+)?screenshot|capture\s+(?:the\s+|my\s+)?screen|screenshot|grab\s+a\s+screenshot)\s+(?:and\s+)?open(?:\s+it)?", text) or \
        re.fullmatch(r"screenshot\s+and\s+open(?:\s+it)?", text):
@@ -332,31 +359,60 @@ def _route_screenshot_command(text: str) -> SimpleIntentRoute | None:
 
 
 def _route_reminder_command(text: str) -> SimpleIntentRoute | None:
-    if _TIMER_RE.match(text):
+    m_timer = _TIMER_RE.match(text)
+    if m_timer:
+        dur = m_timer.group("duration").strip()
+        # Parse duration seconds
+        sec = 60
+        if "min" in dur or "m" in dur:
+            nums = re.findall(r'\d+', dur)
+            sec = int(nums[0]) * 60 if nums else 60
+        elif "sec" in dur or "s" in dur:
+            nums = re.findall(r'\d+', dur)
+            sec = int(nums[0]) if nums else 30
+        elif "hour" in dur or "h" in dur:
+            nums = re.findall(r'\d+', dur)
+            sec = int(nums[0]) * 3600 if nums else 3600
         return _make_route(
-            category="reminder",
-            canonical_action=f"reminder set_timer {text}",
+            category="scheduler",
+            canonical_action="scheduler set_timer",
+            target=json.dumps({"message": f"Timer ({dur})", "seconds": sec}),
             normalized_text=text,
             matched_rule="set_timer",
         )
-    if _REMINDER_SET_RE.match(text):
+
+    m_rem = _REMINDER_SET_RE.match(text)
+    if m_rem:
+        rem_str = m_rem.group("reminder").strip()
+        # Parse potential time indicator e.g. "to check oven in 10 minutes"
+        time_part = "10 minutes"
+        msg_part = rem_str
+        time_match = re.search(r'\b(?:in\s+\d+\s*(?:mins?|minutes?|hours?|h|m|seconds?|s)|at\s+\d+(?::\d+)?\s*(?:am|pm)?)\b', rem_str, re.IGNORECASE)
+        if time_match:
+            time_part = time_match.group(0).strip()
+            msg_part = rem_str.replace(time_part, "").strip()
+            msg_part = re.sub(r'^(?:to\s+)?', '', msg_part).strip() or rem_str
         return _make_route(
-            category="reminder",
-            canonical_action=f"reminder set {text}",
+            category="scheduler",
+            canonical_action="scheduler set_reminder",
+            target=json.dumps({"message": msg_part, "time_str": time_part}),
             normalized_text=text,
             matched_rule="set_reminder",
         )
+
     if _REMINDER_LIST_RE.match(text):
         return _make_route(
-            category="reminder",
-            canonical_action="reminder list",
+            category="scheduler",
+            canonical_action="scheduler list_reminders",
+            target=None,
             normalized_text=text,
             matched_rule="list_reminders",
         )
     if _REMINDER_CANCEL_UNAMBIGUOUS_RE.match(text):
         return _make_route(
-            category="reminder",
-            canonical_action=f"reminder cancel {text}",
+            category="scheduler",
+            canonical_action="scheduler cancel_timer",
+            target=json.dumps({"target": "active"}),
             normalized_text=text,
             matched_rule="cancel_reminder",
         )
@@ -365,6 +421,18 @@ def _route_reminder_command(text: str) -> SimpleIntentRoute | None:
 
 def _route_instant_reflex(text: str) -> SimpleIntentRoute | None:
     """Instantaneous (<0.05ms) reflexes for single-word commands."""
+    # Media Playback Controls
+    if text in {"pause", "pause music", "pause song", "pause playback", "pause audio"}:
+        return _make_route(category="system", canonical_action="system media_play_pause", normalized_text=text, matched_rule="reflex_media_pause")
+    if text in {"resume", "resume music", "resume song", "resume playback", "unpause music", "continue music"}:
+        return _make_route(category="system", canonical_action="system media_play_pause", normalized_text=text, matched_rule="reflex_media_resume")
+    if text in {"stop music", "stop song", "stop playback", "stop audio"}:
+        return _make_route(category="system", canonical_action="system media_stop", normalized_text=text, matched_rule="reflex_media_stop")
+    if text in {"next track", "next song", "skip track", "skip song"}:
+        return _make_route(category="system", canonical_action="system media_next_track", normalized_text=text, matched_rule="reflex_media_next")
+    if text in {"previous track", "prev track", "previous song", "prev song", "last track"}:
+        return _make_route(category="system", canonical_action="system media_prev_track", normalized_text=text, matched_rule="reflex_media_prev")
+
     # Audio Mute / Unmute
     if text in {"mute", "mute audio", "mute sound", "silence audio", "mute system"}:
         return _make_route(category="system", canonical_action="system mute_audio", normalized_text=text, matched_rule="reflex_mute")

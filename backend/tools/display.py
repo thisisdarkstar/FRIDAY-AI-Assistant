@@ -235,6 +235,12 @@ def capture_monitor_screenshot(
     Capture a screenshot of a specific monitor, the primary monitor, or the entire virtual desktop.
     """
     try:
+        try:
+            from backend.tools.vision import _attach_interactive_desktop
+            _attach_interactive_desktop()
+        except Exception:
+            pass
+
         mons = get_monitors_info()
         mon_list = mons.get("monitors", [])
 
@@ -245,14 +251,22 @@ def capture_monitor_screenshot(
             target_mon = mon_list[0]
             if monitor_index is not None and 0 <= monitor_index < len(mon_list):
                 target_mon = mon_list[monitor_index]
-            elif any(m["is_primary"] for m in mon_list):
-                target_mon = next(m for m in mon_list if m["is_primary"])
+            elif any(m.get("is_primary") for m in mon_list):
+                target_mon = next(m for m in mon_list if m.get("is_primary"))
 
             b = target_mon["bounds"]
             bbox = (b["left"], b["top"], b["right"], b["bottom"])
-            target_name = target_mon["name"]
+            target_name = target_mon.get("name", f"Monitor {monitor_index or 0}")
 
-        img = ImageGrab.grab(bbox=bbox, all_screens=all_monitors)
+        # On Windows multi-monitor setups, all_screens=True is required for bbox to span secondary displays
+        img = None
+        try:
+            img = ImageGrab.grab(bbox=bbox, all_screens=True)
+        except Exception:
+            try:
+                img = ImageGrab.grab(bbox=bbox, all_screens=all_monitors)
+            except Exception:
+                img = ImageGrab.grab(all_screens=True)
 
         if not save_path:
             os.makedirs("data/screenshots", exist_ok=True)

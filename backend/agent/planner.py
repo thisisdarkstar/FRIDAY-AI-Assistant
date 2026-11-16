@@ -59,7 +59,8 @@ class TaskPlanner:
             g_lower
         )
         if not yt_match:
-            yt_match = re.search(r'^(?:play|listen\s+to)\s+(.+?)(?:\s+on\s+youtube|\s+on\s+yt)?$', g_lower)
+            yt_match = re.search(r'^(?:play|listen\s+to)\s+(.+?)\s+(?:on\s+youtube|on\s+yt)$', g_lower) or \
+                       re.search(r'^(?:play\s+video|watch)\s+(.+)$', g_lower)
 
         if yt_match:
             raw_query = yt_match.group(1).replace("search", "").strip()
@@ -342,6 +343,164 @@ class TaskPlanner:
                         description=f"Set alarm for {time_str}",
                         action_name="set_alarm",
                         arguments={"time_str": time_str, "message": label},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Reminder ---
+        # Matches: "remind me to check oven in 10 minutes", "set a reminder to call mom at 5 PM"
+        rem_match = re.search(
+            r'^(?:remind\s+me\s+(?:to\s+)?|set\s+(?:a\s+)?reminder\s+(?:to\s+)?)(.+)$',
+            g_lower
+        )
+        if rem_match and not any(sep in g_lower for sep in (" and ", " then ", " along with ")):
+            rem_full = rem_match.group(1).strip()
+            # Try to extract time suffix (e.g. "in 10 minutes", "at 5 pm")
+            time_part = "10 minutes"
+            msg_part = rem_full
+            time_suffix = re.search(r'\b(?:in\s+\d+\s*(?:mins?|minutes?|hours?|h|m|seconds?|s)|at\s+\d+(?::\d+)?\s*(?:am|pm)?)\b', rem_full, re.IGNORECASE)
+            if time_suffix:
+                time_part = time_suffix.group(0).strip()
+                msg_part = rem_full.replace(time_part, "").strip() or rem_full
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_set_reminder",
+                        description=f"Set reminder '{msg_part}' ({time_part})",
+                        action_name="set_reminder",
+                        arguments={"message": msg_part, "time_str": time_part},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Native Music Playback & Platform Routing ---
+        # Matches: "play Bohemian Rhapsody on Spotify", "play lo-fi on YouTube Music", "play music", "play jazz"
+        music_match = re.search(
+            r'^(?:play|listen\s+to)\s+(.+?)(?:\s+on\s+(spotify|youtube\s+music|yt\s+music|youtube|yt|local))?$',
+            g_lower
+        )
+        if music_match and not any(k in g_lower for k in ("video", "youtube.com", "channel", "clip", "trailer")):
+            q_raw = music_match.group(1).strip()
+            plat_raw = (music_match.group(2) or "auto").strip().lower()
+            if "spotify" in plat_raw:
+                platform = "spotify"
+            elif "youtube" in plat_raw or "yt" in plat_raw:
+                platform = "youtube"
+            elif "local" in plat_raw:
+                platform = "local"
+            else:
+                platform = "auto"
+            clean_q = re.sub(r'^(?:the\s+song|the\s+track)\s+', '', q_raw).strip()
+            if clean_q:
+                return TaskPlan(
+                    goal=goal,
+                    steps=[
+                        TaskStep(
+                            id="step_1_play_music",
+                            description=f"Play '{clean_q}' on {platform}",
+                            action_name="play_music",
+                            arguments={"query": clean_q, "platform": platform},
+                            max_retries=0
+                        )
+                    ]
+                )
+
+        # --- Fast Path: Media Controls ---
+        if g_lower in ("pause", "pause music", "pause playback", "pause song", "pause audio"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_media_pause",
+                        description="Pause media playback",
+                        action_name="media_play_pause",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+        if g_lower in ("resume", "resume music", "resume playback", "resume song", "unpause music", "continue music"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_media_resume",
+                        description="Resume media playback",
+                        action_name="media_play_pause",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+        if g_lower in ("stop music", "stop playback", "stop song", "stop audio"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_media_stop",
+                        description="Stop media playback",
+                        action_name="media_stop",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+        if g_lower in ("next track", "next song", "skip track", "skip song"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_media_next",
+                        description="Skip to next media track",
+                        action_name="media_next_track",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+        if g_lower in ("previous track", "prev track", "previous song", "prev song", "last track"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_media_prev",
+                        description="Return to previous media track",
+                        action_name="media_prev_track",
+                        arguments={},
+                        max_retries=0
+                    )
+                ]
+            )
+
+        # --- Fast Path: Multi-Monitor Screenshot ---
+        mon_shot_match = re.search(r'^(?:take\s+(?:a\s+)?)?screenshot\s+(?:of\s+)?(?:screen|monitor|display)\s*(\d+)$', g_lower) or \
+                         re.search(r'^(?:capture\s+)?(?:screen|monitor|display)\s*(\d+)(?:\s+screenshot)?$', g_lower)
+        if mon_shot_match:
+            mon_idx = int(mon_shot_match.group(1))
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id=f"step_1_screenshot_mon_{mon_idx}",
+                        description=f"Capture screenshot of monitor {mon_idx}",
+                        action_name="capture_monitor_screenshot",
+                        arguments={"monitor_index": mon_idx},
+                        max_retries=0
+                    )
+                ]
+            )
+        if g_lower in ("screenshot of all monitors", "screenshot of all screens", "capture all monitors", "capture all screens", "screenshot all screens"):
+            return TaskPlan(
+                goal=goal,
+                steps=[
+                    TaskStep(
+                        id="step_1_screenshot_all_monitors",
+                        description="Capture screenshot of all connected monitors",
+                        action_name="capture_monitor_screenshot",
+                        arguments={"all_monitors": True},
                         max_retries=0
                     )
                 ]
@@ -915,7 +1074,152 @@ print("Scaffolded FastAPI app and tests successfully.")
                 steps.append(step)
                 continue
 
+            # 6.5 Media Controls & Music Playback
+            if action_raw.startswith("system play_music"):
+                music_args = {"query": "music", "platform": "auto"}
+                if target:
+                    try:
+                        parsed = json.loads(target) if target.startswith("{") else {"query": target}
+                        if isinstance(parsed, dict):
+                            music_args.update(parsed)
+                    except Exception:
+                        music_args["query"] = target
+                step = TaskStep(
+                    id=f"{step_id}_play_music",
+                    description=f"Play music '{music_args.get('query')}' on {music_args.get('platform', 'auto')}",
+                    action_name="play_music",
+                    arguments=music_args
+                )
+                steps.append(step)
+                continue
+
+            if action_raw in ("system media_play_pause", "system media_stop", "system media_next_track", "system media_prev_track"):
+                media_act = action_raw.replace("system ", "")
+                step = TaskStep(
+                    id=f"{step_id}_{media_act}",
+                    description=f"Trigger {media_act.replace('_', ' ')}",
+                    action_name=media_act,
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
+            # 6.6 Timers, Alarms & Reminders
+            if action_raw.startswith("scheduler set_reminder") or action_raw.startswith("reminder set"):
+                rem_args = {"message": "Reminder"}
+                if target:
+                    try:
+                        parsed = json.loads(target) if target.startswith("{") else {"message": target}
+                        if isinstance(parsed, dict):
+                            rem_args.update(parsed)
+                    except Exception:
+                        rem_args["message"] = target
+                else:
+                    raw_cmd = action_raw.replace("reminder set ", "").replace("reminder set", "").replace("scheduler set_reminder", "").strip()
+                    if raw_cmd:
+                        rem_args["message"] = raw_cmd
+                step = TaskStep(
+                    id=f"{step_id}_set_reminder",
+                    description=f"Set reminder: '{rem_args.get('message')}'",
+                    action_name="set_reminder",
+                    arguments=rem_args
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("scheduler set_timer") or action_raw.startswith("reminder set_timer"):
+                timer_args = {"message": "Timer", "seconds": 300}
+                if target:
+                    try:
+                        parsed = json.loads(target) if target.startswith("{") else {}
+                        if isinstance(parsed, dict):
+                            timer_args.update(parsed)
+                    except Exception:
+                        pass
+                step = TaskStep(
+                    id=f"{step_id}_set_timer",
+                    description=f"Set timer for {timer_args.get('seconds', 60)}s",
+                    action_name="set_timer",
+                    arguments=timer_args
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("scheduler set_alarm"):
+                alarm_args = {"time_str": "7:00 AM", "message": "Alarm"}
+                if target:
+                    try:
+                        parsed = json.loads(target) if target.startswith("{") else {}
+                        if isinstance(parsed, dict):
+                            alarm_args.update(parsed)
+                    except Exception:
+                        pass
+                step = TaskStep(
+                    id=f"{step_id}_set_alarm",
+                    description=f"Set alarm for {alarm_args.get('time_str')}",
+                    action_name="set_alarm",
+                    arguments=alarm_args
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("scheduler cancel_timer") or action_raw.startswith("reminder cancel"):
+                step = TaskStep(
+                    id=f"{step_id}_cancel_timer",
+                    description="Cancel active timer or reminder",
+                    action_name="cancel_timer",
+                    arguments={"target": "active"}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("scheduler pause_timer"):
+                step = TaskStep(
+                    id=f"{step_id}_pause_timer",
+                    description="Pause running timer",
+                    action_name="pause_timer",
+                    arguments={"target": "active"}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw.startswith("scheduler resume_timer"):
+                step = TaskStep(
+                    id=f"{step_id}_resume_timer",
+                    description="Resume paused timer",
+                    action_name="resume_timer",
+                    arguments={"target": "active"}
+                )
+                steps.append(step)
+                continue
+
+            if action_raw in ("scheduler list_reminders", "reminder list"):
+                step = TaskStep(
+                    id=f"{step_id}_list_reminders",
+                    description="List scheduled reminders and timers",
+                    action_name="list_reminders",
+                    arguments={}
+                )
+                steps.append(step)
+                continue
+
             # 7. Screenshot
+            if action_raw == "system capture_monitor_screenshot" or action_raw.startswith("system capture_monitor_screenshot"):
+                shot_args = {}
+                if target:
+                    try:
+                        shot_args = json.loads(target) if target.startswith("{") else {}
+                    except Exception:
+                        pass
+                step = TaskStep(
+                    id=f"{step_id}_monitor_screenshot",
+                    description="Capture monitor screenshot",
+                    action_name="capture_monitor_screenshot",
+                    arguments=shot_args
+                )
+                steps.append(step)
+                continue
+
             if action_raw == "screenshot take_screenshot":
                 step = TaskStep(
                     id=f"{step_id}_screenshot",

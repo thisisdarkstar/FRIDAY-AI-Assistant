@@ -309,14 +309,48 @@ class FridayNeuralRouter:
                 matched_rule="neural_desktop_intent",
             )
 
-        # 6. Screenshot
+        # 6. Screenshot & Multi-Monitor
+        elif tool == "capture_monitor_screenshot":
+            return SimpleIntentRoute(
+                category="system",
+                canonical_action="system capture_monitor_screenshot",
+                target=json.dumps(args) if args else None,
+                normalized_text=raw_text,
+                matched_rule="neural_monitor_screenshot",
+            )
         elif tool in ("take_screenshot", "capture_screen"):
+            if "monitor_index" in args or "all_monitors" in args:
+                return SimpleIntentRoute(
+                    category="system",
+                    canonical_action="system capture_monitor_screenshot",
+                    target=json.dumps(args),
+                    normalized_text=raw_text,
+                    matched_rule="neural_monitor_screenshot",
+                )
             return SimpleIntentRoute(
                 category="screenshot",
                 canonical_action="screenshot take_screenshot",
                 target=None,
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
+            )
+
+        # 6.5. Music & Media Playback Controls
+        elif tool == "play_music":
+            return SimpleIntentRoute(
+                category="system",
+                canonical_action="system play_music",
+                target=json.dumps(args) if args else raw_text,
+                normalized_text=raw_text,
+                matched_rule="neural_media_music",
+            )
+        elif tool in ("media_play_pause", "media_stop", "media_next_track", "media_prev_track"):
+            return SimpleIntentRoute(
+                category="system",
+                canonical_action=f"system {tool}",
+                target=None,
+                normalized_text=raw_text,
+                matched_rule="neural_media_key",
             )
 
         # 7. GUI Shortcuts & Typing
@@ -374,6 +408,40 @@ class FridayNeuralRouter:
                 target=None,
                 normalized_text=raw_text,
                 matched_rule="neural_desktop_intent",
+            )
+
+        # 8.5. Scheduler, Timers & Alarms
+        elif tool in ("set_timer", "create_timer"):
+            return SimpleIntentRoute(
+                category="scheduler",
+                canonical_action="scheduler set_timer",
+                target=json.dumps(args) if args else None,
+                normalized_text=raw_text,
+                matched_rule="neural_scheduler",
+            )
+        elif tool in ("set_alarm", "create_alarm"):
+            return SimpleIntentRoute(
+                category="scheduler",
+                canonical_action="scheduler set_alarm",
+                target=json.dumps(args) if args else None,
+                normalized_text=raw_text,
+                matched_rule="neural_scheduler",
+            )
+        elif tool in ("set_reminder", "create_reminder", "add_reminder"):
+            return SimpleIntentRoute(
+                category="scheduler",
+                canonical_action="scheduler set_reminder",
+                target=json.dumps(args) if args else None,
+                normalized_text=raw_text,
+                matched_rule="neural_scheduler",
+            )
+        elif tool in ("cancel_timer", "cancel_reminder", "pause_timer", "resume_timer", "list_reminders"):
+            return SimpleIntentRoute(
+                category="scheduler",
+                canonical_action=f"scheduler {tool}",
+                target=json.dumps(args) if args else None,
+                normalized_text=raw_text,
+                matched_rule="neural_scheduler",
             )
 
         # 9. Filesystem

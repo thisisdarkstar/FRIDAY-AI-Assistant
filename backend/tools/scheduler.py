@@ -197,24 +197,111 @@ class AssistantScheduler:
             "timer_type": timer_type
         }
 
-    def set_timer(self, message: str, seconds: int) -> Dict[str, Any]:
+    def set_timer(self, message: str = "Timer", seconds: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         """Set a timer for N seconds from now."""
-        run_at = datetime.now() + timedelta(seconds=seconds)
+        msg = str(message or kwargs.get("label") or kwargs.get("text") or "Timer").strip()
+        sec = seconds or kwargs.get("duration_seconds") or kwargs.get("duration")
+        if sec is None:
+            dur_str = str(kwargs.get("time") or "").strip().lower()
+            if "min" in dur_str or "m" in dur_str:
+                nums = re.findall(r'\d+', dur_str)
+                sec = int(nums[0]) * 60 if nums else 60
+            elif "sec" in dur_str or "s" in dur_str:
+                nums = re.findall(r'\d+', dur_str)
+                sec = int(nums[0]) if nums else 30
+            elif "hour" in dur_str or "h" in dur_str:
+                nums = re.findall(r'\d+', dur_str)
+                sec = int(nums[0]) * 3600 if nums else 3600
+            else:
+                sec = 60
+        else:
+            try:
+                sec = int(sec)
+            except Exception:
+                sec = 60
+
+        run_at = datetime.now() + timedelta(seconds=sec)
         res = self.add_reminder(
-            message=message,
+            message=msg,
             run_at=run_at,
             timer_type="timer",
-            total_seconds=seconds
+            total_seconds=sec
         )
-        res["message"] = f"Timer set for {seconds} seconds ({message})"
+        res["message"] = f"Timer set for {sec} seconds ({msg})"
         return res
 
-    def set_alarm(self, time_str: str, message: str = "Alarm") -> Dict[str, Any]:
+    def set_reminder(
+        self,
+        message: str = "Reminder",
+        time_str: Optional[str] = None,
+        seconds: Optional[int] = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        """Set a reminder for a duration (e.g. 'in 10 minutes', '10m') or clock time (e.g. '5:00 PM')."""
+        import re
+        msg = str(message or kwargs.get("text") or kwargs.get("label") or "Reminder").strip()
+        t_input = str(time_str or kwargs.get("time") or kwargs.get("duration") or kwargs.get("run_at") or "").strip().lower()
+
+        # 1. Direct seconds passed
+        sec_val = seconds or kwargs.get("duration_seconds")
+        if sec_val is not None:
+            try:
+                sec_val = int(sec_val)
+                run_at = datetime.now() + timedelta(seconds=sec_val)
+                res = self.add_reminder(message=msg, run_at=run_at, timer_type="reminder", total_seconds=sec_val)
+                res["message"] = f"Reminder set for {sec_val} seconds from now: {msg}"
+                return res
+            except Exception:
+                pass
+
+        # 2. Parse relative duration like "in 10 minutes", "10m", "10 min", "1 hour", "30s"
+        dur_sec = None
+        if t_input:
+            clean_dur = re.sub(r'^(?:in\s+|after\s+)', '', t_input).strip()
+            # minutes
+            m_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)$', clean_dur)
+            if m_match:
+                dur_sec = int(float(m_match.group(1)) * 60)
+            else:
+                # hours
+                h_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)$', clean_dur)
+                if h_match:
+                    dur_sec = int(float(h_match.group(1)) * 3600)
+                else:
+                    # seconds
+                    s_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)$', clean_dur)
+                    if s_match:
+                        dur_sec = int(float(s_match.group(1)))
+
+        if dur_sec is not None and dur_sec > 0:
+            run_at = datetime.now() + timedelta(seconds=dur_sec)
+            res = self.add_reminder(message=msg, run_at=run_at, timer_type="reminder", total_seconds=dur_sec)
+            res["message"] = f"Reminder set for {clean_dur} from now: {msg}"
+            return res
+
+        # 3. If relative duration didn't match, try clock time format (e.g. "5:00 PM", "17:00", "5pm")
+        if t_input:
+            alarm_res = self.set_alarm(time_str=t_input, message=msg)
+            if alarm_res.get("success"):
+                alarm_res["timer_type"] = "reminder"
+                alarm_res["message"] = f"Reminder set: {msg} ({alarm_res.get('message', '')})"
+                return alarm_res
+
+        # Fallback default: 10 minutes if no duration recognized
+        default_sec = 600
+        run_at = datetime.now() + timedelta(seconds=default_sec)
+        res = self.add_reminder(message=msg, run_at=run_at, timer_type="reminder", total_seconds=default_sec)
+        res["message"] = f"Reminder set for 10 minutes from now: {msg}"
+        return res
+
+    def set_alarm(self, time_str: Optional[str] = None, message: str = "Alarm", **kwargs) -> Dict[str, Any]:
         """Set an alarm for a specific clock time (e.g. '7:00 AM', '19:30', '8am')."""
         try:
             import re
             now = datetime.now()
-            clean_time = time_str.strip().lower()
+            t_raw = str(time_str or kwargs.get("time") or kwargs.get("target_time") or kwargs.get("clock_time") or "").strip()
+            msg = str(message or kwargs.get("label") or kwargs.get("text") or "Alarm").strip()
+            clean_time = t_raw.lower()
 
             target_hour = None
             target_min = 0
@@ -452,6 +539,9 @@ def set_timer(message: str, seconds: int) -> Dict[str, Any]:
 def set_alarm(time_str: str, message: str = "Alarm") -> Dict[str, Any]:
     return assistant_scheduler.set_alarm(time_str=time_str, message=message)
 
+def set_reminder(message: str = "Reminder", time_str: Optional[str] = None, seconds: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+    return assistant_scheduler.set_reminder(message=message, time_str=time_str, seconds=seconds, **kwargs)
+
 def list_reminders() -> List[Dict[str, Any]]:
     return assistant_scheduler.list_reminders()
 
@@ -496,6 +586,36 @@ def register_scheduler_tools(bridge: Any) -> None:
             "required": ["time_str"]
         },
         handler=assistant_scheduler.set_alarm,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="set_reminder",
+        description="Set a reminder for a specific duration (e.g. 'in 10 minutes', '10m') or clock time (e.g. '5:00 PM') with a notification message",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "message": {"type": "string", "description": "What to remind the user about"},
+                "time_str": {"type": "string", "description": "Duration or target clock time (e.g. 'in 10 minutes', '5 PM', '10m')"},
+                "seconds": {"type": "integer", "description": "Optional duration in seconds"}
+            },
+            "required": ["message"]
+        },
+        handler=assistant_scheduler.set_reminder,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="create_reminder",
+        description="Alias for set_reminder",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "message": {"type": "string", "description": "What to remind the user about"},
+                "time_str": {"type": "string", "description": "Duration or target clock time"},
+                "seconds": {"type": "integer", "description": "Optional duration in seconds"}
+            },
+            "required": ["message"]
+        },
+        handler=assistant_scheduler.set_reminder,
         server_name="scheduler"
     )
     bridge.register_manual_tool(

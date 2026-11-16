@@ -90,6 +90,33 @@ TOOL_CANONICAL_MAP = {
     "list_monitors": "get_monitors_info",
     "list_screens": "get_monitors_info",
     "list_towers": "get_monitors_info",
+    # Scheduler, Timers & Alarms
+    "create_timer": "set_timer",
+    "timer_stop": "pause_timer",
+    "pause_timer": "pause_timer",
+    "resume_timer": "resume_timer",
+    "reset_timer": "resume_timer",
+    "create_reminder": "set_reminder",
+    "add_reminder": "set_reminder",
+    "reminder_set": "set_reminder",
+    "create_alarm": "set_alarm",
+    "add_alarm": "set_alarm",
+    "alarm_set": "set_alarm",
+    # Media & Playback Controls
+    "play_previous_track": "media_prev_track",
+    "previous_track": "media_prev_track",
+    "prev_track": "media_prev_track",
+    "play_next_track": "media_next_track",
+    "next_track": "media_next_track",
+    "pause_music": "media_play_pause",
+    "pause_playback": "media_play_pause",
+    "resume_music": "media_play_pause",
+    "resume_playback": "media_play_pause",
+    "stop_music": "media_stop",
+    "stop_playback": "media_stop",
+    # Multi-Monitor Screenshots
+    "capture_monitor_screenshot": "capture_monitor_screenshot",
+    "monitor_screenshot": "capture_monitor_screenshot",
 }
 
 APP_CANONICAL_MAP = {
@@ -197,6 +224,57 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
 
         if clean_tool == "type_text" and "content" in args and "text" not in args:
             args["text"] = args["content"]
+
+        # Media Key Disambiguation vs Audio Volume Muting
+        q_low = user_query.lower()
+        if any(w in q_low for w in ("pause", "freeze")) and any(w in q_low for w in ("music", "song", "audio", "track", "playback")):
+            clean_tool = "media_play_pause"
+            args = {}
+        elif any(w in q_low for w in ("resume", "unpause", "continue")) and any(w in q_low for w in ("music", "song", "audio", "track", "playback")):
+            clean_tool = "media_play_pause"
+            args = {}
+        elif re.search(r'\bstop\s+(?:music|song|playback|track|audio)\b', q_low):
+            clean_tool = "media_stop"
+            args = {}
+        elif re.search(r'\bnext\s+(?:track|song|music)\b', q_low) or q_low == "next track":
+            clean_tool = "media_next_track"
+            args = {}
+        elif re.search(r'\b(?:previous|prev)\s+(?:track|song|music)\b', q_low) or q_low in ("previous track", "prev track"):
+            clean_tool = "media_prev_track"
+            args = {}
+
+        # Music Play & Platform Disambiguation (Spotify / YouTube Music / Local)
+        if clean_tool in ("play_music", "search_in_browser"):
+            if any(w in q_low for w in ("play", "song", "music", "spotify", "youtube")):
+                clean_tool = "play_music"
+                # Target platform extraction
+                plat = "auto"
+                if "spotify" in q_low:
+                    plat = "spotify"
+                elif "youtube music" in q_low or "yt music" in q_low:
+                    plat = "youtube"
+                elif "youtube" in q_low or "yt" in q_low:
+                    plat = "youtube"
+                elif "local" in q_low:
+                    plat = "local"
+                args["platform"] = plat
+
+                # Clean query string
+                raw_q = str(args.get("query") or user_query).strip()
+                cleaned_q = re.sub(r'^(?:play|listen\s+to)\s+', '', raw_q, flags=re.IGNORECASE)
+                cleaned_q = re.sub(r'\s+on\s+(?:spotify|youtube\s+music|youtube|yt)\s*$', '', cleaned_q, flags=re.IGNORECASE).strip()
+                if cleaned_q:
+                    args["query"] = cleaned_q
+
+        # Multi-Monitor Screenshot Extraction
+        if clean_tool in ("take_screenshot", "capture_screen", "capture_monitor_screenshot"):
+            mon_match = re.search(r'\b(?:screen|monitor|display)\s*(\d+)\b', q_low)
+            if mon_match:
+                clean_tool = "capture_monitor_screenshot"
+                args["monitor_index"] = int(mon_match.group(1))
+            elif any(w in q_low for w in ("all monitors", "all screens", "every monitor", "entire desktop", "all displays")):
+                clean_tool = "capture_monitor_screenshot"
+                args["all_monitors"] = True
 
         safeguarded_calls.append({"tool": clean_tool, "args": args})
 
