@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setUiMode: (mode) => {
     ipcRenderer.send('set-ui-mode', mode);
   },
+  moveWindowBy: (dx, dy) => {
+    ipcRenderer.send('move-window-by', { dx, dy });
+  },
   minimizeWindow: () => {
     ipcRenderer.send('minimize-window');
   },

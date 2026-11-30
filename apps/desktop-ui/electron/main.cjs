@@ -18,7 +18,37 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 let mainWindow = null;
 let tray = null;
 let currentUiMode = 'capsule';
+let capsuleAnchor = null; // { centerX, bottomY }
 const BACKEND_URL = process.env.FRIDAY_URL || 'http://127.0.0.1:9999';
+
+function getPosFile() {
+  return path.join(app.getPath('userData'), 'capsule-pos.json');
+}
+
+function loadCapsuleAnchor() {
+  try {
+    const p = getPosFile();
+    if (fs.existsSync(p)) {
+      const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (typeof data.centerX === 'number' && typeof data.bottomY === 'number') {
+        capsuleAnchor = data;
+      }
+    }
+  } catch (_) {}
+}
+
+function saveCapsuleAnchor() {
+  if (!capsuleAnchor) return;
+  try {
+    fs.writeFileSync(getPosFile(), JSON.stringify(capsuleAnchor), 'utf8');
+  } catch (_) {}
+}
+
+function clampBoundsToArea(bounds, area) {
+  const x = Math.max(area.x, Math.min(area.x + area.width - bounds.width, bounds.x));
+  const y = Math.max(area.y, Math.min(area.y + area.height - bounds.height, bounds.y));
+  return { ...bounds, x: Math.round(x), y: Math.round(y) };
+}
 
 function getBoundsForMode(mode) {
   const display = mainWindow && !mainWindow.isDestroyed()
@@ -26,15 +56,23 @@ function getBoundsForMode(mode) {
     : screen.getPrimaryDisplay();
   const area = display.workArea;
 
+  const anchor = capsuleAnchor || {
+    centerX: Math.round(area.x + area.width / 2),
+    bottomY: Math.round(area.y + area.height - 16),
+  };
+
   if (mode === 'popup') {
     const width = 440;
     const height = Math.min(580, area.height - 32);
-    return {
-      width,
-      height,
-      x: Math.round(area.x + (area.width - width) / 2),
-      y: Math.round(area.y + area.height - height - 16),
-    };
+    return clampBoundsToArea(
+      {
+        width,
+        height,
+        x: Math.round(anchor.centerX - width / 2),
+        y: Math.round(anchor.bottomY - height),
+      },
+      area
+    );
   }
 
   if (mode === 'hud') {
@@ -48,15 +86,18 @@ function getBoundsForMode(mode) {
     };
   }
 
-  // Default: compact floating capsule at bottom-center
+  // Default: compact floating capsule anchored at user's chosen position
   const width = 368;
   const height = 88;
-  return {
-    width,
-    height,
-    x: Math.round(area.x + (area.width - width) / 2),
-    y: Math.round(area.y + area.height - height - 16),
-  };
+  return clampBoundsToArea(
+    {
+      width,
+      height,
+      x: Math.round(anchor.centerX - width / 2),
+      y: Math.round(anchor.bottomY - height),
+    },
+    area
+  );
 }
 
 function applyUiMode(mode) {
@@ -105,6 +146,22 @@ function createWindow() {
 
   ipcMain.on('set-ui-mode', (_e, mode) => {
     applyUiMode(mode);
+  });
+
+  ipcMain.on('move-window-by', (_e, delta) => {
+    if (!mainWindow || mainWindow.isDestroyed() || currentUiMode === 'hud') return;
+    const dx = Math.round(Number(delta && delta.dx) || 0);
+    const dy = Math.round(Number(delta && delta.dy) || 0);
+    if (dx === 0 && dy === 0) return;
+    const b = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(b);
+    const next = clampBoundsToArea({ ...b, x: b.x + dx, y: b.y + dy }, display.workArea);
+    mainWindow.setBounds(next);
+    capsuleAnchor = {
+      centerX: Math.round(next.x + next.width / 2),
+      bottomY: Math.round(next.y + next.height),
+    };
+    saveCapsuleAnchor();
   });
 
   ipcMain.on('minimize-window', () => {
@@ -243,6 +300,7 @@ function createTray() {
 }
 
 app.whenReady().then(() => {
+  loadCapsuleAnchor();
   // Grant microphone and media permissions without OS prompts
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     if (permission === 'media' || permission === 'microphone') {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Mic, MicOff, ChevronUp, ChevronDown, Square, Maximize2 } from 'lucide-react';
 import { AssistantState } from './OrbVisualizer';
 
@@ -52,15 +52,57 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
 
   // 5-bar visual gesture heights
   const barMultipliers = [0.55, 0.85, 1.0, 0.85, 0.55];
+  const didDragRef = useRef(false);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    // Allow dragging from anywhere on the capsule except right-side action buttons
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-no-drag="true"]')) return;
+
+    didDragRef.current = false;
+    let lastX = e.screenX;
+    let lastY = e.screenY;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.screenX - lastX;
+      const dy = ev.screenY - lastY;
+      if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) {
+        didDragRef.current = true;
+        lastX = ev.screenX;
+        lastY = ev.screenY;
+        (window as any).electronAPI?.moveWindowBy?.(dx, dy);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setTimeout(() => {
+        didDragRef.current = false;
+      }, 50);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleCapsuleClick = () => {
+    if (didDragRef.current) return;
+    onTogglePopup();
+  };
 
   return (
-    <div className="app-drag friday-glass-capsule flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full border border-cyan-400/30 select-none">
+    <div
+      onPointerDown={handlePointerDown}
+      className="friday-glass-capsule flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full border border-cyan-400/30 select-none cursor-grab active:cursor-grabbing"
+    >
       {/* Left: Visual Gesture Orb + Reactive Waveform */}
       <button
         type="button"
-        onClick={onTogglePopup}
-        title={isPopupOpen ? 'Collapse to Capsule (Ctrl+Shift+F)' : 'Expand Popup (Ctrl+Shift+F)'}
-        className="app-no-drag relative flex items-center justify-center w-10 h-10 rounded-full shrink-0 group focus:outline-none"
+        onClick={handleCapsuleClick}
+        title={isPopupOpen ? 'Drag to move · Click to collapse' : 'Drag to move · Click to expand'}
+        className="relative flex items-center justify-center w-10 h-10 rounded-full shrink-0 group focus:outline-none"
       >
         <span
           className={`absolute inset-0 rounded-full bg-gradient-to-tr opacity-85 transition-transform duration-150 ${STATE_RING_CLASS[state]}`}
@@ -100,9 +142,9 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
       {/* Center: Status & Live Transcript */}
       <button
         type="button"
-        onClick={onTogglePopup}
-        className="app-no-drag flex-1 min-w-0 text-left px-1 focus:outline-none"
-        title="Click to toggle FRIDAY popup"
+        onClick={handleCapsuleClick}
+        className="flex-1 min-w-0 text-left px-1 focus:outline-none"
+        title="Drag to move · Click to toggle FRIDAY popup"
       >
         <div className="flex items-center gap-1.5">
           <span
@@ -121,12 +163,12 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
           </span>
         </div>
         <div className="text-[10px] font-mono text-slate-400 truncate">
-          {isPopupOpen ? 'Ctrl+Shift+F to collapse' : 'Ctrl+Shift+Space voice · Click to open'}
+          {isPopupOpen ? 'Ctrl+Shift+F to collapse' : 'Ctrl+Shift+Space voice · Drag to move'}
         </div>
       </button>
 
       {/* Right: Action Controls */}
-      <div className="app-no-drag flex items-center gap-1.5 shrink-0">
+      <div data-no-drag="true" className="flex items-center gap-1.5 shrink-0">
         {(state === 'speaking' || state === 'thinking') && (
           <button
             type="button"
