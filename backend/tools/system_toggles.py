@@ -262,6 +262,160 @@ def open_system_setting(setting_name: str, **kwargs) -> Dict[str, Any]:
         }
 
 
+def toggle_night_light(
+    enable: Optional[bool] = None,
+    enabled: Optional[bool] = None,
+    **kwargs,
+) -> Dict[str, Any]:
+    """Enable, disable, or toggle Windows Night Light via CloudStore registry state."""
+    target_state = enable if enable is not None else enabled
+    if target_state is None and "state" in kwargs:
+        s = str(kwargs["state"]).strip().lower()
+        if s in ("on", "true", "enable", "enabled"):
+            target_state = True
+        elif s in ("off", "false", "disable", "disabled"):
+            target_state = False
+
+    ps_script = r"""
+$ErrorActionPreference = 'Stop'
+$keyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate'
+if (-not (Test-Path $keyPath)) {
+    Write-Output 'NO_KEY'
+    exit 0
+}
+$data = (Get-ItemProperty -Path $keyPath -Name 'Data').Data
+if (-not $data -or $data.Length -lt 25) {
+    Write-Output 'INVALID_DATA'
+    exit 0
+}
+$currentlyOn = ($data[18] -eq 0x15)
+$desired = __DESIRED__
+if ($desired -eq 'TOGGLE') { $turnOn = -not $currentlyOn } elseif ($desired -eq 'ON') { $turnOn = $true } else { $turnOn = $false }
+
+if ($turnOn -eq $currentlyOn) {
+    Write-Output ("OK:" + $turnOn)
+    exit 0
+}
+
+if ($turnOn) {
+    $newData = New-Object byte[] ($data.Length + 2)
+    [Array]::Copy($data, 0, $newData, 0, 18)
+    $newData[18] = 0x15
+    $newData[19] = 0x01
+    [Array]::Copy($data, 18, $newData, 20, $data.Length - 18)
+} else {
+    $newData = New-Object byte[] ($data.Length - 2)
+    [Array]::Copy($data, 0, $newData, 0, 18)
+    [Array]::Copy($data, 20, $newData, 18, $data.Length - 20)
+}
+# Bump timestamp byte so Windows Shell picks up the change
+for ($i = 10; $i -lt 15; $i++) {
+    if ($newData[$i] -ne 0xff) { $newData[$i] = [byte]($newData[$i] + 1); break }
+}
+Set-ItemProperty -Path $keyPath -Name 'Data' -Value $newData -Type Binary
+Write-Output ("OK:" + $turnOn)
+"""
+    desired_token = "TOGGLE" if target_state is None else ("ON" if target_state else "OFF")
+    ps_script = ps_script.replace("__DESIRED__", f"'{desired_token}'")
+
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True, text=True, timeout=10,
+        )
+        out = (res.stdout or "").strip()
+        if out.startswith("OK:"):
+            is_on = out.split(":", 1)[1].strip().lower() == "true"
+            return {
+                "success": True,
+                "enabled": is_on,
+                "message": f"Night Light turned {'on' if is_on else 'off'}.",
+            }
+        # Fallback: open Windows Night Light settings if CloudStore key not yet initialized
+        open_system_setting("night_light")
+        return {
+            "success": True,
+            "fallback": True,
+            "message": "Opened Windows Night Light settings (registry state not initialized on this profile yet).",
+        }
+    except Exception as e:
+        logger.error(f"Error toggling Night Light: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def toggle_bluetooth(
+    enabled: Optional[bool] = None,
+    enable: Optional[bool] = None,
+    **kwargs,
+) -> Dict[str, Any]:
+    """Enable, disable, or toggle the Windows Bluetooth radio via WinRT Radio API."""
+    target_state = enabled if enabled is not None else enable
+    if target_state is None and "state" in kwargs:
+        s = str(kwargs["state"]).strip().lower()
+        if s in ("on", "true", "enable", "enabled"):
+            target_state = True
+        elif s in ("off", "false", "disable", "disabled"):
+            target_state = False
+
+    desired_token = "TOGGLE" if target_state is None else ("ON" if target_state else "OFF")
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+Function Await($WinRtTask, $ResultType) {{
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}}
+[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+[Windows.Devices.Radios.RadioState,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+$access = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])
+$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+$bt = $radios | Where-Object {{ $_.Kind -eq 'Bluetooth' }} | Select-Object -First 1
+if (-not $bt) {{
+    Write-Output 'NO_BT'
+    exit 0
+}}
+$desired = '{desired_token}'
+if ($desired -eq 'TOGGLE') {{
+    $next = if ($bt.State -eq 'On') {{ [Windows.Devices.Radios.RadioState]::Off }} else {{ [Windows.Devices.Radios.RadioState]::On }}
+}} elseif ($desired -eq 'ON') {{
+    $next = [Windows.Devices.Radios.RadioState]::On
+}} else {{
+    $next = [Windows.Devices.Radios.RadioState]::Off
+}}
+$res = Await ($bt.SetStateAsync($next)) ([Windows.Devices.Radios.RadioAccessStatus])
+Write-Output ("OK:" + ($next -eq 'On') + ":" + $res)
+"""
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True, text=True, timeout=12,
+        )
+        out = (res.stdout or "").strip()
+        if out.startswith("OK:"):
+            parts = out.split(":")
+            is_on = parts[1].lower() == "true"
+            return {
+                "success": True,
+                "enabled": is_on,
+                "message": f"Bluetooth turned {'on' if is_on else 'off'}.",
+            }
+        if out == "NO_BT":
+            return {"success": False, "error": "No Bluetooth radio adapter detected on this system."}
+        open_system_setting("bluetooth")
+        return {
+            "success": True,
+            "fallback": True,
+            "message": "Opened Windows Bluetooth settings.",
+        }
+    except Exception as e:
+        logger.error(f"Error toggling Bluetooth: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def register_system_toggle_tools(bridge: MCPBridge) -> None:
     """Register system toggle and OS setting tools with the MCP bridge."""
     bridge.register_manual_tool(
@@ -328,5 +482,32 @@ def register_system_toggle_tools(bridge: MCPBridge) -> None:
             "required": ["setting_name"]
         },
         handler=open_system_setting,
+        verification_strategy="generic"
+    )
+
+    bridge.register_manual_tool(
+        name="toggle_night_light",
+        description="Turn Windows Night Light on or off, or toggle its current state",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "enable": {"type": "boolean", "description": "True to enable Night Light, False to disable, omit to toggle"},
+                "enabled": {"type": "boolean", "description": "Alias for enable"}
+            }
+        },
+        handler=toggle_night_light,
+        verification_strategy="generic"
+    )
+
+    bridge.register_manual_tool(
+        name="toggle_bluetooth",
+        description="Turn Windows Bluetooth radio on or off, or toggle its current state",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean", "description": "True to enable Bluetooth, False to disable, omit to toggle"}
+            }
+        },
+        handler=toggle_bluetooth,
         verification_strategy="generic"
     )

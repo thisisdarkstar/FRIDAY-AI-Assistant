@@ -43,9 +43,14 @@ TOOL_CANONICAL_MAP = {
     "organize_directory_by_type": "organize_directory_by_type",
     "change_volume": "change_volume",
     "adjust_volume": "change_volume",
+    "decrease_volume": "change_volume",
+    "increase_volume": "change_volume",
     "volume_set": "set_volume",
     "brightness_set": "set_brightness",
     "adjust_brightness": "set_brightness",
+    "decrease_brightness": "set_brightness",
+    "increase_brightness": "set_brightness",
+    "dim_brightness": "set_brightness",
     "get_brightness": "get_brightness",
     "brightness_status": "get_brightness",
     "current_brightness": "get_brightness",
@@ -54,6 +59,9 @@ TOOL_CANONICAL_MAP = {
     "unmute_audio": "unmute_volume",
     "unmute_sound": "unmute_volume",
     "toggle_audio": "toggle_mute",
+    "pop_window": "press_key",
+    "dismiss_popup": "press_key",
+    "call_app": "set_reminder",
     "speak": "chat_response",
     "assistant_reply": "chat_response",
     "conversation": "chat_response",
@@ -182,8 +190,37 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
         if not isinstance(args, dict):
             args = {}
 
-        # 1. Normalize tool name
-        clean_tool = TOOL_CANONICAL_MAP.get(tool.lower(), tool)
+        # 1. Normalize tool name & specific semantic argument transformations
+        raw_tool_low = tool.lower().strip()
+        if raw_tool_low == "decrease_volume":
+            clean_tool = "change_volume"
+            amt = args.get("amount", args.get("step", 15))
+            try:
+                args = {"delta": -abs(int(re.sub(r"[^\d]", "", str(amt))))}
+            except Exception:
+                args = {"delta": -15}
+        elif raw_tool_low == "increase_volume":
+            clean_tool = "change_volume"
+            amt = args.get("amount", args.get("step", 15))
+            try:
+                args = {"delta": abs(int(re.sub(r"[^\d]", "", str(amt))))}
+            except Exception:
+                args = {"delta": 15}
+        elif raw_tool_low == "dim_brightness":
+            clean_tool = "decrease_brightness"
+            args = {"amount": 20}
+        elif raw_tool_low == "mute_audio" and (args.get("mute") is False or "unmute" in user_query.lower()):
+            clean_tool = "unmute_volume"
+            args = {}
+        elif raw_tool_low in ("pop_window", "dismiss_popup"):
+            clean_tool = "press_key"
+            args = {"key": "escape"}
+        elif raw_tool_low == "call_app":
+            clean_tool = "set_reminder"
+            c_target = args.get("name") or args.get("app") or "contact"
+            args = {"message": f"call {c_target}", "time_str": args.get("time_str", "")}
+        else:
+            clean_tool = TOOL_CANONICAL_MAP.get(raw_tool_low, tool)
 
         # 2. Normalize app name if applicable
         for app_key in ("name", "app", "app_name"):
@@ -323,6 +360,54 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
         if extracted_actions:
             # Replace pure greeting with the actual requested action!
             safeguarded_calls = extracted_actions
+
+    # Safeguard 5: Project Workspace Routing (D:\Projects)
+    # Requires explicit 'workspace', 'project', or 'workstation' keyword so it NEVER overlaps with normal app launches.
+    # Handles Whisper punctuation/commas (e.g. "open project, desktop, LLM in VS Code.")
+    q_ws = re.sub(r"[,!?]+", " ", user_query).strip().rstrip(".")
+    q_ws = re.sub(r"\s+", " ", q_ws)
+    editor_m = re.search(
+        r"\b(?:in|with|using)\s+(antigravity|agy|vscode|vs\s*code|code|zed|cursor|windsurf)\b",
+        q_ws,
+        re.IGNORECASE,
+    )
+    requested_editor = None
+    if editor_m:
+        ed_raw = editor_m.group(1).lower().replace(" ", "")
+        requested_editor = "code" if ed_raw in ("vscode", "code") else ("antigravity" if ed_raw == "agy" else ed_raw)
+        q_ws_clean = re.sub(r"\s+", " ", (q_ws[:editor_m.start()] + " " + q_ws[editor_m.end():])).strip()
+    else:
+        q_ws_clean = q_ws
+
+    ws_create_m = re.search(
+        r"\b(?:create|new|init|make)\s+(?:a\s+)?(?:(?:workspace|project|workstation)\s+(?:called\s+|named\s+)?([a-zA-Z0-9_\-\.\s]+?)|([a-zA-Z0-9_\-\.\s]+?)\s+(?:workspace|project|workstation))(?:\s+(?:and|with)\b.*)?$",
+        q_ws_clean,
+        re.IGNORECASE,
+    )
+    ws_open_m = re.search(
+        r"\b(?:open|launch|start|load|switch\s+to)\s+(?:the\s+|my\s+)?(?:(?:workspace|project|workstation)\s+(?:called\s+|named\s+)?([a-zA-Z0-9_\-\.\s]+?)|([a-zA-Z0-9_\-\.\s]+?)\s+(?:workspace|project|workstation))(?:\s+(?:and|with)\b.*)?$",
+        q_ws_clean,
+        re.IGNORECASE,
+    )
+    ws_list_m = re.search(r"\b(?:list|show)\s+(?:all\s+|my\s+)?(?:workspaces|projects|workstations)\b", q_ws_clean, re.IGNORECASE)
+    layout_presets = {"coding", "research", "focus", "clean", "dual_screen_coding", "dual_screen"}
+
+    if ws_create_m:
+        proj = (ws_create_m.group(1) or ws_create_m.group(2) or "").strip(" .'\"")
+        if proj:
+            c_args: Dict[str, Any] = {"project_name": proj}
+            if requested_editor:
+                c_args["editor"] = requested_editor
+            return [{"tool": "create_project_workspace", "args": c_args}]
+    elif ws_open_m:
+        proj = (ws_open_m.group(1) or (ws_open_m.group(2) if ws_open_m.lastindex and ws_open_m.lastindex >= 2 else "") or "").strip(" .'\"")
+        if proj and proj.lower() not in layout_presets:
+            o_args: Dict[str, Any] = {"project_name": proj}
+            if requested_editor:
+                o_args["editor"] = requested_editor
+            return [{"tool": "open_project_workspace", "args": o_args}]
+    elif ws_list_m:
+        return [{"tool": "list_project_workspaces", "args": {}}]
 
     return safeguarded_calls
 

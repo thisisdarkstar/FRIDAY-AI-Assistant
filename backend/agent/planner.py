@@ -120,9 +120,9 @@ class TaskPlanner:
             steps = [
                 TaskStep(
                     id="step_1_launch_notepad",
-                    description="Launch Notepad text editor",
+                    description="Launch Notepad text editor (new tab if already open)",
                     action_name="launch_app",
-                    arguments={"app_name": "notepad", "app_name_or_path": "notepad"},
+                    arguments={"app_name": "notepad", "app_name_or_path": "notepad", "new_tab": True},
                     success_predicates=[
                         SuccessPredicate(predicate_type="window_active", target="Notepad")
                     ]
@@ -1733,6 +1733,15 @@ print("Scaffolded FastAPI app and tests successfully.")
             # Item 2.6: Never allow LLM to self-authorize confirmation
             fn_args = dict(fn_args)
             fn_args.pop("confirmed", None)
+
+            # If launching Notepad before typing text, open a fresh tab instead of overwriting an open tab
+            if fn_name == "launch_app":
+                app_target = str(fn_args.get("app_name") or fn_args.get("app_name_or_path") or "").lower()
+                has_later_type = any(
+                    (later.get("name") == "type_text") for later in tool_calls[idx + 1:]
+                )
+                if "notepad" in app_target and has_later_type:
+                    fn_args["new_tab"] = True
 
             step_id = f"step_{idx + 1}_{fn_name}"
             preds = self.infer_step_predicates(fn_name, fn_args)

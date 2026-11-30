@@ -601,10 +601,11 @@ class TaskController:
             if task.cancel_requested or self.cancel_event.is_set():
                 raise asyncio.CancelledError(task.cancellation_reason)
 
-            # Check if all planned steps are complete and terminal predicates are met.
-            # Never terminate early while operational steps (like typing text, clicking, saving) are still pending.
+            # Check if all planned steps are complete (with zero failed steps) and terminal predicates are met.
+            # Never terminate early while operational steps (like typing text, clicking, saving) are still pending or failed.
             has_pending_steps = any(s.status == TaskStatus.PENDING for s in plan.steps)
-            if not has_pending_steps and len(plan.terminal_predicates) > 0:
+            has_failed_steps = any(s.status == TaskStatus.FAILED for s in plan.steps)
+            if not has_pending_steps and not has_failed_steps and len(plan.terminal_predicates) > 0:
                 if await self.verifier.check_predicates(plan.terminal_predicates, world_state):
                     logger.info(f"[TaskController] [{task.task_id}] Terminal predicates satisfied!")
                     plan.is_complete = True

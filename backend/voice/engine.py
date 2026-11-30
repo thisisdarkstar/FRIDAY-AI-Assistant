@@ -40,7 +40,7 @@ class VoicePipelineEngine:
             on_wake_callback=self.on_wake_word_triggered
         )
         self.wake_word_detector = self.wake_detector
-        self.whisper_model_size = whisper_model_size or os.getenv("FRIDAY_WHISPER_MODEL", "base.en")
+        self.whisper_model_size = whisper_model_size or os.getenv("FRIDAY_WHISPER_MODEL", "small.en")
         self.device = device
         self.compute_type = compute_type
         
@@ -76,7 +76,8 @@ class VoicePipelineEngine:
                 self.stt_model = WhisperModel(
                     self.whisper_model_size,
                     device=self.device,
-                    compute_type=self.compute_type
+                    compute_type=self.compute_type,
+                    cpu_threads=min(4, os.cpu_count() or 4),
                 )
                 self.is_stt_available = True
                 self._stt_unavailable_reason = None
@@ -135,30 +136,52 @@ class VoicePipelineEngine:
         """Synthesize and play speech asynchronously with real-time sentence pipelining."""
         return await kokoro_tts.speak_stream_async(sentences_or_text, voice=voice)
 
-    def _normalize_indian_english_transcript(self, text: str) -> str:
-        """Correct common phonetic variations and accent nuances in Indian English speech."""
+    def _clean_and_normalize_transcript(self, text: str) -> str:
+        """
+        Sanitize and normalize raw STT transcripts:
+        1. Strip Whisper noise tokens, bracketed artifacts, and parenthetical sound cues ([BLANK_AUDIO], (cough), etc.).
+        2. Filter out non-speech silence strings or punctuation-only hallucinations.
+        3. Correct common phonetic variations and accent nuances in Indian English speech.
+        """
         import re
         if not text:
             return ""
 
-        clean = text.strip()
-        # Phonetic variants for assistant name
-        clean = re.sub(r'\b(hey\s+)?(fraiday|fridey|frieday|priday|fryday)\b', 'Friday', clean, flags=re.IGNORECASE)
+        # 1. Strip bracketed [BLANK_AUDIO], [silence], [laughter] and parenthetical (cough), (music), etc.
+        clean = re.sub(r'\[[^\]]*\]', '', text)
+        clean = re.sub(r'\([^\)]*\)', '', clean)
+
+        # 2. Normalize whitespace
+        clean = re.sub(r'\s+', ' ', clean).strip()
+
+        # 3. Discard if no alphanumeric words remain (e.g. only dots, dashes, commas, or empty)
+        if not re.search(r'[a-zA-Z0-9]', clean):
+            return ""
+
+        # 4. Phonetic variants for assistant name & common desktop targets
+        clean = re.sub(r'\b(hey\s+)?(fraiday|fridey|frieday|priday|fryday|frayday|fridy|bright\s+day)\b', 'Friday', clean, flags=re.IGNORECASE)
         # Common apps and websites
         clean = re.sub(r'\b(u\s*tube|you\s*tube|ytube)\b', 'YouTube', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(whats\s*app|whatsaap|whatapp)\b', 'WhatsApp', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(v\s*s\s*code|visual\s*studio\s*code)\b', 'VS Code', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(google\s*crome|crome)\b', 'Google Chrome', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\bnote\s+pad\b', 'Notepad', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\bnightlight\b', 'night light', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\bin\s+z\b(?=\s*[.!?]?$)', 'in Zed', clean, flags=re.IGNORECASE)
         # System actions
         clean = re.sub(r'\b(screnshot|screen\s*shot)\b', 'screenshot', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(shut\s*dwn|shut\s*down)\b', 'shutdown', clean, flags=re.IGNORECASE)
 
-        return clean
+        return clean.strip()
+
+    def _normalize_indian_english_transcript(self, text: str) -> str:
+        """Backwards compatibility alias for _clean_and_normalize_transcript."""
+        return self._clean_and_normalize_transcript(text)
 
     def transcribe_chunk(self, pcm_audio: np.ndarray) -> str:
         """
-        Transcribe PCM audio buffer into text using faster-whisper.
-        Optimized specifically for Indian English pronunciation, cadence, and vocabulary.
+        Transcribe PCM audio buffer into text using faster-whisper
+        with RMS energy gating, segment confidence filtering, and hallucination suppression.
         """
         self._init_stt()
         if self.stt_model is None:
@@ -171,21 +194,57 @@ class VoicePipelineEngine:
             else:
                 audio_float = pcm_audio.astype(np.float32)
 
-            indian_english_prompt = "FRIDAY AI voice assistant, clear conversational English."
+            if len(audio_float) < 3200:  # < 0.2s at 16kHz
+                return ""
+
+            rms = float(np.sqrt(np.mean(audio_float ** 2)))
+            if rms < 0.008:
+                return ""
 
             segments, _ = self.stt_model.transcribe(
                 audio_float,
-                beam_size=1,
+                beam_size=2,
                 best_of=1,
                 temperature=0.0,
                 language="en",
-                initial_prompt=indian_english_prompt,
+                hotwords="Friday, Notepad, Chrome, YouTube, WhatsApp, VS Code, Antigravity, Zed, Spotify, Bluetooth, Night Light, brightness, volume, timer, alarm, workspace",
                 condition_on_previous_text=False,
+                no_speech_threshold=0.55,
+                log_prob_threshold=-0.85,
+                compression_ratio_threshold=2.2,
                 vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=250)
+                vad_parameters=dict(min_silence_duration_ms=250, min_speech_duration_ms=200),
             )
-            raw_text = " ".join(seg.text for seg in segments).strip()
-            return self._normalize_indian_english_transcript(raw_text)
+
+            valid_parts = []
+            max_no_speech = 0.0
+            for seg in segments:
+                no_sp = getattr(seg, "no_speech_prob", 0.0) or 0.0
+                avg_lp = getattr(seg, "avg_logprob", 0.0) or 0.0
+                max_no_speech = max(max_no_speech, no_sp)
+                if no_sp > 0.6 or avg_lp < -1.0:
+                    continue
+                txt = (seg.text or "").strip()
+                if txt:
+                    valid_parts.append(txt)
+
+            raw_text = " ".join(valid_parts).strip()
+            if not raw_text:
+                return ""
+
+            cleaned = self._clean_and_normalize_transcript(raw_text)
+            normalized = cleaned.lower().strip(" .,!?;:\"'")
+            phantom_phrases = {
+                "thank you", "thanks", "thanks for watching", "thank you for watching",
+                "you", "bye", "bye bye", "subscribe", "subtitles", "subtitle",
+                "friday ai voice assistant", "clear conversational english",
+            }
+            duration_s = len(audio_float) / 16000.0
+            if normalized in phantom_phrases and (duration_s < 1.5 or max_no_speech > 0.3):
+                logger.debug(f"[STT] Suppressed Whisper phantom hallucination: '{cleaned}'")
+                return ""
+
+            return cleaned
         except Exception as e:
             logger.error(f"STT transcription error: {e}")
             return "[speech engine unavailable]"
@@ -214,6 +273,9 @@ class VoicePipelineEngine:
         if complete_phrase is not None:
             self.is_listening_for_command = False
             text = self.transcribe_chunk(complete_phrase)
+            if not text or not text.strip() or text == "[speech engine unavailable]":
+                logger.debug("[STT] Ignored blank or noise-only transcription.")
+                return None
             logger.info(f"User Transcribed: '{text}'")
             return text
 

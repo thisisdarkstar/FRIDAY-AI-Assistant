@@ -148,18 +148,46 @@ async def handle_transcribe_audio(req: Request):
     if not audio_bytes:
         return {"success": False, "error": "No audio data received", "text": ""}
 
+    data = None
+    # 1. Fast-path: Raw 16kHz Int16 PCM (0.01ms parsing, zero transcoding)
+    if "audio/pcm" in content_type or content_type == "application/octet-stream":
+        try:
+            data = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        except Exception as pcm_err:
+            logger.debug(f"[VoiceRouter] Direct PCM parse fallback: {pcm_err}")
+
+    # 2. Fast-path: In-memory WAV / standard containers via soundfile (0.1ms)
+    if data is None:
+        try:
+            audio_io = io.BytesIO(audio_bytes)
+            raw_data, sr = sf.read(audio_io)
+            if len(raw_data.shape) > 1:
+                raw_data = np.mean(raw_data, axis=1)
+            if sr != 16000:
+                from scipy import signal
+                num_samples = int(len(raw_data) * 16000 / sr)
+                raw_data = signal.resample(raw_data, num_samples)
+            data = raw_data.astype(np.float32)
+        except Exception as sf_err:
+            logger.debug(f"[VoiceRouter] soundfile decode failed ({sf_err}), attempting ffmpeg pipe decode...")
+            try:
+                import subprocess
+                proc = subprocess.Popen(
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE
+                )
+                out, err = proc.communicate(input=audio_bytes, timeout=5)
+                if out:
+                    data = np.frombuffer(out, dtype=np.int16).astype(np.float32) / 32768.0
+            except Exception as ff_err:
+                logger.error(f"[VoiceRouter] Both soundfile and ffmpeg decoding failed: {ff_err}")
+
+    if data is None or len(data) == 0:
+        return {"success": False, "error": "Unable to decode audio format", "text": ""}
+
     try:
-        audio_io = io.BytesIO(audio_bytes)
-        data, sr = sf.read(audio_io)
-
-        if len(data.shape) > 1:
-            data = np.mean(data, axis=1)
-
-        if sr != 16000:
-            from scipy import signal
-            num_samples = int(len(data) * 16000 / sr)
-            data = signal.resample(data, num_samples)
-
         text = voice_engine.transcribe_chunk(data)
         logger.info(f"[VoiceRouter] Transcribed audio upload: '{text}'")
         return {"success": True, "text": text, "transcript": text}

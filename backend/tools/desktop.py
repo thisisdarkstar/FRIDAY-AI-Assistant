@@ -168,6 +168,67 @@ def get_brightness() -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def change_brightness(delta: int = 0, **kwargs) -> Dict[str, Any]:
+    """Adjust display brightness relatively by delta (e.g. +20 or -20)."""
+    try:
+        raw_delta = delta if delta != 0 else kwargs.get("amount", kwargs.get("value", 0))
+        d = int(raw_delta)
+        cur_res = get_brightness()
+        current = int(cur_res.get("level", 50)) if cur_res.get("success") else 50
+        target = max(0, min(100, current + d))
+        res = set_brightness(level=target)
+        if res.get("success"):
+            res["previous_level"] = current
+            res["delta"] = d
+            res["message"] = f"Brightness adjusted from {current}% to {target}%"
+        return res
+    except Exception as e:
+        logger.error(f"Error changing brightness: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def increase_brightness(amount: int = 10, **kwargs) -> Dict[str, Any]:
+    """Increase display brightness by amount (default 10%)."""
+    val = abs(int(amount if amount is not None else kwargs.get("delta", 10)))
+    return change_brightness(delta=val)
+
+
+def decrease_brightness(amount: int = 10, **kwargs) -> Dict[str, Any]:
+    """Decrease display brightness by amount (default 10%)."""
+    val = abs(int(amount if amount is not None else kwargs.get("delta", 10)))
+    return change_brightness(delta=-val)
+
+
+def minimize_all_windows() -> Dict[str, Any]:
+    """Minimize all open desktop windows (Show Desktop)."""
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).MinimizeAll()"],
+            capture_output=True, text=True, timeout=8
+        )
+        if res.returncode == 0:
+            return {"success": True, "message": "Minimized all open windows."}
+        return {"success": False, "error": res.stderr.strip() or "Failed to minimize all windows"}
+    except Exception as e:
+        logger.error(f"Error minimizing all windows: {e}")
+        return {"success": False, "error": str(e)}
+
+
+def restore_all_windows() -> Dict[str, Any]:
+    """Restore all previously minimized desktop windows."""
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Shell.Application).UndoMinimizeALL()"],
+            capture_output=True, text=True, timeout=8
+        )
+        if res.returncode == 0:
+            return {"success": True, "message": "Restored all minimized windows."}
+        return {"success": False, "error": res.stderr.strip() or "Failed to restore all windows"}
+    except Exception as e:
+        logger.error(f"Error restoring all windows: {e}")
+        return {"success": False, "error": str(e)}
+
+
 def turn_off_monitors() -> Dict[str, Any]:
     """Put all connected monitors to sleep (display off)."""
     try:
@@ -620,6 +681,41 @@ def register_desktop_tools(bridge: Any) -> None:
         description="Get current display brightness percentage across connected monitors",
         input_schema={"type": "object", "properties": {}},
         handler=get_brightness,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="change_brightness",
+        description="Adjust display brightness relatively by a positive or negative delta",
+        input_schema={"type": "object", "properties": {"delta": {"type": "integer"}}, "required": ["delta"]},
+        handler=change_brightness,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="increase_brightness",
+        description="Increase display brightness by a given percentage amount (default 10)",
+        input_schema={"type": "object", "properties": {"amount": {"type": "integer", "default": 10}}},
+        handler=increase_brightness,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="decrease_brightness",
+        description="Decrease display brightness by a given percentage amount (default 10)",
+        input_schema={"type": "object", "properties": {"amount": {"type": "integer", "default": 10}}},
+        handler=decrease_brightness,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="minimize_all_windows",
+        description="Minimize all open desktop windows and show the desktop",
+        input_schema={"type": "object", "properties": {}},
+        handler=minimize_all_windows,
+        server_name="system"
+    )
+    bridge.register_manual_tool(
+        name="restore_all_windows",
+        description="Restore all previously minimized desktop windows",
+        input_schema={"type": "object", "properties": {}},
+        handler=restore_all_windows,
         server_name="system"
     )
     bridge.register_manual_tool(

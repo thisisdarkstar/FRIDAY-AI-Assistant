@@ -3,11 +3,13 @@ import { VoiceSessionController } from '../voice/VoiceSessionController';
 import { echoDetector } from '../voice/EchoDetector';
 import { VoiceState } from '../voice/types';
 
-const getApiBase = () => {
-  if (window.location.port === '5173' || window.location.port === '5174') {
+const getApiBase = (): string => {
+  if (typeof window === 'undefined' || !window.location) return 'http://127.0.0.1:9999';
+  const origin = window.location.origin;
+  if (!origin || origin === 'null' || origin.startsWith('file:') || window.location.protocol === 'file:' || window.location.port === '5173' || window.location.port === '5174') {
     return 'http://127.0.0.1:9999';
   }
-  return window.location.origin || 'http://127.0.0.1:9999';
+  return origin;
 };
 
 interface UseVoiceRecognitionProps {
@@ -39,6 +41,7 @@ export function useVoiceRecognition({
   const isVoiceActive = externalIsVoiceActive !== undefined ? externalIsVoiceActive : internalIsVoiceActive;
   const setIsVoiceActive = externalSetIsVoiceActive || setInternalIsVoiceActive;
   const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [audioLevel, setAudioLevel] = useState(0);
   const controllerRef = useRef<VoiceSessionController | null>(null);
 
   const onVoiceCommandRef = useRef(onVoiceCommand);
@@ -78,6 +81,9 @@ export function useVoiceRecognition({
       },
       onTranscriptChange: (transcript: string) => {
         setVoiceTranscript(transcript);
+      },
+      onAudioLevel: (level: number) => {
+        setAudioLevel(level);
       },
       getApiBase,
     });
@@ -127,6 +133,14 @@ export function useVoiceRecognition({
     controllerRef.current?.onWakeDetected();
   }, []);
 
+  const pttHold = useCallback(() => {
+    controllerRef.current?.pttHold();
+  }, []);
+
+  const pttRelease = useCallback(() => {
+    controllerRef.current?.pttRelease();
+  }, []);
+
   const toggleMicrophone = useCallback(async () => {
     const controller = controllerRef.current;
     if (!controller) {
@@ -154,7 +168,10 @@ export function useVoiceRecognition({
   return {
     isVoiceActive,
     voiceTranscript,
+    audioLevel,
     toggleMicrophone,
+    pttHold,
+    pttRelease,
     onTtsStarted,
     onTtsChunkStarted,
     onTtsFinished,

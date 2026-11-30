@@ -1,20 +1,27 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { OrbVisualizer } from './components/OrbVisualizer';
+import { CapsuleBar } from './components/CapsuleBar';
 import { ChatDrawer } from './components/ChatDrawer';
 import { QuickActions } from './components/QuickActions';
 import { ModelSelector } from './components/ModelSelector';
 import { ConfirmActionModal, PendingConfirmation } from './components/ConfirmActionModal';
 import { ErrorToast } from './components/ErrorToast';
+import { GuideOverlay } from './components/GuideOverlay';
 import { useAssistantSettings } from './hooks/useAssistantSettings';
 import { useAssistantWebSocket } from './hooks/useAssistantWebSocket';
 import { useVoiceRecognition } from './hooks/useVoiceRecognition';
 import { echoDetector } from './voice/EchoDetector';
-import { MessageSquare, Activity, Mic, MicOff, Cpu, Square } from 'lucide-react';
+import { MessageSquare, Activity, Mic, MicOff, Cpu, Square, Send, Minimize2 } from 'lucide-react';
 import { VisualTimerHUD } from './components/VisualTimerHUD';
 import { useActiveTimers } from './hooks/useActiveTimers';
 import { getApiBase, apiPost, stopSpeechAndTask, loadSessionToken } from './api';
 
+type UiMode = 'capsule' | 'popup' | 'hud';
+
 export const App: React.FC = () => {
+  const isElectronShell =
+    typeof window !== 'undefined' && Boolean((window as any).electronAPI?.setUiMode);
+  const [uiMode, setUiMode] = useState<UiMode>(isElectronShell ? 'capsule' : 'hud');
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [mainInput, setMainInput] = useState('');
   const [systemStats, setSystemStats] = useState<{ cpu: number; mem: number; battery: number }>({
@@ -254,9 +261,19 @@ export const App: React.FC = () => {
     [setState]
   );
 
+  const handleAutopilotClick = useCallback(
+    (elementName: string) => {
+      handleSendMessage(`click the "${elementName}" button`, false);
+    },
+    [handleSendMessage]
+  );
+
   const {
     voiceTranscript,
+    audioLevel,
     toggleMicrophone,
+    pttHold,
+    pttRelease,
     onTtsStarted,
     onTtsChunkStarted,
     onTtsFinished,
@@ -271,6 +288,33 @@ export const App: React.FC = () => {
     ttsCooldownTimerRef,
     onStateChange: handleStateChange,
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    document.body.classList.toggle('capsule-shell', isElectronShell && uiMode !== 'hud');
+    const api = (window as any).electronAPI;
+    if (api?.setUiMode) {
+      api.setUiMode(uiMode);
+    }
+  }, [uiMode, isElectronShell]);
+
+  useEffect(() => {
+    if (pendingConfirmation && uiMode === 'capsule') {
+      setUiMode('popup');
+    }
+  }, [pendingConfirmation, uiMode]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && (window as any).electronAPI) {
+      const api = (window as any).electronAPI;
+      api.toggleVoiceMode(() => {
+        toggleMicrophone();
+      });
+      api.onTogglePopup?.(() => {
+        setUiMode((prev) => (prev === 'capsule' ? 'popup' : 'capsule'));
+      });
+    }
+  }, [toggleMicrophone]);
 
   useEffect(() => {
     ttsVoiceCallbacksRef.current = {
@@ -331,6 +375,143 @@ export const App: React.FC = () => {
     }
   };
 
+  if (uiMode !== 'hud') {
+    const recentMessages = messages.slice(-16);
+    return (
+      <div className="w-screen h-screen flex flex-col items-center justify-end p-2 bg-transparent select-none overflow-hidden font-sans">
+        {uiMode === 'popup' && (
+          <div className="w-[424px] flex-1 min-h-0 mb-2.5 rounded-2xl bg-slate-950/92 backdrop-blur-2xl border border-cyan-500/25 shadow-[0_16px_48px_rgba(0,0,0,0.8),0_0_24px_rgba(6,182,212,0.12)] flex flex-col overflow-hidden">
+            {/* Compact Popup Header */}
+            <div className="app-drag flex items-center justify-between px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-900/50">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-mono font-bold tracking-wider text-cyan-400">FRIDAY</span>
+                <span className="text-[10px] font-mono text-slate-400">
+                  CPU {systemStats.cpu}% · RAM {systemStats.mem}%
+                </span>
+              </div>
+              <div className="app-no-drag flex items-center gap-1.5">
+                <ModelSelector
+                  currentModel={currentModel}
+                  availableModels={availableModels}
+                  onSelectModel={selectModel}
+                  onRefreshModels={refreshModels}
+                />
+                <button
+                  type="button"
+                  onClick={() => setUiMode('capsule')}
+                  title="Collapse to Capsule"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Workstation Preset Quick Pills */}
+            <div className="flex items-center gap-1.5 px-3.5 py-1.5 border-b border-slate-800/60 bg-slate-900/25 overflow-x-auto">
+              <span className="text-[10px] font-mono text-slate-500 shrink-0">Presets:</span>
+              {(['coding', 'research', 'focus'] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleSendMessage(`arrange workspace ${preset}`, false)}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors capitalize shrink-0"
+                >
+                  {preset}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => handleSendMessage('list my projects', false)}
+                className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900/90 border border-slate-800 text-cyan-400/90 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors shrink-0"
+              >
+                D:\Projects
+              </button>
+            </div>
+
+            {/* Active Timers */}
+            {timers.length > 0 && (
+              <div className="px-3 pt-2">
+                <VisualTimerHUD
+                  timers={timers}
+                  onCancel={cancelTimer}
+                  onPause={pauseTimer}
+                  onResume={resumeTimer}
+                  onDismiss={dismissTimer}
+                  onAddOneMinute={addOneMinute}
+                />
+              </div>
+            )}
+
+            {/* Compact Conversation Feed */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-2.5">
+              {recentMessages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[88%] px-3 py-2 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                      msg.role === 'user'
+                        ? 'bg-cyan-500/15 border border-cyan-500/30 text-cyan-50'
+                        : 'bg-slate-900/90 border border-slate-800 text-slate-200'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Popup Input Bar */}
+            <form
+              onSubmit={handleMainInputSubmit}
+              className="flex items-center gap-2 px-3 py-2.5 border-t border-slate-800/80 bg-slate-900/40"
+            >
+              <input
+                type="text"
+                value={mainInput}
+                onChange={(e) => setMainInput(e.target.value)}
+                placeholder="Ask FRIDAY..."
+                className="flex-1 bg-slate-900/90 border border-slate-800 focus:border-cyan-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!mainInput.trim()}
+                className="p-2 rounded-xl bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors"
+                title="Send"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </div>
+        )}
+
+        <CapsuleBar
+          state={state}
+          isVoiceActive={isVoiceActive}
+          audioLevel={audioLevel}
+          transcript={voiceTranscript}
+          isPopupOpen={uiMode === 'popup'}
+          onToggleMic={toggleMicrophone}
+          onPttHold={pttHold}
+          onPttRelease={pttRelease}
+          onStop={handleStop}
+          onTogglePopup={() => setUiMode((m) => (m === 'capsule' ? 'popup' : 'capsule'))}
+          onOpenHud={() => setUiMode('hud')}
+        />
+
+        <ConfirmActionModal
+          pending={pendingConfirmation}
+          onConfirm={handleConfirmAction}
+          onCancel={handleCancelAction}
+        />
+        <ErrorToast message={errorMessage} onDismiss={() => setErrorMessage(null)} />
+        <GuideOverlay onAutopilotClick={handleAutopilotClick} />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen w-full flex flex-col items-center justify-between p-4 sm:p-6 bg-slate-950/95 relative select-none overflow-hidden font-sans">
       {/* 3D Holographic Globe Component */}
@@ -377,12 +558,25 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <ModelSelector
-          currentModel={currentModel}
-          availableModels={availableModels}
-          onSelectModel={selectModel}
-          onRefreshModels={refreshModels}
-        />
+        <div className="flex items-center gap-2">
+          {isElectronShell && (
+            <button
+              type="button"
+              onClick={() => setUiMode('capsule')}
+              title="Collapse to Floating Capsule"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-panel border border-cyan-500/30 text-[11px] font-mono text-cyan-300 hover:bg-cyan-500/15 transition-colors"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>Capsule</span>
+            </button>
+          )}
+          <ModelSelector
+            currentModel={currentModel}
+            availableModels={availableModels}
+            onSelectModel={selectModel}
+            onRefreshModels={refreshModels}
+          />
+        </div>
       </div>
 
       {/* Center Subtitle & Live Transcript Box */}
@@ -422,7 +616,11 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={toggleMicrophone}
-            title={isVoiceActive ? 'Mute Voice' : 'Activate Voice Mode'}
+            onMouseDown={() => pttHold()}
+            onMouseUp={() => pttRelease()}
+            onTouchStart={() => pttHold()}
+            onTouchEnd={() => pttRelease()}
+            title={isVoiceActive ? 'Mute Voice (or hold to Push-to-Talk)' : 'Activate Voice Mode (or hold to Push-to-Talk)'}
             className={`p-2 rounded-xl border transition-all ${
               isVoiceActive
                 ? 'bg-rose-500/20 border-rose-500 text-rose-400 animate-pulse'
@@ -489,6 +687,9 @@ export const App: React.FC = () => {
 
       {/* Transient error surface */}
       <ErrorToast message={errorMessage} onDismiss={() => setErrorMessage(null)} />
+
+      {/* Visual Co-Pilot Spotlight & Guidance Overlay */}
+      <GuideOverlay onAutopilotClick={handleAutopilotClick} />
     </div>
   );
 };

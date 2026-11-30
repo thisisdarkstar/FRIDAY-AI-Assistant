@@ -248,6 +248,65 @@ def get_mouse_position() -> Dict[str, Any]:
 
 # --- Keyboard & Text Automation ---
 
+def _win32_send_unicode_text(text: str) -> bool:
+    """Type Unicode text directly via Win32 SendInput without triggering mouse-corner failsafe."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        INPUT_KEYBOARD = 1
+        KEYEVENTF_UNICODE = 0x0004
+        KEYEVENTF_KEYUP = 0x0002
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _INPUTunion(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("union", _INPUTunion)]
+
+        user32 = ctypes.windll.user32
+        inputs = []
+        for ch in text:
+            code = ord(ch)
+            if code == 10:  # '\n' -> VK_RETURN
+                vk_enter = 0x0D
+                inputs.append(INPUT(type=INPUT_KEYBOARD, union=_INPUTunion(ki=KEYBDINPUT(wVk=vk_enter, wScan=0, dwFlags=0, time=0, dwExtraInfo=0))))
+                inputs.append(INPUT(type=INPUT_KEYBOARD, union=_INPUTunion(ki=KEYBDINPUT(wVk=vk_enter, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0))))
+            else:
+                inputs.append(INPUT(type=INPUT_KEYBOARD, union=_INPUTunion(ki=KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0))))
+                inputs.append(INPUT(type=INPUT_KEYBOARD, union=_INPUTunion(ki=KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0))))
+
+        if not inputs:
+            return True
+        arr = (INPUT * len(inputs))(*inputs)
+        sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        return sent == len(inputs)
+    except Exception as e:
+        logger.debug(f"Win32 SendInput fallback to PyAutoGUI: {e}")
+        return False
+
+
 def type_text(
     text: Optional[str] = None,
     press_enter: bool = False,
@@ -273,19 +332,29 @@ def type_text(
             }
 
         use_clip = use_clipboard or len(val) > 25 or "\n" in val or "\t" in val or any(ord(c) > 127 for c in val)
-        if use_clip:
-            # Fast clipboard paste for Unicode / multi-line / large text (preserves indents and special chars)
-            pyperclip.copy(val)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.05)
+        if not use_clip and _win32_send_unicode_text(val):
             if press_enter or kwargs.get("enter"):
-                pyautogui.press("enter")
-            msg = f"Pasted text ({len(val)} chars) into '{active_win.title}'"
-        else:
-            pyautogui.write(val, interval=0.01)
-            if press_enter or kwargs.get("enter"):
-                pyautogui.press("enter")
+                _win32_send_unicode_text("\n")
             msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
+        else:
+            prev_failsafe = pyautogui.FAILSAFE
+            pyautogui.FAILSAFE = False
+            try:
+                if use_clip:
+                    # Fast clipboard paste for Unicode / multi-line / large text (preserves indents and special chars)
+                    pyperclip.copy(val)
+                    pyautogui.hotkey("ctrl", "v")
+                    time.sleep(0.05)
+                    if press_enter or kwargs.get("enter"):
+                        pyautogui.press("enter")
+                    msg = f"Pasted text ({len(val)} chars) into '{active_win.title}'"
+                else:
+                    pyautogui.write(val, interval=0.01)
+                    if press_enter or kwargs.get("enter"):
+                        pyautogui.press("enter")
+                    msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
+            finally:
+                pyautogui.FAILSAFE = prev_failsafe
 
         return {
             "success": True,

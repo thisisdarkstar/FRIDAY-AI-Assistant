@@ -334,6 +334,20 @@ def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_f
                     win_title = existing_win.title
                     logger.info(f"App '{clean_name}' is already running with window '{win_title}'. Bringing to foreground.")
                     focus_window(kw)
+                    if kwargs.get("new_tab") and clean_name == "notepad":
+                        try:
+                            import pyautogui
+                            time.sleep(0.15)
+                            prev_fs = pyautogui.FAILSAFE
+                            pyautogui.FAILSAFE = False
+                            try:
+                                pyautogui.hotkey("ctrl", "n")
+                            finally:
+                                pyautogui.FAILSAFE = prev_fs
+                            time.sleep(0.2)
+                            logger.info("Opened a fresh tab in Notepad (Ctrl+N) to preserve existing tabs.")
+                        except Exception as tab_err:
+                            logger.debug(f"Notepad new tab note: {tab_err}")
                     return {
                         "success": True,
                         "message": f"Switched to existing '{win_title}' window",
@@ -1492,7 +1506,7 @@ def save_workspace_profile(profile_name: str, description: Optional[str] = None)
             if not w.title or not w.visible or w.width < 100 or w.height < 100:
                 continue
 
-            if w.title in ("Program Manager", "Settings", "Windows Input Experience"):
+            if w.title in ("Program Manager", "Settings", "Windows Input Experience", "FRIDAY AI Assistant"):
                 continue
 
             cx = w.left + w.width // 2
@@ -1693,7 +1707,7 @@ def arrange_workspace_preset(preset_name: str) -> Dict[str, Any]:
                 snap_window(title_keyword=active.title, position="center", monitor_index=primary_mon_idx)
                 arranged.append(f"Active App ({active.title}) -> Centered Focus")
                 for w in open_wins:
-                    if w != active and not w.isMinimized:
+                    if w != active and not w.isMinimized and "FRIDAY AI Assistant" not in (w.title or ""):
                         try:
                             w.minimize()
                         except Exception:
@@ -1714,6 +1728,17 @@ def arrange_workspace_preset(preset_name: str) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Error arranging workspace preset '{preset_name}': {e}")
         return {"success": False, "error": str(e)}
+
+
+def delete_workspace_profile(profile_name: str) -> Dict[str, Any]:
+    """Delete a saved custom workspace layout profile from SQLite memory store."""
+    clean_name = str(profile_name or "").strip()
+    if not clean_name:
+        return {"success": False, "error": "Profile name cannot be empty."}
+    deleted = memory_store.delete_workspace_profile(clean_name)
+    if deleted:
+        return {"success": True, "message": f"Deleted workspace profile '{clean_name}'."}
+    return {"success": False, "error": f"Workspace profile '{clean_name}' not found."}
 
 
 def list_workspace_profiles() -> Dict[str, Any]:
@@ -2084,6 +2109,17 @@ def register_app_tools(bridge: Any) -> None:
         description="List all available workspace presets and user-saved custom profiles",
         input_schema={"type": "object", "properties": {}},
         handler=list_workspace_profiles,
+        server_name="apps"
+    )
+    bridge.register_manual_tool(
+        name="delete_workspace_profile",
+        description="Delete a saved custom workspace layout profile by name",
+        input_schema={
+            "type": "object",
+            "properties": {"profile_name": {"type": "string", "description": "Name of the saved profile to delete"}},
+            "required": ["profile_name"]
+        },
+        handler=delete_workspace_profile,
         server_name="apps"
     )
     bridge.register_manual_tool(

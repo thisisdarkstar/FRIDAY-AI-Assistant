@@ -16,11 +16,13 @@ interface VoiceSelectorProps {
   onSelectVoice?: (voiceId: string) => void;
 }
 
-const getApiBase = () => {
-  if (window.location.port === '5173' || window.location.port === '5174') {
+const getApiBase = (): string => {
+  if (typeof window === 'undefined' || !window.location) return 'http://127.0.0.1:9999';
+  const origin = window.location.origin;
+  if (!origin || origin === 'null' || origin.startsWith('file:') || window.location.protocol === 'file:' || window.location.port === '5173' || window.location.port === '5174') {
     return 'http://127.0.0.1:9999';
   }
-  return window.location.origin || 'http://127.0.0.1:9999';
+  return origin;
 };
 
 export const VoiceSelector: React.FC<VoiceSelectorProps> = ({

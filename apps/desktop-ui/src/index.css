@@ -9,6 +9,18 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     overflow: hidden;
   }
+
+  body.capsule-shell {
+    background-color: transparent !important;
+  }
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
 }
 
 /* Glassmorphism & Cyber Hologram Styles */

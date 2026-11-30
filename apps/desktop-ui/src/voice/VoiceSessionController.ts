@@ -1,11 +1,13 @@
 import { VoiceSession, VoiceState } from './types';
 import { echoDetector } from './EchoDetector';
-import { stopSpeechAndTask } from '../api';
+import { stopSpeechAndTask, loadSessionToken } from '../api';
+import { createPcmAudioPipeline, pcmToWav, AudioPipelineHandle } from './PcmAudioWorklet';
 
 export interface VoiceSessionControllerOptions {
   onStateChange: (state: VoiceState) => void;
   onVoiceCommand: (text: string) => void;
   onTranscriptChange: (transcript: string) => void;
+  onAudioLevel?: (level: number) => void;
   getApiBase: () => string;
 }
 
@@ -30,6 +32,14 @@ export class VoiceSessionController {
   private lastWakeTime: number = 0;
   private wakeTtlMs: number = 12000; // 12 seconds conversational dialogue window
 
+  // Ultra-Fast AudioWorklet 16kHz PCM streaming pipeline
+  private pcmPipeline: AudioPipelineHandle | null = null;
+  private pcmAudioChunks: Uint8Array[] = [];
+  private isLocalRecording: boolean = false;
+  private isSpeakingLocally: boolean = false;
+  private isPttHeld: boolean = false;
+  private lastSpeechTime: number = 0;
+
   constructor(options: VoiceSessionControllerOptions) {
     this.options = options;
   }
@@ -47,8 +57,9 @@ export class VoiceSessionController {
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      console.warn('[VoiceSessionController] SpeechRecognition API not available in this browser.');
-      return false;
+      console.info('[VoiceSessionController] SpeechRecognition API not available; initializing Local Whisper fallback.');
+      this.startLocalWhisper();
+      return true;
     }
 
     const recognizer = new SpeechRecognition();
@@ -94,8 +105,9 @@ export class VoiceSessionController {
       if (errCode === 'not-allowed') {
         alert('Microphone permission denied. Please allow microphone access in your browser address bar.');
         this.setVoiceActive(false);
-      } else if (errCode === 'no-speech') {
-        // Normal silence timeout, safely handled by onend auto-restart
+      } else if (errCode === 'network' || errCode === 'audio-capture' || errCode === 'service-not-allowed') {
+        console.info('[VoiceSessionController] WebSpeech network error; switching to Local Whisper audio recorder...');
+        this.startLocalWhisper();
       }
     };
 
@@ -200,11 +212,12 @@ export class VoiceSessionController {
           console.warn('[VoiceSessionController] start error:', e);
         }
       }
-      // Start in STANDBY (sleeping), awaiting wake word
-      this.setAwake(false);
-      this.updateState('IDLE');
+      // User explicitly enabled microphone -> immediately active listening!
+      this.setAwake(true);
+      this.updateState('LISTENING');
     } else {
       this.setAwake(false);
+      this.stopLocalWhisper();
       if (this.silenceTimer) {
         clearTimeout(this.silenceTimer);
         this.silenceTimer = null;
@@ -292,7 +305,7 @@ export class VoiceSessionController {
    * Continuous STT Handler:
    * Handles user speech concurrently while TTS or agent tasks are running.
    */
-  private handleIncomingSpeech(text: string, isFinal: boolean): void {
+  private handleIncomingSpeech(text: string, isFinal: boolean, fromPtt: boolean = false): void {
     const cleanLower = text.toLowerCase().trim();
 
     // 1. Fast Stop Phrase Handling (Immediate Hard Stop / Queue & Task Purge)
@@ -413,16 +426,17 @@ export class VoiceSessionController {
       // WAKE WORD DETECTED: Awaken FRIDAY and show live transcript
       this.setAwake(true);
       this.options.onTranscriptChange(text);
-    } else if (isWithinActiveWindow) {
-      // ALREADY AWAKE: User conversing naturally in active follow-up window
+    } else if (isWithinActiveWindow || fromPtt) {
+      // ALREADY AWAKE or explicit Push-to-Talk: process natural follow-up speech
+      this.setAwake(true);
       this.renewWakeWindow();
       this.options.onTranscriptChange(text);
     } else {
-      // ASLEEP & NO WAKE WORD:
-      // STRICT GATE: Ignore utterance completely! Do NOT execute commands.
+      // STANDBY & NO WAKE WORD: strictly ignore utterance!
       if (this.isAwake) {
         this.setAwake(false);
       }
+      this.updateState(this.session.ttsPlaying ? 'SPEAKING' : 'IDLE');
       if (text.length > 2) {
         this.options.onTranscriptChange('Say "Hey Friday" to wake...');
         if (this.silenceTimer) {
@@ -578,8 +592,179 @@ export class VoiceSessionController {
     return clean;
   }
 
+  public async startLocalWhisper(): Promise<void> {
+    if (this.isLocalRecording) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+
+      this.isLocalRecording = true;
+      const RMS_THRESHOLD = 0.032; // Continuous voice activity threshold (filters ambient hum/clicks)
+      const SILENCE_MS = 950;      // Allow natural pauses between multi-intent clauses ("open notepad... and type hello")
+      const PRE_ROLL_MAX = 3;      // Keep ~350ms lookback so initial syllables ("Fri-day") are never clipped
+      let speechFrames = 0;
+      let preRollChunks: Uint8Array[] = [];
+
+      this.pcmPipeline = await createPcmAudioPipeline(stream, (pcm16Chunk, level) => {
+        if (!this.session.listening || !this.isMounted) return;
+        this.options.onAudioLevel?.(level);
+
+        const now = Date.now();
+
+        // 1. Push-To-Talk Mode: capture every chunk unconditionally while hotkey is held
+        if (this.isPttHeld) {
+          this.pcmAudioChunks.push(pcm16Chunk);
+          return;
+        }
+
+        // 2. Continuous Hands-Free Mode: Real-time RMS speech detection with pre-roll
+        if (level > RMS_THRESHOLD) {
+          speechFrames += 1;
+          this.lastSpeechTime = now;
+          if (!this.isSpeakingLocally && speechFrames >= 2) {
+            this.isSpeakingLocally = true;
+            this.pcmAudioChunks = [...preRollChunks];
+            preRollChunks = [];
+            this.options.onTranscriptChange('Listening...');
+            this.updateState('LISTENING');
+          }
+          if (this.isSpeakingLocally) {
+            this.pcmAudioChunks.push(pcm16Chunk);
+          } else {
+            preRollChunks.push(pcm16Chunk);
+            if (preRollChunks.length > PRE_ROLL_MAX) preRollChunks.shift();
+          }
+        } else {
+          speechFrames = 0;
+          if (this.isSpeakingLocally) {
+            this.pcmAudioChunks.push(pcm16Chunk);
+            if (now - this.lastSpeechTime > SILENCE_MS) {
+              this.isSpeakingLocally = false;
+              preRollChunks = [];
+              this.sendPcmChunksToBackend();
+            }
+          } else {
+            preRollChunks.push(pcm16Chunk);
+            if (preRollChunks.length > PRE_ROLL_MAX) preRollChunks.shift();
+          }
+        }
+      });
+
+      console.log('[VoiceSessionController] Ultra-Fast 16kHz PCM AudioWorklet online.');
+    } catch (err) {
+      console.warn('[VoiceSessionController] Could not start PCM Audio Pipeline:', err);
+      this.isLocalRecording = false;
+    }
+  }
+
+  /**
+   * Fast in-memory WAV packaging (<0.1ms) and direct transcription dispatch.
+   * Completely avoids MediaRecorder, WebM decoding, and backend ffmpeg subprocesses!
+   */
+  private async sendPcmChunksToBackend(fromPtt: boolean = false): Promise<void> {
+    if (this.pcmAudioChunks.length === 0) return;
+    const chunks = [...this.pcmAudioChunks];
+    this.pcmAudioChunks = [];
+
+    // Filter out accidental clicks/taps (< 0.35s = ~11,200 bytes of 16kHz 16-bit mono)
+    let totalBytes = 0;
+    for (let i = 0; i < chunks.length; i++) totalBytes += chunks[i].byteLength;
+    if (totalBytes < 10000) {
+      this.updateState(this.session.ttsPlaying ? 'SPEAKING' : 'IDLE');
+      return;
+    }
+
+    const wavBlob = pcmToWav(chunks, 16000, 1);
+    this.options.onTranscriptChange('Transcribing voice...');
+    this.updateState('PROCESSING');
+
+    try {
+      let token = await loadSessionToken();
+      const apiBase = this.options.getApiBase();
+      const headers: Record<string, string> = { 'Content-Type': 'audio/wav' };
+      if (token) headers['X-Friday-Token'] = token;
+
+      const url = token
+        ? `${apiBase}/api/voice/transcribe?token=${encodeURIComponent(token)}`
+        : `${apiBase}/api/voice/transcribe`;
+
+      let res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: wavBlob,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        token = await loadSessionToken(true);
+        if (token) headers['X-Friday-Token'] = token;
+        const retryUrl = token
+          ? `${apiBase}/api/voice/transcribe?token=${encodeURIComponent(token)}`
+          : `${apiBase}/api/voice/transcribe`;
+        res = await fetch(retryUrl, { method: 'POST', headers, body: wavBlob });
+      }
+
+      if (res.ok) {
+        const data = await res.json();
+        const transcript = (data.text || data.transcript || '').trim();
+        if (transcript && transcript !== '[speech engine unavailable]') {
+          const cleaned = this.cleanIndianEnglish(transcript);
+          this.options.onTranscriptChange(cleaned);
+          this.handleIncomingSpeech(cleaned, true, fromPtt);
+        } else {
+          this.options.onTranscriptChange('');
+          this.updateState('IDLE');
+        }
+      } else {
+        console.warn('[LocalWhisper] Transcribe HTTP error:', res.status);
+        this.options.onTranscriptChange('');
+        this.updateState('IDLE');
+      }
+    } catch (err) {
+      console.warn('[LocalWhisper] Transcribe error:', err);
+      this.options.onTranscriptChange('');
+      this.updateState('IDLE');
+    }
+  }
+
+  /**
+   * Push-To-Talk Press: Starts accumulating audio immediately with zero latency.
+   */
+  public pttHold(): void {
+    if (!this.session.listening) {
+      this.setVoiceActive(true);
+    }
+    this.isPttHeld = true;
+    this.pcmAudioChunks = [];
+    this.options.onTranscriptChange('Listening (PTT held)...');
+    this.updateState('LISTENING');
+  }
+
+  /**
+   * Push-To-Talk Release: Instantly cuts speech buffer and dispatches to STT (0ms silence wait).
+   */
+  public pttRelease(): void {
+    if (!this.isPttHeld) return;
+    this.isPttHeld = false;
+    this.sendPcmChunksToBackend(true);
+  }
+
+  public stopLocalWhisper(): void {
+    if (this.pcmPipeline) {
+      try {
+        this.pcmPipeline.stop();
+      } catch (_) {}
+      this.pcmPipeline = null;
+    }
+    this.isLocalRecording = false;
+    this.isSpeakingLocally = false;
+    this.isPttHeld = false;
+    this.pcmAudioChunks = [];
+  }
+
   public destroy(): void {
     this.isMounted = false;
+    this.stopLocalWhisper();
     if (this.sleepTimer) {
       clearTimeout(this.sleepTimer);
       this.sleepTimer = null;

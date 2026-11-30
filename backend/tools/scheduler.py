@@ -6,6 +6,7 @@ APScheduler-based persistent reminders, timers, and alarms with Windows toast no
 import json
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -428,6 +429,43 @@ class AssistantScheduler:
         label = meta.get("message") or "Timer"
         return self.cancel_reminder(job_id)
 
+    def cancel_alarm(
+        self,
+        target: Optional[str] = None,
+        alarm_id: Optional[str] = None,
+        label: Optional[str] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        """Cancel an active alarm (or all alarms if target='all')."""
+        jobs = self.scheduler.get_jobs()
+        alarm_jobs = [
+            j for j in jobs
+            if self._job_metadata.get(j.id, {}).get("timer_type") == "alarm"
+        ]
+        if not alarm_jobs:
+            return {"success": False, "message": "No active alarms are currently scheduled."}
+
+        query = (alarm_id or target or label or "").strip().lower()
+        if query == "all":
+            count = len(alarm_jobs)
+            for j in alarm_jobs:
+                self.cancel_reminder(j.id)
+            return {"success": True, "message": f"Cancelled all {count} active alarms."}
+
+        matched = None
+        if query and query not in ("active", "current", "alarm", "this"):
+            for j in alarm_jobs:
+                msg = (self._job_metadata.get(j.id, {}).get("message") or "").lower()
+                if j.id.lower() == query or query in msg:
+                    matched = j
+                    break
+        if matched is None:
+            matched = alarm_jobs[-1]
+
+        msg = self._job_metadata.get(matched.id, {}).get("message", "Alarm")
+        self.cancel_reminder(matched.id)
+        return {"success": True, "message": f"Cancelled alarm: {msg}"}
+
     def pause_timer(self, target: Optional[str] = None) -> Dict[str, Any]:
         """Pause a running timer/alarm countdown."""
         job = self._find_job(target)
@@ -628,6 +666,18 @@ def register_scheduler_tools(bridge: Any) -> None:
             }
         },
         handler=assistant_scheduler.cancel_timer,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="cancel_alarm",
+        description="Cancel a scheduled alarm by label, ID, 'all', or omit to cancel the most recent active alarm.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Optional alarm label, ID, or 'all'"}
+            }
+        },
+        handler=assistant_scheduler.cancel_alarm,
         server_name="scheduler"
     )
     bridge.register_manual_tool(

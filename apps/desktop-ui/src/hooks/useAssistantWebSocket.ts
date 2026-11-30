@@ -208,6 +208,12 @@ export function useAssistantWebSocket({
                   detail: { type: eventType, data: data.data || data },
                 })
               );
+            } else if (eventType === 'guide_target') {
+              window.dispatchEvent(
+                new CustomEvent('friday_guide_target', {
+                  detail: data.data || data,
+                })
+              );
             }
           } catch (err) {
             console.error('[HUD WS] Error processing message:', err);

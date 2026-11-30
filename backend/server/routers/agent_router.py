@@ -29,6 +29,7 @@ class CommandRequest(BaseModel):
     source: Optional[str] = "web"
     stream: Optional[bool] = True
     speak: Optional[bool] = False
+    client_tts: Optional[bool] = False
 
 
 class CustomProviderRequest(BaseModel):
@@ -187,8 +188,9 @@ async def confirm_pending_action(req: ConfirmActionRequest):
 async def get_available_models(url: Optional[str] = None):
     """List available LLM models and currently active provider/model."""
     models_list = [
-        {"id": "friday:latest", "name": "FRIDAY 0.5B Ultimate (Ollama)", "provider": "ollama"},
-        {"id": "friday-vision:latest", "name": "FRIDAY Vision 2B (Ollama)", "provider": "ollama"},
+        {"id": "friday:latest", "name": "FRIDAY (Ollama)", "provider": "ollama"},
+        {"id": "friday-vision:latest", "name": "FRIDAY Vision (Ollama)", "provider": "ollama"},
+        {"id": "gemini-auto", "name": "Gemini Reasoning (Web2API)", "provider": "openai"},
         {"id": "hermes3:latest", "name": "Hermes 3 Llama 3.1 8B (Ollama)", "provider": "ollama"},
         {"id": "hermes3:70b", "name": "Hermes 3 Llama 3.1 70B (Ollama)", "provider": "ollama"},
         {"id": "qwen2.5:7b", "name": "Qwen 2.5 7B (Ollama)", "provider": "ollama"},

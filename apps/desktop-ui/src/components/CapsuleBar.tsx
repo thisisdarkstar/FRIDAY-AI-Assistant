@@ -1,0 +1,180 @@
+import React from 'react';
+import { Mic, MicOff, ChevronUp, ChevronDown, Square, Maximize2 } from 'lucide-react';
+import { AssistantState } from './OrbVisualizer';
+
+interface CapsuleBarProps {
+  state: AssistantState;
+  isVoiceActive: boolean;
+  audioLevel: number;
+  transcript: string;
+  isPopupOpen: boolean;
+  onToggleMic: () => void;
+  onPttHold: () => void;
+  onPttRelease: () => void;
+  onStop: () => void;
+  onTogglePopup: () => void;
+  onOpenHud?: () => void;
+}
+
+const STATE_RING_CLASS: Record<AssistantState, string> = {
+  idle: 'from-cyan-400/80 to-blue-500/80 shadow-[0_0_16px_rgba(34,211,238,0.45)]',
+  listening: 'from-rose-400 to-cyan-400 shadow-[0_0_20px_rgba(244,63,94,0.65)]',
+  thinking: 'from-amber-400 to-cyan-400 shadow-[0_0_18px_rgba(245,158,11,0.6)] animate-spin',
+  speaking: 'from-emerald-400 to-cyan-400 shadow-[0_0_20px_rgba(16,185,129,0.65)]',
+};
+
+const STATE_LABEL: Record<AssistantState, string> = {
+  idle: 'FRIDAY',
+  listening: 'Listening...',
+  thinking: 'Thinking...',
+  speaking: 'Speaking...',
+};
+
+export const CapsuleBar: React.FC<CapsuleBarProps> = ({
+  state,
+  isVoiceActive,
+  audioLevel,
+  transcript,
+  isPopupOpen,
+  onToggleMic,
+  onPttHold,
+  onPttRelease,
+  onStop,
+  onTogglePopup,
+  onOpenHud,
+}) => {
+  const normLevel = Math.min(1, Math.max(0, audioLevel * 12));
+  const statusText = transcript
+    ? transcript
+    : isVoiceActive && state === 'idle'
+    ? 'Listening ("Friday")'
+    : STATE_LABEL[state];
+
+  // 5-bar visual gesture heights
+  const barMultipliers = [0.55, 0.85, 1.0, 0.85, 0.55];
+
+  return (
+    <div className="app-drag flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/30 shadow-[0_12px_36px_rgba(0,0,0,0.75),0_0_20px_rgba(6,182,212,0.18)] select-none">
+      {/* Left: Visual Gesture Orb + Reactive Waveform */}
+      <button
+        type="button"
+        onClick={onTogglePopup}
+        title={isPopupOpen ? 'Collapse to Capsule (Ctrl+Shift+F)' : 'Expand Popup (Ctrl+Shift+F)'}
+        className="app-no-drag relative flex items-center justify-center w-10 h-10 rounded-full shrink-0 group focus:outline-none"
+      >
+        <span
+          className={`absolute inset-0 rounded-full bg-gradient-to-tr opacity-85 transition-transform duration-150 ${STATE_RING_CLASS[state]}`}
+          style={{
+            transform: `scale(${state === 'listening' ? 1 + normLevel * 0.22 : state === 'speaking' ? 1.08 : 1})`,
+          }}
+        />
+        <span className="relative z-10 flex items-center justify-center gap-[2.5px] w-8 h-8 rounded-full bg-slate-950/90 border border-white/10">
+          {barMultipliers.map((mult, idx) => {
+            const heightPx =
+              state === 'listening'
+                ? Math.max(4, Math.round(4 + normLevel * 14 * mult))
+                : state === 'speaking'
+                ? Math.round(6 + 10 * mult)
+                : state === 'thinking'
+                ? 8
+                : Math.round(4 + 3 * mult);
+            return (
+              <span
+                key={idx}
+                className={`w-[2.5px] rounded-full transition-all duration-100 ${
+                  state === 'listening'
+                    ? 'bg-rose-400'
+                    : state === 'speaking'
+                    ? 'bg-emerald-400 audio-bar'
+                    : state === 'thinking'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-cyan-400/80'
+                }`}
+                style={state === 'speaking' ? undefined : { height: `${heightPx}px` }}
+              />
+            );
+          })}
+        </span>
+      </button>
+
+      {/* Center: Status & Live Transcript */}
+      <button
+        type="button"
+        onClick={onTogglePopup}
+        className="app-no-drag flex-1 min-w-0 text-left px-1 focus:outline-none"
+        title="Click to toggle FRIDAY popup"
+      >
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              state === 'listening'
+                ? 'bg-rose-400 animate-ping'
+                : state === 'speaking'
+                ? 'bg-emerald-400 animate-pulse'
+                : state === 'thinking'
+                ? 'bg-amber-400 animate-pulse'
+                : 'bg-cyan-400'
+            }`}
+          />
+          <span className="text-xs font-mono font-medium text-slate-100 truncate">
+            {statusText}
+          </span>
+        </div>
+        <div className="text-[10px] font-mono text-slate-400 truncate">
+          {isPopupOpen ? 'Ctrl+Shift+F to collapse' : 'Alt+Space voice · Click to open'}
+        </div>
+      </button>
+
+      {/* Right: Action Controls */}
+      <div className="app-no-drag flex items-center gap-1.5 shrink-0">
+        {(state === 'speaking' || state === 'thinking') && (
+          <button
+            type="button"
+            onClick={onStop}
+            title="Stop"
+            className="p-2 rounded-full bg-rose-500/20 border border-rose-500/50 text-rose-300 hover:bg-rose-500/30 transition-colors"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onToggleMic}
+          onMouseDown={onPttHold}
+          onMouseUp={onPttRelease}
+          onTouchStart={onPttHold}
+          onTouchEnd={onPttRelease}
+          title={isVoiceActive ? 'Mute Voice (or hold to Push-to-Talk)' : 'Activate Voice (or hold to Push-to-Talk)'}
+          className={`p-2 rounded-full border transition-all ${
+            isVoiceActive
+              ? 'bg-rose-500/25 border-rose-400 text-rose-300 shadow-[0_0_12px_rgba(244,63,94,0.4)]'
+              : 'bg-slate-900/90 border-slate-700 text-slate-300 hover:text-white hover:border-cyan-500/50'
+          }`}
+        >
+          {isVoiceActive ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+        </button>
+
+        {isPopupOpen && onOpenHud && (
+          <button
+            type="button"
+            onClick={onOpenHud}
+            title="Expand to Full HUD"
+            className="p-2 rounded-full bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/50 transition-colors"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onTogglePopup}
+          title={isPopupOpen ? 'Collapse to Capsule' : 'Open Popup'}
+          className="p-2 rounded-full bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/50 transition-colors"
+        >
+          {isPopupOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+    </div>
+  );
+};

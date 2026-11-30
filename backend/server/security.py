@@ -79,6 +79,9 @@ def verify_security_token(request: Request, token: Optional[str] = Security(api_
         logger.warning(f"[Security] Blocked external request from {request.client.host if request.client else 'unknown'}")
         raise HTTPException(status_code=403, detail="Access denied: FRIDAY only accepts local loopback connections.")
 
+    if not token:
+        token = request.headers.get("X-Friday-Token") or request.query_params.get("token")
+
     token_ok = token_is_valid(token)
 
     if is_strict_auth():

@@ -96,6 +96,13 @@ async def _start_background_maintenance():
 
     app.state.maintenance_task = asyncio.create_task(_memory_maintenance_loop())
 
+    # Pre-warm faster-whisper STT in background so the first voice command has zero cold-load lag
+    try:
+        from backend.voice.engine import voice_engine
+        asyncio.get_running_loop().run_in_executor(None, voice_engine._init_stt)
+    except Exception as e:
+        logger.debug(f"STT background pre-warm skipped: {e}")
+
 
 @app.on_event("shutdown")
 async def _stop_background_maintenance():

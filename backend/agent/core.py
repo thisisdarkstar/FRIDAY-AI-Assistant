@@ -90,18 +90,10 @@ class SentenceStreamAccumulator:
 
 
 MODEL_DISPLAY_TO_ID = {
-    "friday 0.5b ultimate (ollama)": "friday:0.5b-ultimate",
     "friday (ollama)": "friday:latest",
     "friday vision (ollama)": "friday-vision:latest",
-    "desktopintent 0.5b (ollama)": "friday:0.5b-ultimate",
-    "llama 3.3 70b (groq)": "llama-3.3-70b-versatile",
-    "qwen 2.5 coder 32b (groq)": "qwen-2.5-coder-32b",
-    "deepseek r1 distill 70b (groq)": "deepseek-r1-distill-llama-70b",
-    "hermes 3 llama 3.1 8b (ollama)": "hermes3:latest",
-    "hermes 3 llama 3.1 70b (ollama)": "hermes3:70b",
-    "qwen 2.5 7b (ollama)": "qwen2.5:7b",
-    "claude 3.5 sonnet (openrouter)": "anthropic/claude-3.5-sonnet",
-    "llama 3.3 70b instruct (openrouter)": "meta-llama/llama-3.3-70b-instruct",
+    "gemini (reasoning)": "gemini-auto",
+    "gemini reasoning (web2api)": "gemini-auto"
 }
 
 
@@ -1149,6 +1141,23 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     return f"Detected {count} active display monitor(s)."
             return "Display monitors checked."
 
+        # 0b. Tools with explicit human-friendly result messages
+        direct_message_tools = {
+            "calculate", "take_note", "list_notes", "search_notes",
+            "open_project_workspace", "create_project_workspace", "list_project_workspaces",
+            "arrange_workspace_preset", "save_workspace_profile", "load_workspace_profile", "delete_workspace_profile",
+            "change_brightness", "increase_brightness", "decrease_brightness",
+            "toggle_night_light", "toggle_bluetooth", "cancel_alarm",
+            "git_quick_commit", "docker_action", "spotify_search", "steam_action", "obs_record",
+        }
+        if any(t in direct_message_tools for t in executed_actions):
+            for s_res in reversed(list((auto_res.get("step_results") or {}).values())):
+                r = s_res.get("result", {}) if isinstance(s_res, dict) else {}
+                if isinstance(r, dict):
+                    msg = r.get("message") or r.get("formatted")
+                    if msg:
+                        return str(msg)
+
         # 1. Close/Terminate actions
         if any(w in goal_lower for w in ("close", "exit", "quit", "kill", "terminate", "shut down")):
             app_target = "the application"
@@ -1237,7 +1246,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         return partial_phrase
 
     async def _execute_reasoning_model(self, prompt: str, history_messages: Optional[List[Dict[str, Any]]] = None) -> str:
-        """Execute complex reasoning queries using cloud (Groq) or local reasoning models."""
+        """Execute complex reasoning queries using cloud (Gemini Web2API / Antigravity agy / Groq) models."""
         reason_messages = [
             {"role": "system", "content": "You are FRIDAY, an advanced AI assistant. Provide a helpful, clear, and concise answer to the user."}
         ]
@@ -1248,7 +1257,50 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         if not reason_messages or reason_messages[-1].get("content") != prompt:
             reason_messages.append({"role": "user", "content": prompt})
 
-        # Try Groq first if key is present
+        # Tier 1: Fast Gemini Web2API container (localhost:8081, ~1.5s latency)
+        reasoning_base = os.getenv("REASONING_API_BASE", "http://localhost:8081/v1").strip()
+        reasoning_key = os.getenv("REASONING_API_KEY", "sk-gemini").strip()
+        reasoning_model = os.getenv("REASONING_MODEL", "gemini-auto").strip()
+
+        if reasoning_base:
+            try:
+                from openai import AsyncOpenAI
+                r_client = AsyncOpenAI(base_url=reasoning_base, api_key=reasoning_key or "sk-gemini", timeout=12.0)
+                res = await r_client.chat.completions.create(
+                    model=reasoning_model,
+                    messages=reason_messages,
+                    max_tokens=2048,
+                )
+                content = res.choices[0].message.content or ""
+                if content.strip():
+                    return content.strip()
+            except Exception as re_err:
+                logger.warning(f"[FridayAgentCore] gemini-web2api call failed ({re_err}), failing over to Antigravity CLI.")
+
+        # Tier 2: Authenticated Antigravity CLI (agy) fallback (Zero-setup, uses Google/DeepMind session)
+        import shutil
+        agy_cmd = shutil.which("agy")
+        if agy_cmd:
+            try:
+                agy_model = os.getenv("AGY_REASONING_MODEL", "gemini-3.8-flash-medium").strip()
+                proc = await asyncio.create_subprocess_exec(
+                    agy_cmd, "--model", agy_model, "-p", prompt,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE
+                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=35.0)
+                if proc.returncode == 0 and stdout:
+                    out_text = stdout.decode("utf-8", errors="ignore").strip()
+                    if out_text:
+                        logger.info(f"[FridayAgentCore] Successfully fulfilled reasoning delegation via Antigravity ({agy_model}).")
+                        return out_text
+                else:
+                    err_msg = stderr.decode("utf-8", errors="ignore").strip() if stderr else ""
+                    logger.warning(f"[FridayAgentCore] Antigravity CLI returned code {proc.returncode}: {err_msg}")
+            except Exception as agy_err:
+                logger.warning(f"[FridayAgentCore] Antigravity CLI fallback failed: {agy_err}")
+
+        # Tier 3: Groq Cloud fallback if key is configured
         if self.groq_api_key and self.groq_api_key != "your_groq_api_key_here":
             try:
                 from groq import AsyncGroq
@@ -1265,8 +1317,9 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             except Exception as ge:
                 logger.warning(f"[FridayAgentCore] Groq reasoning call failed ({ge}), trying local fallback.")
 
-        # Fallback to local Ollama
+        # Tier 4: Fallback to local Ollama
         try:
+            from openai import AsyncOpenAI
             local_client = AsyncOpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
             res = await local_client.chat.completions.create(
                 model="qwen2.5:0.5b",

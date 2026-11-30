@@ -313,9 +313,9 @@ class KokoroTTSEngine:
             except Exception as k_err:
                 logger.warning(f"Kokoro offline fallback failed ({k_err}).")
 
-        # 4. Secondary Offline Resilience Fallback: Windows SAPI (Item 3.3)
+        # 4. Secondary Offline Resilience Fallback: Windows SAPI (Never cache low-quality SAPI audio)
         sapi_samples, sapi_rate = await self._synthesize_offline_sapi(clean_text)
-        return _save_cache(sapi_samples, sapi_rate)
+        return sapi_samples, sapi_rate
 
     def get_cache_stats(self) -> Dict[str, Any]:
         """Return statistics on disk-cached audio snippets."""
