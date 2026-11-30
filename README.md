@@ -32,6 +32,14 @@
 
 **FRIDAY AI 2.0** is a local-first autonomous Windows desktop assistant combining a **frameless floating Electron Capsule & Minimal Popup UI**, an **ultra-low-latency 16kHz AudioWorklet + `faster-whisper` (`small.en`) voice pipeline**, **natural sentence-streaming Edge-TTS / Kokoro-82M speech**, and **`friday:v10-definitive`** neural routing across **233 MCP tools**.
 
+<div align="center">
+
+| Floating Desktop Capsule | Expanded Smoked-Glass Popup |
+| :---: | :---: |
+| <img src="docs/assets/friday-capsule.jpg" alt="FRIDAY Floating Capsule" width="460"/> | <img src="docs/assets/friday-popup.jpg" alt="FRIDAY Minimal Popup" width="340"/> |
+
+</div>
+
 ---
 
 ## 🌟 Core Capabilities

@@ -54,7 +54,7 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
   const barMultipliers = [0.55, 0.85, 1.0, 0.85, 0.55];
 
   return (
-    <div className="app-drag flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full bg-slate-950/90 backdrop-blur-2xl border border-cyan-500/30 shadow-[0_12px_36px_rgba(0,0,0,0.75),0_0_20px_rgba(6,182,212,0.18)] select-none">
+    <div className="app-drag friday-glass-capsule flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full border border-cyan-400/30 select-none">
       {/* Left: Visual Gesture Orb + Reactive Waveform */}
       <button
         type="button"

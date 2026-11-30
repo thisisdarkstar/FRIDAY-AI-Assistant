@@ -380,7 +380,7 @@ export const App: React.FC = () => {
     return (
       <div className="w-screen h-screen flex flex-col items-center justify-end p-2 bg-transparent select-none overflow-hidden font-sans">
         {uiMode === 'popup' && (
-          <div className="w-[424px] flex-1 min-h-0 mb-2.5 rounded-2xl bg-slate-950/92 backdrop-blur-2xl border border-cyan-500/25 shadow-[0_16px_48px_rgba(0,0,0,0.8),0_0_24px_rgba(6,182,212,0.12)] flex flex-col overflow-hidden">
+          <div className="friday-glass-popup w-[424px] flex-1 min-h-0 mb-2.5 rounded-2xl border border-cyan-400/25 flex flex-col overflow-hidden">
             {/* Compact Popup Header */}
             <div className="app-drag flex items-center justify-between px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-900/50">
               <div className="flex items-center gap-2">
