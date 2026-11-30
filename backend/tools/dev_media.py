@@ -117,6 +117,98 @@ def obs_record(action: str = "toggle", **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def hue_lights(state: Optional[str] = None, color: Optional[str] = None, room: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """Control Philips Hue smart lights if HUE_BRIDGE_IP and HUE_API_KEY are configured."""
+    bridge_ip = os.getenv("HUE_BRIDGE_IP", "").strip()
+    api_key = os.getenv("HUE_API_KEY", "").strip()
+    if not bridge_ip or not api_key:
+        return {
+            "success": False,
+            "error": "Philips Hue is not configured. Set HUE_BRIDGE_IP and HUE_API_KEY in .env.",
+        }
+    try:
+        import requests
+        payload: Dict[str, Any] = {}
+        if state is not None:
+            s = str(state).strip().lower()
+            payload["on"] = s in ("on", "true", "1", "enable")
+        if color:
+            color_hue_map = {
+                "red": 0, "orange": 5000, "yellow": 12750, "green": 25500,
+                "cyan": 35000, "blue": 46920, "purple": 52000, "pink": 56100, "white": 34000,
+            }
+            c_low = str(color).strip().lower()
+            if c_low in color_hue_map:
+                payload["hue"] = color_hue_map[c_low]
+                payload["sat"] = 0 if c_low == "white" else 254
+        if not payload:
+            payload = {"on": True}
+        url = f"http://{bridge_ip}/api/{api_key}/groups/0/action"
+        res = requests.put(url, json=payload, timeout=5)
+        if res.ok:
+            return {"success": True, "message": f"Updated Hue lights ({room or 'all'}): {payload}"}
+        return {"success": False, "error": f"Hue Bridge returned HTTP {res.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def notion_create_task(title: str = "", priority: str = "medium", **kwargs) -> Dict[str, Any]:
+    """Create a task in Notion if NOTION_API_KEY and NOTION_DATABASE_ID are configured."""
+    task_title = (title or kwargs.get("name") or "").strip()
+    if not task_title:
+        return {"success": False, "error": "Task title is required."}
+    api_key = os.getenv("NOTION_API_KEY", "").strip()
+    db_id = os.getenv("NOTION_DATABASE_ID", "").strip()
+    if not api_key or not db_id:
+        return {
+            "success": False,
+            "error": "Notion is not configured. Set NOTION_API_KEY and NOTION_DATABASE_ID in .env.",
+        }
+    try:
+        import requests
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Notion-Version": "2022-06-28",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "parent": {"database_id": db_id},
+            "properties": {
+                "Name": {"title": [{"text": {"content": task_title}}]},
+            },
+        }
+        res = requests.post("https://api.notion.com/v1/pages", headers=headers, json=payload, timeout=8)
+        if res.ok:
+            return {"success": True, "title": task_title, "priority": priority, "message": f"Created Notion task '{task_title}' ({priority})."}
+        return {"success": False, "error": f"Notion API error ({res.status_code}): {res.text[:160]}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def slack_dm(recipient: str = "", text: str = "", **kwargs) -> Dict[str, Any]:
+    """Send a Slack message if SLACK_BOT_TOKEN is configured."""
+    rec = (recipient or kwargs.get("user") or kwargs.get("channel") or "").strip()
+    msg = (text or kwargs.get("message") or "").strip()
+    if not rec or not msg:
+        return {"success": False, "error": "Both recipient and text are required for slack_dm."}
+    token = os.getenv("SLACK_BOT_TOKEN", "").strip()
+    if not token:
+        return {
+            "success": False,
+            "error": "Slack is not configured. Set SLACK_BOT_TOKEN in .env.",
+        }
+    try:
+        import requests
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        res = requests.post("https://slack.com/api/chat.postMessage", headers=headers, json={"channel": rec, "text": msg}, timeout=8)
+        data = res.json() if res.ok else {}
+        if data.get("ok"):
+            return {"success": True, "recipient": rec, "message": f"Sent Slack message to {rec}."}
+        return {"success": False, "error": data.get("error") or f"Slack HTTP {res.status_code}"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
 def register_dev_media_tools(bridge: MCPBridge) -> None:
     """Register local developer & media tools with the MCP bridge."""
     bridge.register_manual_tool(
@@ -180,4 +272,46 @@ def register_dev_media_tools(bridge: MCPBridge) -> None:
         },
         handler=obs_record,
         server_name="media",
+    )
+    bridge.register_manual_tool(
+        name="hue_lights",
+        description="Control Philips Hue smart lights (state, color, room)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "state": {"type": "string"},
+                "color": {"type": "string"},
+                "room": {"type": "string"},
+            },
+        },
+        handler=hue_lights,
+        server_name="integrations",
+    )
+    bridge.register_manual_tool(
+        name="notion_create_task",
+        description="Create a task in Notion database",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "priority": {"type": "string", "default": "medium"},
+            },
+            "required": ["title"],
+        },
+        handler=notion_create_task,
+        server_name="integrations",
+    )
+    bridge.register_manual_tool(
+        name="slack_dm",
+        description="Send a direct message or channel message via Slack",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "recipient": {"type": "string"},
+                "text": {"type": "string"},
+            },
+            "required": ["recipient", "text"],
+        },
+        handler=slack_dm,
+        server_name="integrations",
     )

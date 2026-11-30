@@ -50,14 +50,16 @@ class WindowsProbe:
 
         try:
             logger.info("[WindowsProbe] Spawning persistent Windows probe sidecar...")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             self._process = subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PROBE_SCRIPT_PATH],
+                ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", PROBE_SCRIPT_PATH],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
-                bufsize=1
+                bufsize=1,
+                creationflags=flags,
             )
             # Read initial 'ready' handshake
             ready_line = self._process.stdout.readline()

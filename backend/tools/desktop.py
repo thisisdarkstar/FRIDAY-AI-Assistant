@@ -83,12 +83,14 @@ def change_volume(delta: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-def mute_volume() -> Dict[str, Any]:
-    """Mute system master audio."""
+def mute_volume(mute: Optional[bool] = None, **kwargs) -> Dict[str, Any]:
+    """Mute (or unmute if mute=False) system master audio."""
     try:
+        should_mute = True if mute is None else bool(mute)
         volume = _get_volume_interface()
-        volume.SetMute(True, None)
-        return {"success": True, "message": "Audio muted", "is_muted": True}
+        volume.SetMute(should_mute, None)
+        state_word = "muted" if should_mute else "unmuted"
+        return {"success": True, "message": f"Audio {state_word}", "is_muted": should_mute}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -281,8 +283,15 @@ def restart_system(delay_seconds: int = 0, force: bool = False, confirmed: bool 
         return {"success": False, "error": str(e)}
 
 
-def sleep_system() -> Dict[str, Any]:
-    """Put the computer to sleep / suspend state."""
+def sleep_system(confirmed: bool = False) -> Dict[str, Any]:
+    """Put the computer to sleep / suspend state. Requires confirmed=True."""
+    if not confirmed:
+        return {
+            "success": False,
+            "requires_confirmation": True,
+            "action": "sleep",
+            "message": "CRITICAL ACTION: System sleep requires explicit user confirmation. Ask the user: 'Are you sure you want to put the computer to sleep?' and only execute when the user confirms."
+        }
     try:
         subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
         return {"success": True, "message": "System entering sleep mode"}
@@ -759,8 +768,13 @@ def register_desktop_tools(bridge: Any) -> None:
     )
     bridge.register_manual_tool(
         name="sleep_system",
-        description="Put the computer into sleep / suspend mode",
-        input_schema={"type": "object", "properties": {}},
+        description="Put the computer into sleep / suspend mode. REQUIRES confirmed=True (ask user for confirmation first)",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "confirmed": {"type": "boolean", "default": False, "description": "Set to True ONLY after user gives explicit confirmation"}
+            }
+        },
         handler=sleep_system,
         server_name="system"
     )

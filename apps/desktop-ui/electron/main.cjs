@@ -5,7 +5,8 @@
  * into a minimal popup card or full HUD on toggle.
  */
 
-const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, session } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, session, nativeImage } = require('electron');
+const { exec } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
@@ -83,6 +84,7 @@ function createWindow() {
     skipTaskbar: true,
     alwaysOnTop: true,
     backgroundColor: '#00000000',
+    icon: path.join(__dirname, 'friday.ico'),
     title: 'FRIDAY AI Assistant',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -121,9 +123,9 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   });
 
-  // Global Voice Toggle (Alt+Space)
+  // Global Voice Toggle (Ctrl+Shift+Space — avoids Alt+Space collisions)
   try {
-    globalShortcut.register('Alt+Space', () => {
+    globalShortcut.register('CommandOrControl+Shift+Space', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (!mainWindow.isVisible()) mainWindow.show();
         mainWindow.focus();
@@ -131,7 +133,7 @@ function createWindow() {
       }
     });
   } catch (err) {
-    console.debug('Global Alt+Space shortcut note:', err.message);
+    console.debug('Global Ctrl+Shift+Space shortcut note:', err.message);
   }
 
   // Global Capsule/Popup Toggle (Ctrl+Shift+F)
@@ -148,14 +150,45 @@ function createWindow() {
   }
 }
 
+function quitFridayAll() {
+  const backendPid = process.env.FRIDAY_BACKEND_PID;
+  if (backendPid && /^\d+$/.test(backendPid)) {
+    try {
+      if (process.platform === 'win32') {
+        exec(`taskkill /PID ${backendPid} /T /F`, () => {});
+      } else {
+        process.kill(Number(backendPid), 'SIGTERM');
+      }
+    } catch (_) {}
+  }
+  app.quit();
+}
+
 function createTray() {
   try {
-    const iconPath = path.join(__dirname, '..', 'public', 'vite.svg');
-    if (!fs.existsSync(iconPath)) return;
-    tray = new Tray(iconPath);
+    const iconPath = path.join(__dirname, 'tray-icon.png');
+    if (!fs.existsSync(iconPath)) {
+      console.warn('Tray icon not found at:', iconPath);
+      return;
+    }
+    const icon = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
+    tray = new Tray(icon);
     const contextMenu = Menu.buildFromTemplate([
       { label: 'FRIDAY AI Assistant', enabled: false },
       { type: 'separator' },
+      {
+        label: 'Show / Hide Capsule',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isVisible()) {
+              mainWindow.hide();
+            } else {
+              mainWindow.show();
+              mainWindow.focus();
+            }
+          }
+        },
+      },
       {
         label: 'Toggle Popup (Ctrl+Shift+F)',
         click: () => {
@@ -167,7 +200,7 @@ function createTray() {
         },
       },
       {
-        label: 'Toggle Voice (Alt+Space)',
+        label: 'Toggle Voice (Ctrl+Shift+Space)',
         click: () => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             if (!mainWindow.isVisible()) mainWindow.show();
@@ -176,11 +209,19 @@ function createTray() {
           }
         },
       },
+      {
+        label: 'Reload UI',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.loadURL(BACKEND_URL).catch(() => {});
+          }
+        },
+      },
       { type: 'separator' },
       {
-        label: 'Quit',
+        label: 'Quit FRIDAY',
         click: () => {
-          app.quit();
+          quitFridayAll();
         },
       },
     ]);
@@ -188,11 +229,11 @@ function createTray() {
     tray.setContextMenu(contextMenu);
     tray.on('click', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isVisible()) {
-          mainWindow.webContents.send('toggle-popup');
-        } else {
+        if (!mainWindow.isVisible()) {
           mainWindow.show();
           mainWindow.focus();
+        } else {
+          mainWindow.webContents.send('toggle-popup');
         }
       }
     });

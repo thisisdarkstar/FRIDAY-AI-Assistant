@@ -121,7 +121,7 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
           </span>
         </div>
         <div className="text-[10px] font-mono text-slate-400 truncate">
-          {isPopupOpen ? 'Ctrl+Shift+F to collapse' : 'Alt+Space voice · Click to open'}
+          {isPopupOpen ? 'Ctrl+Shift+F to collapse' : 'Ctrl+Shift+Space voice · Click to open'}
         </div>
       </button>
 

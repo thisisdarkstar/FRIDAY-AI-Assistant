@@ -27,6 +27,7 @@ class SafetyPolicyEngine:
     DANGEROUS_ACTIONS = {
         "shutdown_system": "System Shutdown",
         "restart_system": "System Restart",
+        "sleep_system": "System Sleep / Suspend",
         "hibernate_system": "System Hibernate",
         "delete_file": "Permanent File Deletion",
         "delete_directory": "Directory Deletion",

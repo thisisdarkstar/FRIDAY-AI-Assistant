@@ -7,6 +7,20 @@ Supports:
   -u : Desktop GUI Mode
 """
 
+import os
+import sys
+
+# Under pythonw.exe (silent GUI launcher), sys.stdout/sys.stderr are None.
+# Redirect them so print() and uvicorn's logging/isatty() checks never crash.
+if sys.stdout is None or sys.stderr is None:
+    _log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+    os.makedirs(_log_dir, exist_ok=True)
+    _silent_stream = open(os.path.join(_log_dir, "launcher.log"), "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = _silent_stream
+    if sys.stderr is None:
+        sys.stderr = _silent_stream
+
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -33,6 +47,58 @@ ensure_interactive_desktop()
 # Setup logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("FRIDAY")
+
+
+def ensure_ollama_running(base_url: str = "http://127.0.0.1:11434", timeout_s: float = 8.0) -> bool:
+    """Ensure local Ollama server is running before starting FRIDAY; auto-start 'ollama serve' if down."""
+    import shutil
+    import subprocess
+    import urllib.request
+
+    provider = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+    if provider and "ollama" not in provider:
+        return True
+
+    tags_url = f"{base_url.rstrip('/')}/api/tags"
+
+    def _is_up() -> bool:
+        try:
+            with urllib.request.urlopen(tags_url, timeout=1.5) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    if _is_up():
+        logger.info("[Startup] Ollama engine verified online.")
+        return True
+
+    logger.warning("[Startup] Ollama is not running. Attempting to start 'ollama serve'...")
+    ollama_bin = shutil.which("ollama") or os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+    if not ollama_bin or not os.path.exists(ollama_bin):
+        logger.error("[Startup] Ollama executable not found. Please install or start Ollama manually.")
+        return False
+
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        subprocess.Popen(
+            [ollama_bin, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+    except Exception as ex:
+        logger.error(f"[Startup] Failed to launch Ollama: {ex}")
+        return False
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if _is_up():
+            logger.info("[Startup] Ollama engine started and ready.")
+            return True
+        time.sleep(0.4)
+
+    logger.error(f"[Startup] Ollama did not respond at {tags_url} within {timeout_s:.0f}s.")
+    return False
 
 
 def run_web_dashboard(host: str = "127.0.0.1", port: int = 9999):
@@ -388,6 +454,9 @@ def main():
         memory_store.run_maintenance()
     except Exception as e:
         logger.warning(f"Startup memory maintenance skipped: {e}")
+
+    # Safeguard: ensure local Ollama runtime is up before serving requests
+    ensure_ollama_running()
 
     if args.text or "-t" in sys.argv:
         run_text_mode()

@@ -485,9 +485,13 @@ class AntigravityBrowserAgent:
         except Exception as e:
             return {"success": False, "error": str(e), "tabs": []}
 
-    async def switch_tab(self, tab_index: int) -> Dict[str, Any]:
+    async def switch_tab(self, tab_index: Optional[int] = None, tab_id: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         """Switch active focus to a specific tab index."""
         try:
+            idx = tab_index if tab_index is not None else tab_id
+            if idx is None:
+                return {"success": False, "error": "tab_index or tab_id is required"}
+            tab_index = int(idx)
             await self._ensure_browser()
             pages = self.context.pages
             if tab_index < 0 or tab_index >= len(pages):

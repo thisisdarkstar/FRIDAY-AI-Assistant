@@ -331,30 +331,30 @@ def type_text(
                 "error_code": "NO_ACTIVE_WINDOW"
             }
 
-        use_clip = use_clipboard or len(val) > 25 or "\n" in val or "\t" in val or any(ord(c) > 127 for c in val)
-        if not use_clip and _win32_send_unicode_text(val):
-            if press_enter or kwargs.get("enter"):
-                _win32_send_unicode_text("\n")
-            msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
-        else:
-            prev_failsafe = pyautogui.FAILSAFE
-            pyautogui.FAILSAFE = False
-            try:
-                if use_clip:
-                    # Fast clipboard paste for Unicode / multi-line / large text (preserves indents and special chars)
-                    pyperclip.copy(val)
-                    pyautogui.hotkey("ctrl", "v")
-                    time.sleep(0.05)
-                    if press_enter or kwargs.get("enter"):
-                        pyautogui.press("enter")
-                    msg = f"Pasted text ({len(val)} chars) into '{active_win.title}'"
-                else:
-                    pyautogui.write(val, interval=0.01)
-                    if press_enter or kwargs.get("enter"):
-                        pyautogui.press("enter")
-                    msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
-            finally:
-                pyautogui.FAILSAFE = prev_failsafe
+        # Use atomic clipboard paste for reliable, corruption-free text entry (especially Windows 11 WinUI3 Notepad)
+        use_clip = use_clipboard or len(val) > 1 or "\n" in val or "\t" in val or any(ord(c) > 127 for c in val)
+        prev_failsafe = pyautogui.FAILSAFE
+        pyautogui.FAILSAFE = False
+        try:
+            if use_clip:
+                pyperclip.copy(val)
+                time.sleep(0.03)
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.05)
+                if press_enter or kwargs.get("enter"):
+                    pyautogui.press("enter")
+                msg = f"Pasted text ({len(val)} chars) into '{active_win.title}'"
+            elif _win32_send_unicode_text(val):
+                if press_enter or kwargs.get("enter"):
+                    _win32_send_unicode_text("\n")
+                msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
+            else:
+                pyautogui.write(val, interval=0.01)
+                if press_enter or kwargs.get("enter"):
+                    pyautogui.press("enter")
+                msg = f"Typed text ({len(val)} chars) into '{active_win.title}'"
+        finally:
+            pyautogui.FAILSAFE = prev_failsafe
 
         return {
             "success": True,

@@ -43,8 +43,9 @@ def _get_electron_paths() -> tuple:
     base_dir = Path(__file__).resolve().parent.parent.parent
     desktop_ui_dir = base_dir / "apps" / "desktop-ui"
     main_cjs = desktop_ui_dir / "electron" / "main.cjs"
+    local_electron_exe = desktop_ui_dir / "node_modules" / "electron" / "dist" / "electron.exe"
     local_electron_cmd = desktop_ui_dir / "node_modules" / ".bin" / "electron.cmd"
-    return base_dir, desktop_ui_dir, main_cjs, local_electron_cmd
+    return base_dir, desktop_ui_dir, main_cjs, local_electron_exe if local_electron_exe.exists() else local_electron_cmd
 
 
 def _find_browser_executable() -> Optional[Path]:
@@ -83,8 +84,17 @@ def open_app_window(url: str = "http://127.0.0.1:9999", prefer_electron: Optiona
             try:
                 env = os.environ.copy()
                 env["FRIDAY_URL"] = url
+                env["FRIDAY_BACKEND_PID"] = str(os.getpid())
                 logger.info(f"[DesktopWindow] Launching Electron Companion Shell via {electron_bin}...")
-                proc = subprocess.Popen([electron_bin, str(main_cjs)], cwd=str(desktop_ui_dir), env=env)
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                proc = subprocess.Popen(
+                    [electron_bin, str(main_cjs)],
+                    cwd=str(desktop_ui_dir),
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
                 return {"success": True, "method": "electron_shell", "pid": proc.pid}
             except Exception as ex:
                 logger.warning(f"[DesktopWindow] Failed to launch Electron shell: {ex}; falling back to browser app mode.")

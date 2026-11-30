@@ -291,6 +291,23 @@ def launch_via_windows_search(app_name: str, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def _open_notepad_new_tab() -> None:
+    """Open a fresh blank tab (Ctrl+N) in Windows 11 Notepad so existing/restored tabs are never overwritten."""
+    try:
+        import pyautogui
+        time.sleep(0.25)
+        prev_fs = pyautogui.FAILSAFE
+        pyautogui.FAILSAFE = False
+        try:
+            pyautogui.hotkey("ctrl", "n")
+        finally:
+            pyautogui.FAILSAFE = prev_fs
+        time.sleep(0.25)
+        logger.info("Opened a fresh tab in Notepad (Ctrl+N) to preserve existing tabs.")
+    except Exception as tab_err:
+        logger.debug(f"Notepad new tab note: {tab_err}")
+
+
 def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_fallback: bool = True, **kwargs) -> Dict[str, Any]:
     """
     Intelligently launch an application or web app:
@@ -335,19 +352,7 @@ def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_f
                     logger.info(f"App '{clean_name}' is already running with window '{win_title}'. Bringing to foreground.")
                     focus_window(kw)
                     if kwargs.get("new_tab") and clean_name == "notepad":
-                        try:
-                            import pyautogui
-                            time.sleep(0.15)
-                            prev_fs = pyautogui.FAILSAFE
-                            pyautogui.FAILSAFE = False
-                            try:
-                                pyautogui.hotkey("ctrl", "n")
-                            finally:
-                                pyautogui.FAILSAFE = prev_fs
-                            time.sleep(0.2)
-                            logger.info("Opened a fresh tab in Notepad (Ctrl+N) to preserve existing tabs.")
-                        except Exception as tab_err:
-                            logger.debug(f"Notepad new tab note: {tab_err}")
+                        _open_notepad_new_tab()
                     return {
                         "success": True,
                         "message": f"Switched to existing '{win_title}' window",
@@ -379,6 +384,8 @@ def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_f
             try:
                 os.startfile(aumid)
                 _wait_and_focus_window(clean_name)
+                if kwargs.get("new_tab") and clean_name == "notepad":
+                    _open_notepad_new_tab()
                 return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": aumid, "type": "native_app"}
             except Exception as aumid_err:
                 logger.warning(f"AUMID launch failed for '{clean_name}': {aumid_err}, falling back to alias")
@@ -396,6 +403,8 @@ def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_f
                 except Exception:
                     subprocess.Popen(target, shell=True)
             _wait_and_focus_window(clean_name)
+            if kwargs.get("new_tab") and clean_name == "notepad":
+                _open_notepad_new_tab()
             return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": target, "type": "native_app"}
 
         # 3. Direct executable path or system command
