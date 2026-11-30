@@ -1143,11 +1143,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
         # 0b. Tools with explicit human-friendly result messages
         direct_message_tools = {
-            "calculate", "take_note", "list_notes", "search_notes",
+            "calculate", "take_note", "list_notes", "search_notes", "morning_brief",
             "open_project_workspace", "create_project_workspace", "list_project_workspaces",
             "arrange_workspace_preset", "save_workspace_profile", "load_workspace_profile", "delete_workspace_profile",
             "change_brightness", "increase_brightness", "decrease_brightness",
             "toggle_night_light", "toggle_bluetooth", "cancel_alarm",
+            "schedule_recurring_task", "list_recurring_tasks", "cancel_recurring_task",
             "git_quick_commit", "docker_action", "spotify_search", "steam_action", "obs_record",
         }
         if any(t in direct_message_tools for t in executed_actions):
@@ -1246,14 +1247,21 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         return partial_phrase
 
     async def _execute_reasoning_model(self, prompt: str, history_messages: Optional[List[Dict[str, Any]]] = None) -> str:
-        """Execute complex reasoning queries using cloud (Gemini Web2API / Antigravity agy / Groq) models."""
+        """Execute complex reasoning queries using cloud (Gemini Web2API / Antigravity agy / Groq) models with PII redaction."""
+        from backend.utils.pii_redactor import redact_sensitive_data
+        safe_prompt, red_count = redact_sensitive_data(prompt)
+        if red_count:
+            logger.info(f"[Privacy] Redacted {red_count} sensitive item(s) before cloud reasoning call.")
+        prompt = safe_prompt
+
         reason_messages = [
             {"role": "system", "content": "You are FRIDAY, an advanced AI assistant. Provide a helpful, clear, and concise answer to the user."}
         ]
         if history_messages:
             for m in history_messages[-4:]:
                 if m.get("role") in ("user", "assistant") and m.get("content"):
-                    reason_messages.append({"role": m["role"], "content": m["content"]})
+                    safe_c, _ = redact_sensitive_data(str(m["content"]))
+                    reason_messages.append({"role": m["role"], "content": safe_c})
         if not reason_messages or reason_messages[-1].get("content") != prompt:
             reason_messages.append({"role": "user", "content": prompt})
 
@@ -1331,6 +1339,58 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             logger.error(f"[FridayAgentCore] Local reasoning fallback failed: {oe}")
             return "I was unable to complete the reasoning step at this time."
 
+    _ANAPHORA_WORDS = frozenset({
+        "it", "that", "this", "again", "undo", "louder", "quieter",
+        "brighter", "darker", "them", "those", "previous", "last"
+    })
+    _ANAPHORA_PHRASES = (
+        "close it", "open it", "stop it", "pause it", "turn it up",
+        "turn it down", "make it brighter", "make it darker", "do that again"
+    )
+    _NON_CACHEABLE_TOOLS = frozenset({
+        "delegate_to_reasoning_model",
+        "chat_response",
+        "delete_file",
+        "remove_file",
+        "write_file",
+        "edit_file",
+        "remember_fact",
+        "send_email",
+        "send_message",
+    })
+
+    @classmethod
+    def _is_anaphoric_query(cls, text: str) -> bool:
+        """Return True if the query relies on prior-turn context (e.g., 'close it', 'louder')."""
+        lower_q = (text or "").strip().lower()
+        if not lower_q:
+            return False
+        words = set(re.findall(r'\b\w+\b', lower_q))
+        return any(w in words for w in cls._ANAPHORA_WORDS) or any(p in lower_q for p in cls._ANAPHORA_PHRASES)
+
+    @classmethod
+    def _is_cacheable_command(
+        cls,
+        user_query: str,
+        tool_calls: List[Dict[str, Any]],
+        task_res: Dict[str, Any],
+    ) -> bool:
+        """Return True when a verified single-turn tool execution is safe to replay from history."""
+        q = (user_query or "").strip()
+        if not q or len(q) > 120 or not tool_calls:
+            return False
+        if not task_res.get("success") or not task_res.get("terminal_verified", True):
+            return False
+        if task_res.get("requires_confirmation"):
+            return False
+        if cls._is_anaphoric_query(q):
+            return False
+        for tc in tool_calls:
+            name = (tc.get("name") or "").strip()
+            if not name or name in cls._NON_CACHEABLE_TOOLS:
+                return False
+        return True
+
     async def run_step(
         self,
         user_query: str,
@@ -1369,11 +1429,13 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 # injected via effective_query below. Do not inject multi-turn conversational chat history from SQLite.
                 pass
             else:
-                # Retrieve the most recent conversation context (last 8 turns)
-                if session_id:
-                    raw_history = memory_store.get_recent_history(limit=8, session_id=session_id)
-                else:
-                    raw_history = memory_store.get_recent_history(limit=8, session_id=None)
+                # Retrieve relevant + recent conversation context for strong episodic recall
+                raw_history = memory_store.get_relevant_context(
+                    user_query,
+                    session_id=session_id or "default",
+                    recent_limit=8,
+                    relevant_limit=3,
+                )
                 if not raw_history:
                     raw_history = memory_store.get_recent_history(limit=8, session_id=None)
 
@@ -1417,18 +1479,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         effective_query = user_query.strip()
         # 2-Turn Anaphora & Coreference Resolution Conditioning for DesktopIntent
         if is_intent_init and self._last_executed_action and intent != "GREETING":
-            lower_q = effective_query.lower()
-            pronoun_triggers = (
-                "it", "that", "again", "undo", "louder", "quieter", "brighter", "darker",
-                "up", "down", "close it", "open it", "stop it", "pause it", "turn it up",
-                "turn it down", "make it brighter", "make it darker", "do that again"
-            )
-            words = set(re.findall(r'\b\w+\b', lower_q))
-            is_anaphora = (
-                any(w in words for w in ("it", "that", "again", "undo", "louder", "quieter", "brighter", "darker"))
-                or any(t in lower_q for t in pronoun_triggers)
-            )
-            if is_anaphora:
+            if self._is_anaphoric_query(effective_query):
                 prior_str = f"[Prior Action: {json.dumps(self._last_executed_action)}]"
                 effective_query = f"{prior_str}\n{effective_query}"
                 logger.info(f"[FridayAgentCore] Injected 2-turn context for DesktopIntent anaphora: {prior_str}")
@@ -1464,6 +1515,58 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     "tools_called": ["switch_tts_voice"],
                     "latency_ms": total_time
                 }
+
+        # Fast-Path Verified Command Replay (0ms LLM bypass for repeated deterministic commands)
+        if intent != "GREETING" and not self._is_anaphoric_query(user_query):
+            cached_calls = memory_store.get_cached_command(user_query)
+            if cached_calls:
+                try:
+                    from backend.agent.planner import task_planner
+                    from backend.agent.task_controller import task_controller
+                    plan = task_planner.create_plan_from_tool_calls(user_query, cached_calls)
+                    task = task_controller.create_task(user_query)
+                    task.plan = plan
+                    cache_res = await task_controller.execute_task(task)
+                    if cache_res.get("requires_confirmation"):
+                        total_time = int((time.time() - start_time) * 1000)
+                        return {
+                            "success": True,
+                            "response": cache_res.get("pending_confirmation", {}).get(
+                                "prompt", "This action requires your confirmation before I proceed."
+                            ),
+                            "tools_called": list(dict.fromkeys(cache_res.get("executed_actions", []))),
+                            "latency_ms": total_time,
+                            "requires_confirmation": True,
+                            "pending_confirmation": cache_res.get("pending_confirmation"),
+                            "terminal_verified": False,
+                            "task_id": cache_res.get("task_id"),
+                            "cache_hit": True,
+                        }
+                    if cache_res.get("success"):
+                        last_tc = cached_calls[-1]
+                        self._last_executed_action = {
+                            "tool": last_tc.get("name"),
+                            "args": last_tc.get("arguments", {}),
+                        }
+                        ans_text = self._synthesize_autonomous_response(user_query, cache_res)
+                        total_time = int((time.time() - start_time) * 1000)
+                        executed = list(dict.fromkeys(cache_res.get("executed_actions", [])))
+                        logger.info(f"=== COMMAND CACHE REPLAY COMPLETE ({total_time}ms | Tools: {executed}) ===")
+                        return {
+                            "success": True,
+                            "response": ans_text,
+                            "tools_called": executed,
+                            "latency_ms": total_time,
+                            "terminal_verified": True,
+                            "task_id": cache_res.get("task_id"),
+                            "recovery_history": cache_res.get("recovery_history", []),
+                            "cache_hit": True,
+                        }
+                    logger.warning(f"[FridayAgentCore] Cached replay failed for '{user_query}', invalidating and falling back to LLM.")
+                    memory_store.invalidate_cached_command(user_query)
+                except Exception as cache_err:
+                    logger.warning(f"[FridayAgentCore] Command cache replay error ({cache_err}), falling back to LLM.")
+                    memory_store.invalidate_cached_command(user_query)
 
         # Autonomous Computer-Use Controller Routing (Fallback for non-neural router models)
         # When running a general LLM without built-in desktop tool knowledge, route through
@@ -1756,15 +1859,17 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         "recovery_history": task_res.get("recovery_history", []),
                     }
 
-                # Append verified executed tools
+                # Append verified executed tools and update last-action memory across all models
                 executed_tools.extend(task_res.get("executed_actions", []))
+                if new_calls:
+                    c = new_calls[-1]
+                    self._last_executed_action = {"tool": c.get("name"), "args": c.get("arguments", {})}
+                    if turn == 0 and self._is_cacheable_command(user_query, new_calls, task_res):
+                        memory_store.save_cached_command(user_query, new_calls)
 
                 # For DesktopIntent / local neural router:
                 # Synthesize verified final confirmation text immediately with 0ms LLM overhead!
                 if is_desktop_intent:
-                    if new_calls:
-                        c = new_calls[-1]
-                        self._last_executed_action = {"tool": c.get("name"), "args": c.get("arguments", {})}
                     ans_text = self._synthesize_autonomous_response(user_query, task_res)
                     total_time = int((time.time() - start_time) * 1000)
                     logger.info(f"=== NEURAL AGENT RUN COMPLETE ({total_time}ms | Tools: {executed_tools}) ===")

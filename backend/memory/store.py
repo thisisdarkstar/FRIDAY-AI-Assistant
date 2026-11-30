@@ -6,6 +6,7 @@ SQLite-backed persistent memory, facts storage, and episodic conversation recall
 import json
 import logging
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -173,6 +174,17 @@ class MemoryStore:
                 cursor.execute("ALTER TABLE custom_providers ADD COLUMN models_json TEXT DEFAULT '[]'")
             except sqlite3.OperationalError:
                 pass
+            # Verified Command Replay Cache (0ms LLM bypass for repeated deterministic commands)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS command_cache (
+                    normalized_query TEXT PRIMARY KEY,
+                    raw_query TEXT NOT NULL,
+                    tool_calls_json TEXT NOT NULL,
+                    hit_count INTEGER DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    last_used TEXT NOT NULL
+                )
+            """)
             conn.commit()
 
     # --- Profile Methods ---
@@ -729,6 +741,85 @@ class MemoryStore:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM custom_providers WHERE id = ?", (clean_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    # --- Verified Command Replay Cache ---
+
+    @staticmethod
+    def normalize_command_query(query: str) -> str:
+        """Normalize a user command for deterministic cache lookup (case/filler/punctuation insensitive)."""
+        q = (query or "").strip().lower()
+        q = re.sub(r"\s+", " ", q)
+        q = q.strip(" .,!?;:\"'")
+        # Strip leading wake-words and polite filler prefixes repeatedly
+        prefix_pattern = re.compile(
+            r"^(?:hey\s+friday|ok\s+friday|okay\s+friday|friday|please|can\s+you|could\s+you|would\s+you|will\s+you|just)\b[\s,:-]*"
+        )
+        while True:
+            updated = prefix_pattern.sub("", q).strip(" .,!?;:\"'")
+            if updated == q:
+                break
+            q = updated
+        return q
+
+    def get_cached_command(self, query: str) -> Optional[List[Dict[str, Any]]]:
+        """Return cached verified tool calls for a repeated command, or None on miss."""
+        norm = self.normalize_command_query(query)
+        if not norm:
+            return None
+        now = datetime.now(timezone.utc).isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            row = cursor.execute(
+                "SELECT tool_calls_json FROM command_cache WHERE normalized_query = ?",
+                (norm,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                calls = json.loads(row["tool_calls_json"])
+                if not isinstance(calls, list) or not calls:
+                    return None
+            except Exception:
+                return None
+            cursor.execute(
+                "UPDATE command_cache SET hit_count = hit_count + 1, last_used = ? WHERE normalized_query = ?",
+                (now, norm),
+            )
+            conn.commit()
+            return calls
+
+    def save_cached_command(self, query: str, tool_calls: List[Dict[str, Any]]) -> bool:
+        """Store verified tool calls for a deterministic command so future repeats bypass LLM inference."""
+        norm = self.normalize_command_query(query)
+        if not norm or not tool_calls:
+            return False
+        now = datetime.now(timezone.utc).isoformat()
+        payload = json.dumps(tool_calls, sort_keys=True, default=str)
+        with self._get_connection() as conn:
+            conn.cursor().execute(
+                """
+                INSERT INTO command_cache (normalized_query, raw_query, tool_calls_json, hit_count, created_at, last_used)
+                VALUES (?, ?, ?, 1, ?, ?)
+                ON CONFLICT(normalized_query) DO UPDATE SET
+                    raw_query = excluded.raw_query,
+                    tool_calls_json = excluded.tool_calls_json,
+                    last_used = excluded.last_used
+                """,
+                (norm, query.strip(), payload, now, now),
+            )
+            conn.commit()
+        return True
+
+    def invalidate_cached_command(self, query: str) -> bool:
+        """Remove a cached command (e.g. if environment changed and replay failed)."""
+        norm = self.normalize_command_query(query)
+        if not norm:
+            return False
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM command_cache WHERE normalized_query = ?", (norm,))
             conn.commit()
             return cursor.rowcount > 0
 

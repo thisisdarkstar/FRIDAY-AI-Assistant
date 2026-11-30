@@ -103,6 +103,27 @@ async def _start_background_maintenance():
     except Exception as e:
         logger.debug(f"STT background pre-warm skipped: {e}")
 
+    # Pre-cache common short TTS confirmations in background (< 1ms playback)
+    async def _prewarm_tts_cache():
+        try:
+            from backend.voice.kokoro_tts import kokoro_tts
+            common_phrases = [
+                "Yes, I am here.",
+                "Done.",
+                "On it.",
+                "Okay, cancelled.",
+                "Opened Notepad and typed that for you.",
+                "Volume updated.",
+                "Audio muted.",
+                "Audio unmuted.",
+            ]
+            for phrase in common_phrases:
+                await kokoro_tts.synthesize(phrase)
+        except Exception:
+            pass
+
+    app.state.tts_prewarm_task = asyncio.create_task(_prewarm_tts_cache())
+
 
 @app.on_event("shutdown")
 async def _stop_background_maintenance():

@@ -229,6 +229,42 @@ def search_notes(query: str = "") -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def morning_brief(city: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """Compile a concise daily briefing: date/time, weather (if available), upcoming reminders, and recent notes."""
+    now = datetime.now()
+    parts = [f"Today is {now.strftime('%A, %B %d')}, and it is {now.strftime('%I:%M %p')}."]
+
+    # 1. Weather summary
+    try:
+        from backend.tools.search import get_weather
+        w = get_weather(city or "auto")
+        if isinstance(w, dict) and w.get("success") and w.get("summary"):
+            parts.append(w["summary"])
+    except Exception:
+        pass
+
+    # 2. Active reminders / alarms
+    try:
+        from backend.tools.scheduler import assistant_scheduler
+        rems = assistant_scheduler.list_reminders()
+        if rems:
+            names = ", ".join(r.get("message", "Reminder") for r in rems[:3])
+            parts.append(f"You have {len(rems)} upcoming reminder(s): {names}.")
+        else:
+            parts.append("You have no upcoming reminders.")
+    except Exception:
+        pass
+
+    # 3. Recent notes
+    notes_res = list_notes(limit=3)
+    if notes_res.get("count", 0) > 0:
+        recent = "; ".join(n.get("content", "")[:50] for n in notes_res["notes"][:2])
+        parts.append(f"Recent notes: {recent}.")
+
+    brief_text = " ".join(parts)
+    return {"success": True, "brief": brief_text, "message": brief_text}
+
+
 def register_productivity_tools(bridge: MCPBridge) -> None:
     """Register calculator and quick-note tools with the MCP bridge."""
     bridge.register_manual_tool(
@@ -277,5 +313,15 @@ def register_productivity_tools(bridge: MCPBridge) -> None:
             "required": ["query"],
         },
         handler=search_notes,
+        server_name="productivity",
+    )
+    bridge.register_manual_tool(
+        name="morning_brief",
+        description="Generate a concise daily morning briefing with date/time, weather, reminders, and recent notes",
+        input_schema={
+            "type": "object",
+            "properties": {"city": {"type": "string", "description": "Optional city for weather"}},
+        },
+        handler=morning_brief,
         server_name="productivity",
     )

@@ -601,7 +601,7 @@ export class VoiceSessionController {
 
       this.isLocalRecording = true;
       const RMS_THRESHOLD = 0.032; // Continuous voice activity threshold (filters ambient hum/clicks)
-      const SILENCE_MS = 950;      // Allow natural pauses between multi-intent clauses ("open notepad... and type hello")
+      const SILENCE_MS = 650;      // Balanced pause window: preserves multi-clause commands while cutting lag
       const PRE_ROLL_MAX = 3;      // Keep ~350ms lookback so initial syllables ("Fri-day") are never clipped
       let speechFrames = 0;
       let preRollChunks: Uint8Array[] = [];

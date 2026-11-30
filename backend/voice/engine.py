@@ -29,8 +29,8 @@ class VoicePipelineEngine:
         self,
         sample_rate: int = 16000,
         whisper_model_size: Optional[str] = None,
-        device: str = "cpu",
-        compute_type: str = "int8"
+        device: Optional[str] = None,
+        compute_type: Optional[str] = None
     ):
         self.sample_rate = sample_rate
         self.vad = SileroVoiceDetector(sample_rate=self.sample_rate)
@@ -41,8 +41,8 @@ class VoicePipelineEngine:
         )
         self.wake_word_detector = self.wake_detector
         self.whisper_model_size = whisper_model_size or os.getenv("FRIDAY_WHISPER_MODEL", "small.en")
-        self.device = device
-        self.compute_type = compute_type
+        self.device = device or os.getenv("FRIDAY_WHISPER_DEVICE", "auto")
+        self.compute_type = compute_type or os.getenv("FRIDAY_WHISPER_COMPUTE", "auto")
         
         self.stt_model = None
         self.is_stt_available = False
@@ -68,21 +68,60 @@ class VoicePipelineEngine:
         for attempt in range(max_retries):
             self._stt_last_load_attempt = time.time()
             try:
+                import ctranslate2
                 from faster_whisper import WhisperModel
+
+                target_device = self.device
+                target_compute = self.compute_type
+                if target_device == "auto":
+                    has_cuda = False
+                    try:
+                        has_cuda = ctranslate2.get_cuda_device_count() > 0
+                    except Exception:
+                        has_cuda = False
+                    target_device = "cuda" if has_cuda else "cpu"
+                if target_compute == "auto":
+                    target_compute = "int8_float16" if target_device == "cuda" else "int8"
+
                 logger.info(
-                    f"Loading faster-whisper model ({self.whisper_model_size}) on {self.device} "
+                    f"Loading faster-whisper model ({self.whisper_model_size}) on {target_device} ({target_compute}) "
                     f"(attempt {attempt + 1}/{max_retries})..."
                 )
-                self.stt_model = WhisperModel(
-                    self.whisper_model_size,
-                    device=self.device,
-                    compute_type=self.compute_type,
-                    cpu_threads=min(4, os.cpu_count() or 4),
-                )
+                try:
+                    self.stt_model = WhisperModel(
+                        self.whisper_model_size,
+                        device=target_device,
+                        compute_type=target_compute,
+                        cpu_threads=min(8, os.cpu_count() or 4),
+                    )
+                except Exception as dev_err:
+                    if target_device == "cuda":
+                        logger.warning(f"CUDA Whisper load failed ({dev_err}); falling back to CPU int8.")
+                        target_device = "cpu"
+                        target_compute = "int8"
+                        self.stt_model = WhisperModel(
+                            self.whisper_model_size,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=min(8, os.cpu_count() or 4),
+                        )
+                    else:
+                        raise
+
+                self.device = target_device
+                self.compute_type = target_compute
+                # Warm up CUDA/CPU kernels so the very first user voice command is fast
+                try:
+                    _warmup_audio = np.zeros(16000, dtype=np.float32)
+                    _segs, _ = self.stt_model.transcribe(_warmup_audio, beam_size=1, language="en")
+                    list(_segs)
+                except Exception:
+                    pass
+
                 self.is_stt_available = True
                 self._stt_unavailable_reason = None
                 self._stt_retry_delay = 1.0
-                logger.info("faster-whisper loaded successfully.")
+                logger.info(f"faster-whisper loaded and warmed up on {target_device} ({target_compute}).")
                 return
             except Exception as e:
                 self._stt_unavailable_reason = str(e)

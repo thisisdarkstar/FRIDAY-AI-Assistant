@@ -249,9 +249,22 @@ export const App: React.FC = () => {
       if (lower.startsWith('hey friday')) clean = clean.substring(10).replace(/^[,\s]+/, '').trim();
       else if (lower.startsWith('hi friday')) clean = clean.substring(9).replace(/^[,\s]+/, '').trim();
       else if (lower.startsWith('friday')) clean = clean.substring(6).replace(/^[,\s]+/, '').trim();
+
+      if (pendingConfirmation) {
+        const norm = (clean || phrase).toLowerCase().replace(/[.,!?]+/g, '').trim();
+        if (['yes', 'confirm', 'proceed', 'do it', 'go ahead', 'ok', 'okay', 'sure', 'yeah', 'yup'].includes(norm)) {
+          handleConfirmAction();
+          return;
+        }
+        if (['no', 'cancel', 'abort', 'nope', 'dont', "don't", 'never mind', 'nevermind'].includes(norm)) {
+          handleCancelAction();
+          return;
+        }
+      }
+
       handleSendMessage(clean || phrase, true);
     },
-    [handleSendMessage]
+    [handleSendMessage, pendingConfirmation, handleConfirmAction, handleCancelAction]
   );
 
   const handleStateChange = useCallback(

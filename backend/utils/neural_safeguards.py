@@ -409,6 +409,10 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
     elif ws_list_m:
         return [{"tool": "list_project_workspaces", "args": {}}]
 
+    # Safeguard 6: Morning Brief
+    if re.search(r"\b(?:morning\s+brief(?:ing)?|daily\s+brief(?:ing)?)\b", q_ws, re.IGNORECASE):
+        return [{"tool": "morning_brief", "args": {}}]
+
     return safeguarded_calls
 
 

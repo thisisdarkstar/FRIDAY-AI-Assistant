@@ -466,6 +466,126 @@ class AssistantScheduler:
         self.cancel_reminder(matched.id)
         return {"success": True, "message": f"Cancelled alarm: {msg}"}
 
+    def schedule_recurring_task(
+        self,
+        schedule: str = "",
+        message: str = "",
+        label: Optional[str] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        """Schedule a recurring cron or interval task (e.g. '0 9 * * 1-5', 'every day at 8am', 'every 30 minutes')."""
+        from apscheduler.triggers.cron import CronTrigger
+        from apscheduler.triggers.interval import IntervalTrigger
+
+        sched_raw = (schedule or kwargs.get("cron") or kwargs.get("cron_expression") or "").strip()
+        msg = (message or kwargs.get("command") or label or "Scheduled task").strip()
+        if not sched_raw:
+            return {"success": False, "error": "Schedule expression is required (e.g. 'every day at 8am' or '0 9 * * *')."}
+
+        trigger = None
+        s_low = sched_raw.lower()
+
+        # 1. Standard 5-field cron expression
+        fields = sched_raw.split()
+        if len(fields) == 5 and all(re.match(r"^[0-9\*/,\-]+$", f) for f in fields):
+            try:
+                trigger = CronTrigger.from_crontab(sched_raw)
+            except Exception as ex:
+                return {"success": False, "error": f"Invalid cron expression '{sched_raw}': {ex}"}
+
+        # 2. Interval phrases: "every 30 minutes", "every hour", "every 2 hours"
+        if trigger is None:
+            m_int = re.search(r"every\s+(\d+)?\s*(minute|min|hour|hr|second|sec)s?", s_low)
+            if m_int:
+                qty = int(m_int.group(1) or 1)
+                unit = m_int.group(2)
+                if unit.startswith("sec"):
+                    trigger = IntervalTrigger(seconds=max(10, qty))
+                elif unit.startswith("min"):
+                    trigger = IntervalTrigger(minutes=max(1, qty))
+                else:
+                    trigger = IntervalTrigger(hours=max(1, qty))
+
+        # 3. Daily / weekday time phrases: "every day at 8am", "every weekday at 9:30 am"
+        if trigger is None:
+            m_time = re.search(r"(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", s_low)
+            if m_time:
+                hr = int(m_time.group(1))
+                mn = int(m_time.group(2) or 0)
+                ampm = m_time.group(3)
+                if ampm == "pm" and hr < 12:
+                    hr += 12
+                elif ampm == "am" and hr == 12:
+                    hr = 0
+                dow = "mon-fri" if ("weekday" in s_low or "workday" in s_low) else "*"
+                trigger = CronTrigger(hour=hr % 24, minute=mn % 60, day_of_week=dow)
+
+        if trigger is None:
+            return {"success": False, "error": f"Could not parse recurring schedule '{sched_raw}'."}
+
+        job_id = f"cron_{int(datetime.now().timestamp())}_{threading.get_ident() % 10000}"
+        self.scheduler.add_job(
+            _reminder_job_callback,
+            trigger=trigger,
+            id=job_id,
+            args=[job_id, msg],
+            replace_existing=True,
+        )
+        self._job_metadata[job_id] = {
+            "id": job_id,
+            "message": msg,
+            "schedule": sched_raw,
+            "timer_type": "recurring",
+            "created_at": datetime.now().isoformat(),
+            "is_paused": False,
+        }
+        return {
+            "success": True,
+            "job_id": job_id,
+            "schedule": sched_raw,
+            "message": f"Scheduled recurring task '{msg}' ({sched_raw}).",
+        }
+
+    def list_recurring_tasks(self) -> Dict[str, Any]:
+        """List all active recurring scheduled tasks."""
+        tasks = []
+        for j in self.scheduler.get_jobs():
+            meta = self._job_metadata.get(j.id, {})
+            if meta.get("timer_type") == "recurring":
+                tasks.append({
+                    "id": j.id,
+                    "message": meta.get("message", ""),
+                    "schedule": meta.get("schedule", ""),
+                    "next_run_time": j.next_run_time.isoformat() if j.next_run_time else None,
+                })
+        return {
+            "success": True,
+            "count": len(tasks),
+            "tasks": tasks,
+            "message": f"You have {len(tasks)} recurring task(s)." if tasks else "No recurring tasks scheduled.",
+        }
+
+    def cancel_recurring_task(self, target: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        """Cancel a recurring task by label, ID, or 'all'."""
+        rec_jobs = [
+            j for j in self.scheduler.get_jobs()
+            if self._job_metadata.get(j.id, {}).get("timer_type") == "recurring"
+        ]
+        if not rec_jobs:
+            return {"success": False, "message": "No recurring tasks are currently scheduled."}
+        q = (target or kwargs.get("job_id") or "").strip().lower()
+        if q == "all":
+            for j in rec_jobs:
+                self.cancel_reminder(j.id)
+            return {"success": True, "message": f"Cancelled all {len(rec_jobs)} recurring tasks."}
+        matched = next(
+            (j for j in rec_jobs if j.id.lower() == q or q in (self._job_metadata.get(j.id, {}).get("message") or "").lower()),
+            rec_jobs[-1],
+        )
+        msg = self._job_metadata.get(matched.id, {}).get("message", "Recurring task")
+        self.cancel_reminder(matched.id)
+        return {"success": True, "message": f"Cancelled recurring task: {msg}"}
+
     def pause_timer(self, target: Optional[str] = None) -> Dict[str, Any]:
         """Pause a running timer/alarm countdown."""
         job = self._find_job(target)
@@ -720,5 +840,37 @@ def register_scheduler_tools(bridge: Any) -> None:
             "required": ["job_id"]
         },
         handler=assistant_scheduler.cancel_reminder,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="schedule_recurring_task",
+        description="Schedule a recurring cron or interval reminder/task (e.g. 'every day at 8am', 'every 30 minutes', '0 9 * * 1-5')",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "schedule": {"type": "string", "description": "Cron expression or natural schedule phrase"},
+                "message": {"type": "string", "description": "Task or reminder message"},
+                "label": {"type": "string"},
+            },
+            "required": ["schedule", "message"]
+        },
+        handler=assistant_scheduler.schedule_recurring_task,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="list_recurring_tasks",
+        description="List all active recurring scheduled tasks",
+        input_schema={"type": "object", "properties": {}},
+        handler=assistant_scheduler.list_recurring_tasks,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
+        name="cancel_recurring_task",
+        description="Cancel a recurring scheduled task by label, ID, or 'all'",
+        input_schema={
+            "type": "object",
+            "properties": {"target": {"type": "string"}}
+        },
+        handler=assistant_scheduler.cancel_recurring_task,
         server_name="scheduler"
     )
