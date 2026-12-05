@@ -823,6 +823,22 @@ class MemoryStore:
             conn.commit()
             return cursor.rowcount > 0
 
+    def get_command_cache_stats(self) -> Dict[str, int]:
+        """Return count and total replay hits for the verified command cache."""
+        with self._get_connection() as conn:
+            row = conn.cursor().execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(hit_count), 0) AS hits FROM command_cache"
+            ).fetchone()
+            return {"count": int(row["cnt"]), "total_hits": int(row["hits"])}
+
+    def clear_command_cache(self) -> int:
+        """Clear all cached command replay entries and return deleted row count."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM command_cache")
+            conn.commit()
+            return int(cursor.rowcount)
+
 
 # Global instance
 memory_store = MemoryStore()

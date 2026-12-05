@@ -60,8 +60,12 @@ def set_volume(level: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         val = level if level is not None else kwargs.get("volume_percent", kwargs.get("volume", kwargs.get("val", 50)))
         val = int(val)
         volume = _get_volume_interface()
+        prev_level = int(round(volume.GetMasterVolumeLevelScalar() * 100))
         target = max(0, min(100, val)) / 100.0
         volume.SetMasterVolumeLevelScalar(target, None)
+        if not kwargs.get("_from_undo") and prev_level != val:
+            from backend.core.undo import push_undo
+            push_undo(f"volume to {val}%", lambda prev=prev_level: set_volume(prev, _from_undo=True))
         return {"success": True, "message": f"Volume set to {val}%", "level": val}
     except Exception as e:
         logger.error(f"Error setting volume: {e}")
@@ -77,6 +81,9 @@ def change_volume(delta: Optional[int] = None, **kwargs) -> Dict[str, Any]:
         current = int(round(volume.GetMasterVolumeLevelScalar() * 100))
         target = max(0, min(100, current + val))
         volume.SetMasterVolumeLevelScalar(target / 100.0, None)
+        if not kwargs.get("_from_undo") and current != target:
+            from backend.core.undo import push_undo
+            push_undo(f"volume to {target}%", lambda prev=current: set_volume(prev, _from_undo=True))
         return {"success": True, "message": f"Volume changed to {target}%", "level": target}
     except Exception as e:
         logger.error(f"Error changing volume: {e}")
@@ -88,8 +95,12 @@ def mute_volume(mute: Optional[bool] = None, **kwargs) -> Dict[str, Any]:
     try:
         should_mute = True if mute is None else bool(mute)
         volume = _get_volume_interface()
+        prev_mute = bool(volume.GetMute())
         volume.SetMute(should_mute, None)
         state_word = "muted" if should_mute else "unmuted"
+        if not kwargs.get("_from_undo") and prev_mute != should_mute:
+            from backend.core.undo import push_undo
+            push_undo(f"audio {state_word}", lambda prev=prev_mute: mute_volume(prev, _from_undo=True))
         return {"success": True, "message": f"Audio {state_word}", "is_muted": should_mute}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -97,12 +108,7 @@ def mute_volume(mute: Optional[bool] = None, **kwargs) -> Dict[str, Any]:
 
 def unmute_volume() -> Dict[str, Any]:
     """Unmute system master audio."""
-    try:
-        volume = _get_volume_interface()
-        volume.SetMute(False, None)
-        return {"success": True, "message": "Audio unmuted", "is_muted": False}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    return mute_volume(False)
 
 
 def toggle_mute() -> Dict[str, Any]:
@@ -110,10 +116,7 @@ def toggle_mute() -> Dict[str, Any]:
     try:
         volume = _get_volume_interface()
         current_mute = bool(volume.GetMute())
-        new_mute = not current_mute
-        volume.SetMute(new_mute, None)
-        state_str = "muted" if new_mute else "unmuted"
-        return {"success": True, "message": f"Audio {state_str}", "is_muted": new_mute}
+        return mute_volume(not current_mute)
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -136,12 +139,23 @@ def set_brightness(level: Optional[int] = None, **kwargs) -> Dict[str, Any]:
     try:
         raw = level if level is not None else kwargs.get("brightness", kwargs.get("percent", kwargs.get("value", kwargs.get("val", 70))))
         target = max(0, min(100, int(raw)))
+        prev_brightness = None
+        if not kwargs.get("_from_undo"):
+            try:
+                cur_b = get_brightness()
+                if cur_b.get("success") and isinstance(cur_b.get("level"), (int, float)):
+                    prev_brightness = int(cur_b["level"])
+            except Exception:
+                pass
         cmd = [
             sys.executable, "-c",
             f"import screen_brightness_control as sbc; sbc.set_brightness({target})"
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
         if res.returncode == 0:
+            if prev_brightness is not None and prev_brightness != target:
+                from backend.core.undo import push_undo
+                push_undo(f"brightness to {target}%", lambda prev=prev_brightness: set_brightness(prev, _from_undo=True))
             return {"success": True, "message": f"Brightness set to {target}%", "level": target}
         return {"success": False, "error": res.stderr.strip() or "Failed to set brightness"}
     except Exception as e:

@@ -23,5 +23,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   closeWindow: () => {
     ipcRenderer.send('close-window');
+  },
+  sendOverlayCommand: (payload) => {
+    ipcRenderer.send('overlay-command', payload);
+  },
+  startRegionSnip: () => {
+    ipcRenderer.send('start-region-snip');
+  },
+  onRegionSelected: (callback) => {
+    ipcRenderer.removeAllListeners('region-selected');
+    ipcRenderer.on('region-selected', (_e, rect) => callback(rect));
   }
 });

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FRIDAY Region-to-Ask</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: rgba(5, 10, 20, 0.28);
+      cursor: crosshair;
+      user-select: none;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    }
+    #hint {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(9, 14, 26, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #e0f2fe;
+      font-size: 13px;
+      font-weight: 500;
+      pointer-events: none;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+    #box {
+      position: fixed;
+      display: none;
+      border: 2px solid #38bdf8;
+      background: rgba(56, 189, 248, 0.12);
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.25), 0 0 18px rgba(56, 189, 248, 0.65);
+      border-radius: 6px;
+      pointer-events: none;
+    }
+    #dims {
+      position: fixed;
+      display: none;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(9, 14, 26, 0.9);
+      color: #7dd3fc;
+      font-size: 11px;
+      font-weight: 600;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="hint">Drag to select a screen region for FRIDAY · Press Esc to cancel</div>
+  <div id="box"></div>
+  <div id="dims"></div>
+  <script>
+    const box = document.getElementById('box');
+    const dims = document.getElementById('dims');
+    let startX = 0, startY = 0, dragging = false;
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && window.snipAPI) {
+        window.snipAPI.cancel();
+      }
+    });
+
+    window.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      box.style.display = 'block';
+      dims.style.display = 'block';
+      updateBox(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      updateBox(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (!dragging) return;
+      dragging = false;
+      const rect = computeRect(e.clientX, e.clientY);
+      if (rect.width < 12 || rect.height < 12) {
+        window.snipAPI?.cancel();
+        return;
+      }
+      window.snipAPI?.submitRegion(rect);
+    });
+
+    function computeRect(curX, curY) {
+      const x = Math.min(startX, curX);
+      const y = Math.min(startY, curY);
+      const width = Math.abs(curX - startX);
+      const height = Math.abs(curY - startY);
+      return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+    }
+
+    function updateBox(curX, curY) {
+      const r = computeRect(curX, curY);
+      box.style.left = `${r.x}px`;
+      box.style.top = `${r.y}px`;
+      box.style.width = `${r.width}px`;
+      box.style.height = `${r.height}px`;
+      dims.textContent = `${r.width} × ${r.height}`;
+      dims.style.left = `${r.x}px`;
+      dims.style.top = `${Math.max(8, r.y - 24)}px`;
+    }
+  </script>
+</body>
+</html>

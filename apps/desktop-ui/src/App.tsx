@@ -11,7 +11,8 @@ import { useAssistantSettings } from './hooks/useAssistantSettings';
 import { useAssistantWebSocket } from './hooks/useAssistantWebSocket';
 import { useVoiceRecognition } from './hooks/useVoiceRecognition';
 import { echoDetector } from './voice/EchoDetector';
-import { MessageSquare, Activity, Mic, MicOff, Cpu, Square, Send, Minimize2 } from 'lucide-react';
+import { MessageSquare, Activity, Mic, MicOff, Cpu, Square, Send, Minimize2, Crop, X, SlidersHorizontal } from 'lucide-react';
+import { DailySettingsModal } from './components/DailySettingsModal';
 import { VisualTimerHUD } from './components/VisualTimerHUD';
 import { useActiveTimers } from './hooks/useActiveTimers';
 import { getApiBase, apiPost, stopSpeechAndTask, loadSessionToken } from './api';
@@ -22,7 +23,12 @@ export const App: React.FC = () => {
   const isElectronShell =
     typeof window !== 'undefined' && Boolean((window as any).electronAPI?.setUiMode);
   const [uiMode, setUiMode] = useState<UiMode>(isElectronShell ? 'capsule' : 'hud');
+  const [pendingRegion, setPendingRegion] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const pendingRegionRef = React.useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  pendingRegionRef.current = pendingRegion;
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isDailySettingsOpen, setIsDailySettingsOpen] = useState(false);
+  const [clipboardHint, setClipboardHint] = useState<{ category: string; preview: string; content: string } | null>(null);
   const [mainInput, setMainInput] = useState('');
   const [systemStats, setSystemStats] = useState<{ cpu: number; mem: number; battery: number }>({
     cpu: 0,
@@ -127,8 +133,20 @@ export const App: React.FC = () => {
       // Do NOT set isSpeakingRef.current = true while thinking; assistant is not speaking yet!
 
       try {
-        const path = isVoice ? '/api/voice/process' : '/api/command';
-        const res = await apiPost(path, { command: text, text, speak: true });
+        const activeRegion = pendingRegionRef.current;
+        if (activeRegion) {
+          setPendingRegion(null);
+          pendingRegionRef.current = null;
+        }
+        const path = activeRegion
+          ? '/api/agent/region-ask'
+          : isVoice
+            ? '/api/voice/process'
+            : '/api/command';
+        const payload = activeRegion
+          ? { query: text || 'What is this? Explain clearly.', region: activeRegion, speak: true }
+          : { command: text, text, speak: true };
+        const res = await apiPost(path, payload);
         if (!res.ok) {
           throw new Error(`Request failed (${res.status})`);
         }
@@ -326,8 +344,23 @@ export const App: React.FC = () => {
       api.onTogglePopup?.(() => {
         setUiMode((prev) => (prev === 'capsule' ? 'popup' : 'capsule'));
       });
+      api.onRegionSelected?.((rect: { x: number; y: number; width: number; height: number }) => {
+        setPendingRegion(rect);
+        setUiMode((prev) => (prev === 'capsule' ? 'popup' : prev));
+      });
     }
   }, [toggleMicrophone]);
+
+  useEffect(() => {
+    const onClip = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail?.content) {
+        setClipboardHint(detail);
+      }
+    };
+    window.addEventListener('friday_clipboard_suggestion', onClip);
+    return () => window.removeEventListener('friday_clipboard_suggestion', onClip);
+  }, []);
 
   useEffect(() => {
     ttsVoiceCallbacksRef.current = {
@@ -411,6 +444,14 @@ export const App: React.FC = () => {
                 />
                 <button
                   type="button"
+                  onClick={() => setIsDailySettingsOpen(true)}
+                  title="Daily Assistant & Health Settings"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/80 transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setUiMode('capsule')}
                   title="Collapse to Capsule"
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors"
@@ -433,6 +474,24 @@ export const App: React.FC = () => {
                   {preset}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await fetch(`${getApiBase()}/api/briefing`);
+                    const data = await res.json();
+                    if (data?.text) {
+                      setMessages((prev) => [
+                        ...prev,
+                        { id: `brief-${Date.now()}`, role: 'assistant', text: data.text, timestamp: new Date().toLocaleTimeString() },
+                      ]);
+                    }
+                  } catch {}
+                }}
+                className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900/90 border border-slate-800 text-emerald-300 hover:border-emerald-500/40 transition-colors shrink-0"
+              >
+                Brief
+              </button>
               <button
                 type="button"
                 onClick={() => handleSendMessage('list my projects', false)}
@@ -476,21 +535,87 @@ export const App: React.FC = () => {
               ))}
             </div>
 
+            {/* Clipboard Sentry Suggestion */}
+            {clipboardHint && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-amber-500/30 bg-amber-950/30 text-[11px] text-amber-100">
+                <span className="truncate font-mono">
+                  Copied {clipboardHint.category.replace('_', ' ')}: {clipboardHint.preview}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const c = clipboardHint.content;
+                      setClipboardHint(null);
+                      handleSendMessage(`Explain and help with this copied ${clipboardHint.category.replace('_', ' ')}:\n${c}`, false);
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 hover:bg-amber-500/30 text-amber-100"
+                  >
+                    Ask
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClipboardHint(null)}
+                    className="p-0.5 text-slate-400 hover:text-white"
+                    title="Dismiss"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Pending Region-to-Ask Badge */}
+            {pendingRegion && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-cyan-500/30 bg-cyan-950/35 text-[11px] text-cyan-200">
+                <span className="truncate font-mono">
+                  Region selected: {pendingRegion.width}×{pendingRegion.height}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSendMessage('What is this? Explain clearly.', false)}
+                    className="px-2 py-0.5 rounded-md bg-cyan-500/20 border border-cyan-400/40 hover:bg-cyan-500/30 text-cyan-100"
+                  >
+                    Explain
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRegion(null)}
+                    className="p-0.5 text-slate-400 hover:text-white"
+                    title="Clear region"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Popup Input Bar */}
             <form
               onSubmit={handleMainInputSubmit}
               className="flex items-center gap-2 px-3 py-2.5 border-t border-slate-800/80 bg-slate-900/40"
             >
+              {isElectronShell && (
+                <button
+                  type="button"
+                  onClick={() => (window as any).electronAPI?.startRegionSnip?.()}
+                  className="p-2 rounded-xl bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/50 transition-colors"
+                  title="Region-to-Ask (Ctrl+Shift+A)"
+                >
+                  <Crop className="w-3.5 h-3.5" />
+                </button>
+              )}
               <input
                 type="text"
                 value={mainInput}
                 onChange={(e) => setMainInput(e.target.value)}
-                placeholder="Ask FRIDAY..."
+                placeholder={pendingRegion ? 'Ask about this region...' : 'Ask FRIDAY...'}
                 className="flex-1 bg-slate-900/90 border border-slate-800 focus:border-cyan-500/60 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={!mainInput.trim()}
+                disabled={!mainInput.trim() && !pendingRegion}
                 className="p-2 rounded-xl bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors"
                 title="Send"
               >
@@ -520,6 +645,23 @@ export const App: React.FC = () => {
           onCancel={handleCancelAction}
         />
         <ErrorToast message={errorMessage} onDismiss={() => setErrorMessage(null)} />
+        <DailySettingsModal
+          isOpen={isDailySettingsOpen}
+          onClose={() => setIsDailySettingsOpen(false)}
+          onRunBriefing={async () => {
+            try {
+              const res = await fetch(`${getApiBase()}/api/briefing`);
+              const data = await res.json();
+              if (data?.text) {
+                setUiMode((prev) => (prev === 'capsule' ? 'popup' : prev));
+                setMessages((prev) => [
+                  ...prev,
+                  { id: `brief-${Date.now()}`, role: 'assistant', text: data.text, timestamp: new Date().toLocaleTimeString() },
+                ]);
+              }
+            } catch {}
+          }}
+        />
         <GuideOverlay onAutopilotClick={handleAutopilotClick} />
       </div>
     );

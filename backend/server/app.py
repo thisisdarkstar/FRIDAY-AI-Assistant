@@ -124,12 +124,25 @@ async def _start_background_maintenance():
 
     app.state.tts_prewarm_task = asyncio.create_task(_prewarm_tts_cache())
 
+    # Start opt-in Clipboard Sentry if enabled in preferences
+    try:
+        if memory_store.get_preference("clipboard_sentry_enabled", False):
+            from backend.utils.clipboard_sentry import clipboard_sentry
+            clipboard_sentry.start(asyncio.get_running_loop())
+    except Exception:
+        pass
+
 
 @app.on_event("shutdown")
 async def _stop_background_maintenance():
     task = getattr(app.state, "maintenance_task", None)
     if task:
         task.cancel()
+    try:
+        from backend.utils.clipboard_sentry import clipboard_sentry
+        clipboard_sentry.stop()
+    except Exception:
+        pass
 
 
 # --- HTML Presentation Layer ---

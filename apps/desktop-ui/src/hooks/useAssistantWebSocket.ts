@@ -214,6 +214,14 @@ export function useAssistantWebSocket({
                   detail: data.data || data,
                 })
               );
+            } else if (eventType === 'screen_overlay') {
+              (window as any).electronAPI?.sendOverlayCommand?.(data.data || data);
+            } else if (eventType === 'clipboard_suggestion') {
+              window.dispatchEvent(
+                new CustomEvent('friday_clipboard_suggestion', {
+                  detail: data.data || data,
+                })
+              );
             }
           } catch (err) {
             console.error('[HUD WS] Error processing message:', err);

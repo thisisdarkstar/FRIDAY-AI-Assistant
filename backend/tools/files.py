@@ -189,6 +189,8 @@ def move_file(source_path: str, destination_path: str) -> Dict[str, Any]:
             dst = os.path.join(dst, os.path.basename(src))
 
         shutil.move(src, dst)
+        from backend.core.undo import push_undo
+        push_undo(f"move '{os.path.basename(src)}'", lambda s=dst, d=src: shutil.move(s, d))
         return {"success": True, "source": src, "destination": dst, "message": f"Moved '{source_path}' to '{destination_path}'"}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -204,6 +206,8 @@ def rename_file(source_path: str, new_name: str) -> Dict[str, Any]:
         parent_dir = os.path.dirname(src)
         dst = os.path.join(parent_dir, new_name.strip())
         os.rename(src, dst)
+        from backend.core.undo import push_undo
+        push_undo(f"rename '{os.path.basename(src)}' to '{new_name.strip()}'", lambda s=dst, d=src: os.rename(s, d))
         return {"success": True, "old_path": src, "new_path": dst, "message": f"Renamed to '{new_name}'"}
     except Exception as e:
         return {"success": False, "error": str(e)}

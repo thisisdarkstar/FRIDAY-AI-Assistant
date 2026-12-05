@@ -16,6 +16,9 @@ app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let overlayWindow = null;
+let overlayHideTimer = null;
+let snipWindow = null;
 let tray = null;
 let currentUiMode = 'capsule';
 let capsuleAnchor = null; // { centerX, bottomY }
@@ -205,6 +208,174 @@ function createWindow() {
   } catch (err) {
     console.debug('Global Ctrl+Shift+F shortcut note:', err.message);
   }
+
+  // Global Region-to-Ask Snip Shortcut (Ctrl+Shift+A)
+  try {
+    globalShortcut.register('CommandOrControl+Shift+A', () => {
+      openRegionSnip();
+    });
+  } catch (err) {
+    console.debug('Global Ctrl+Shift+A shortcut note:', err.message);
+  }
+
+  ipcMain.on('overlay-command', (_e, payload) => {
+    handleOverlayCommand(payload);
+  });
+
+  ipcMain.on('start-region-snip', () => {
+    openRegionSnip();
+  });
+
+  ipcMain.on('region-snip-cancel', () => {
+    if (snipWindow && !snipWindow.isDestroyed()) {
+      snipWindow.close();
+      snipWindow = null;
+    }
+  });
+
+  ipcMain.on('region-snip-done', (_e, rect) => {
+    const display = snipWindow && !snipWindow.isDestroyed()
+      ? screen.getDisplayMatching(snipWindow.getBounds())
+      : screen.getPrimaryDisplay();
+    const scale = display.scaleFactor || 1;
+    const originX = display.bounds.x || 0;
+    const originY = display.bounds.y || 0;
+
+    if (snipWindow && !snipWindow.isDestroyed()) {
+      snipWindow.close();
+      snipWindow = null;
+    }
+
+    if (!rect || !mainWindow || mainWindow.isDestroyed()) return;
+    const physicalRect = {
+      x: Math.round((originX + Number(rect.x || 0)) * scale),
+      y: Math.round((originY + Number(rect.y || 0)) * scale),
+      width: Math.max(12, Math.round(Number(rect.width || 0) * scale)),
+      height: Math.max(12, Math.round(Number(rect.height || 0) * scale)),
+    };
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('region-selected', physicalRect);
+  });
+}
+
+function ensureOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
+  const primary = screen.getPrimaryDisplay();
+  const { x, y, width, height } = primary.bounds;
+  overlayWindow = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-overlay.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  overlayWindow.setMenuBarVisibility(false);
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.loadFile(path.join(__dirname, 'overlay.html')).catch((err) => {
+    console.error('Failed to load overlay.html:', err);
+  });
+  overlayWindow.hide();
+  return overlayWindow;
+}
+
+function handleOverlayCommand(payload) {
+  if (!payload) return;
+  const win = ensureOverlayWindow();
+  if (overlayHideTimer) {
+    clearTimeout(overlayHideTimer);
+    overlayHideTimer = null;
+  }
+  if (payload.action === 'clear') {
+    if (!win.isDestroyed()) {
+      win.webContents.send('overlay-command', { action: 'clear' });
+      win.hide();
+    }
+    return;
+  }
+
+  const primary = screen.getPrimaryDisplay();
+  const scale = primary.scaleFactor || 1;
+  const scaledPayload = {
+    ...payload,
+    annotations: (Array.isArray(payload.annotations) ? payload.annotations : []).map((a) => ({
+      ...a,
+      x: Math.round((Number(a.x) || 0) / scale),
+      y: Math.round((Number(a.y) || 0) / scale),
+      width: Math.round((Number(a.width) || 96) / scale),
+      height: Math.round((Number(a.height) || 44) / scale),
+    })),
+  };
+
+  const sendAndShow = () => {
+    if (win.isDestroyed()) return;
+    win.showInactive();
+    win.webContents.send('overlay-command', scaledPayload);
+    const duration = Math.max(800, Number(payload.duration_ms) || 5000);
+    overlayHideTimer = setTimeout(() => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('overlay-command', { action: 'clear' });
+        win.hide();
+      }
+    }, duration + 150);
+  };
+
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', sendAndShow);
+  } else {
+    sendAndShow();
+  }
+}
+
+function openRegionSnip() {
+  if (snipWindow && !snipWindow.isDestroyed()) {
+    snipWindow.focus();
+    return;
+  }
+  const cursorPt = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursorPt);
+  const { x, y, width, height } = display.bounds;
+  snipWindow = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-overlay.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  snipWindow.setMenuBarVisibility(false);
+  snipWindow.setAlwaysOnTop(true, 'screen-saver');
+  snipWindow.loadFile(path.join(__dirname, 'snip.html')).catch((err) => {
+    console.error('Failed to load snip.html:', err);
+  });
+  snipWindow.on('closed', () => {
+    snipWindow = null;
+  });
 }
 
 function quitFridayAll() {
@@ -264,6 +435,12 @@ function createTray() {
             mainWindow.focus();
             mainWindow.webContents.send('toggle-voice');
           }
+        },
+      },
+      {
+        label: 'Region-to-Ask (Ctrl+Shift+A)',
+        click: () => {
+          openRegionSnip();
         },
       },
       {

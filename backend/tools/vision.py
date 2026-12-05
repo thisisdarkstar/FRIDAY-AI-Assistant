@@ -31,6 +31,17 @@ def _attach_interactive_desktop():
         logger.debug(f"Desktop attachment check: {e}")
 
 
+def _encode_pil_base64(img: Any, max_dimension: int = 768) -> str:
+    """Resize if needed and encode a PIL Image as base64 JPEG."""
+    w, h = img.size
+    if max(w, h) > max_dimension:
+        ratio = max_dimension / max(w, h)
+        img = img.resize((max(1, int(w * ratio)), max(1, int(h * ratio))))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
 def capture_screen_base64(max_dimension: int = 768) -> str:
     """Capture current screen and return as optimized base64 JPEG string."""
     _attach_interactive_desktop()
@@ -40,17 +51,18 @@ def capture_screen_base64(max_dimension: int = 768) -> str:
         logger.debug(f"ImageGrab failed ({e}), creating virtual display image fallback.")
         from PIL import Image
         screenshot = Image.new("RGB", (800, 600), color=(20, 24, 33))
+    return _encode_pil_base64(screenshot, max_dimension=max_dimension)
 
-    # Scale down if needed for fast transmission
-    w, h = screenshot.size
-    if max(w, h) > max_dimension:
-        ratio = max_dimension / max(w, h)
-        new_size = (int(w * ratio), int(h * ratio))
-        screenshot = screenshot.resize(new_size)
 
-    buf = io.BytesIO()
-    screenshot.save(buf, format="JPEG", quality=80)
-    return base64.b64encode(buf.getvalue()).decode("utf-8")
+def capture_region_base64(x: int, y: int, width: int, height: int, max_dimension: int = 1024) -> str:
+    """Capture a specific screen rectangle [x, y, width, height] as a base64 JPEG string."""
+    _attach_interactive_desktop()
+    left = max(0, int(x))
+    top = max(0, int(y))
+    right = left + max(12, int(width))
+    bottom = top + max(12, int(height))
+    crop = ImageGrab.grab(bbox=(left, top, right, bottom))
+    return _encode_pil_base64(crop, max_dimension=max_dimension)
 
 
 # Groq currently exposes exactly one multimodal (image-capable) model. Hardcoding a model ID is
@@ -134,29 +146,12 @@ async def _analyze_with_local(prompt: str, b64_image: str) -> Dict[str, Any]:
     return {"success": True, "analysis": analysis, "model": vision_model, "backend": "local"}
 
 
-async def analyze_screen(prompt: str = "Describe what is on the screen and identify any errors or key UI elements") -> Dict[str, Any]:
-    """
-    Capture the screen and describe or diagnose it using a vision-capable LLM.
-
-    Prefers the local Friday Vision model (friday-vision:latest) by default for low latency,
-    and falls back to Groq if explicitly requested or on local failure.
-    """
+async def _analyze_b64_image(prompt: str, b64_image: str) -> Dict[str, Any]:
+    """Run local-first / Groq-fallback multimodal vision analysis on a base64 JPEG image."""
     attempt_errors: List[str] = []
-
-    try:
-        b64_image = capture_screen_base64()
-    except Exception as e:
-        logger.error(f"Screen capture failed before vision analysis: {e}")
-        return {
-            "success": False,
-            "error": f"Screen capture failed: {e}",
-            "fallback_message": "Could not capture the screen to analyze it.",
-        }
-
     provider = os.getenv("VISION_PROVIDER", "local").lower()
     groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
 
-    # Preferred local vision route (default: friday-vision:latest)
     if provider == "local":
         try:
             return await _analyze_with_local(prompt, b64_image)
@@ -169,7 +164,6 @@ async def analyze_screen(prompt: str = "Describe what is on the screen and ident
                 except Exception as ge:
                     attempt_errors.append(f"groq: {ge}")
     else:
-        # Preferred cloud route
         if groq_api_key and groq_api_key != "your_groq_api_key_here":
             try:
                 return await _analyze_with_groq(prompt, b64_image, groq_api_key)
@@ -194,6 +188,42 @@ async def analyze_screen(prompt: str = "Describe what is on the screen and ident
         "error": "; ".join(attempt_errors),
         "fallback_message": "Could not analyze screen. Make sure friday-vision:latest is running in Ollama.",
     }
+
+
+async def analyze_screen(prompt: str = "Describe what is on the screen and identify any errors or key UI elements") -> Dict[str, Any]:
+    """Capture the screen and describe or diagnose it using a vision-capable LLM."""
+    try:
+        b64_image = capture_screen_base64()
+    except Exception as e:
+        logger.error(f"Screen capture failed before vision analysis: {e}")
+        return {
+            "success": False,
+            "error": f"Screen capture failed: {e}",
+            "fallback_message": "Could not capture the screen to analyze it.",
+        }
+    return await _analyze_b64_image(prompt, b64_image)
+
+
+async def analyze_screen_region(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    prompt: str = "What is this? Explain clearly and concisely.",
+) -> Dict[str, Any]:
+    """Capture a specific cropped screen region and analyze it with AI Vision."""
+    try:
+        b64_image = capture_region_base64(x=x, y=y, width=width, height=height)
+    except Exception as e:
+        logger.error(f"Region capture failed: {e}")
+        return {
+            "success": False,
+            "error": f"Region capture failed: {e}",
+            "fallback_message": "Could not capture the selected screen region.",
+        }
+    res = await _analyze_b64_image(prompt, b64_image)
+    res["region"] = {"x": int(x), "y": int(y), "width": int(width), "height": int(height)}
+    return res
 
 
 def extract_text_ocr(bbox: Optional[list] = None) -> Dict[str, Any]:
@@ -593,6 +623,24 @@ def register_vision_tools(bridge: Any) -> None:
             }
         },
         handler=analyze_screen,
+        server_name="vision"
+    )
+
+    bridge.register_manual_tool(
+        name="analyze_screen_region",
+        description="Capture a specific screen rectangle [x, y, width, height] and analyze it with AI Vision.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+                "prompt": {"type": "string", "description": "Question about the selected region."},
+            },
+            "required": ["x", "y", "width", "height"],
+        },
+        handler=analyze_screen_region,
         server_name="vision"
     )
 

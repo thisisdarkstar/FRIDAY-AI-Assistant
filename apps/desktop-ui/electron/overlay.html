@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FRIDAY Screen Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: transparent;
+      pointer-events: none;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    }
+    #layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+    .anno-ring {
+      position: absolute;
+      border-radius: 9999px;
+      border: 3px solid #38bdf8;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.85), inset 0 0 12px rgba(56, 189, 248, 0.35);
+      animation: pulseRing 1.3s ease-in-out infinite;
+    }
+    .anno-box {
+      position: absolute;
+      border-radius: 10px;
+      border: 2.5px solid #38bdf8;
+      background: rgba(56, 189, 248, 0.08);
+      box-shadow: 0 0 20px rgba(56, 189, 248, 0.75);
+      animation: pulseBox 1.4s ease-in-out infinite;
+    }
+    .anno-arrow {
+      position: absolute;
+      width: 42px;
+      height: 42px;
+      filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.95));
+      animation: bounceArrow 0.9s ease-in-out infinite;
+    }
+    .anno-label {
+      position: absolute;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(9, 14, 26, 0.86);
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(8px);
+    }
+    @keyframes pulseRing {
+      0%, 100% { transform: scale(1); opacity: 0.95; }
+      50% { transform: scale(1.08); opacity: 1; }
+    }
+    @keyframes pulseBox {
+      0%, 100% { opacity: 0.9; }
+      50% { opacity: 1; box-shadow: 0 0 28px rgba(56, 189, 248, 0.95); }
+    }
+    @keyframes bounceArrow {
+      0%, 100% { transform: translate(0, 0); }
+      50% { transform: translate(-6px, -6px); }
+    }
+  </style>
+</head>
+<body>
+  <div id="layer"></div>
+  <script>
+    const layer = document.getElementById('layer');
+    let clearTimer = null;
+
+    function clearAll() {
+      if (clearTimer) {
+        clearTimeout(clearTimer);
+        clearTimer = null;
+      }
+      layer.innerHTML = '';
+    }
+
+    function renderAnnotations(payload) {
+      clearAll();
+      if (!payload || payload.action === 'clear') return;
+      const items = Array.isArray(payload.annotations) ? payload.annotations : [];
+      const durationMs = Math.max(800, Number(payload.duration_ms) || 5000);
+
+      for (const item of items) {
+        const x = Number(item.x) || 0;
+        const y = Number(item.y) || 0;
+        const w = Math.max(24, Number(item.width) || 96);
+        const h = Math.max(24, Number(item.height) || 44);
+        const style = (item.style || 'ring').toLowerCase();
+        const label = (item.label || '').trim();
+
+        if (style === 'arrow') {
+          const arrow = document.createElement('div');
+          arrow.className = 'anno-arrow';
+          arrow.style.left = `${Math.max(0, x - 38)}px`;
+          arrow.style.top = `${Math.max(0, y - 38)}px`;
+          arrow.innerHTML = `<svg viewBox="0 0 36 36" fill="none"><path d="M5 5L30 30M30 30H14M30 30V14" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+          layer.appendChild(arrow);
+        } else if (style === 'box') {
+          const box = document.createElement('div');
+          box.className = 'anno-box';
+          box.style.left = `${x - 6}px`;
+          box.style.top = `${y - 6}px`;
+          box.style.width = `${w + 12}px`;
+          box.style.height = `${h + 12}px`;
+          layer.appendChild(box);
+        } else {
+          const pad = 12;
+          const ring = document.createElement('div');
+          ring.className = 'anno-ring';
+          ring.style.left = `${x - pad}px`;
+          ring.style.top = `${y - pad}px`;
+          ring.style.width = `${w + pad * 2}px`;
+          ring.style.height = `${h + pad * 2}px`;
+          layer.appendChild(ring);
+        }
+
+        if (label) {
+          const tag = document.createElement('div');
+          tag.className = 'anno-label';
+          tag.textContent = label;
+          const tagTop = y > 46 ? y - 40 : y + h + 16;
+          tag.style.left = `${Math.max(12, Math.min(window.innerWidth - 260, x))}px`;
+          tag.style.top = `${Math.max(12, tagTop)}px`;
+          layer.appendChild(tag);
+        }
+      }
+
+      clearTimer = setTimeout(clearAll, durationMs);
+    }
+
+    if (window.overlayAPI) {
+      window.overlayAPI.onCommand(renderAnnotations);
+    }
+  </script>
+</body>
+</html>

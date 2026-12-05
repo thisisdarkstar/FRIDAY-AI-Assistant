@@ -38,6 +38,9 @@ from backend.tools.code import register_code_tools
 from backend.tools.productivity import register_productivity_tools
 from backend.tools.workspace import register_workspace_tools
 from backend.tools.dev_media import register_dev_media_tools
+from backend.tools.overlay import register_overlay_tools
+from backend.tools.second_brain_tools import register_second_brain_tools
+from backend.tools.core_tools import register_core_tools
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +79,9 @@ def init_tool_registry(bridge: MCPBridge = mcp_bridge) -> MCPBridge:
     register_productivity_tools(bridge)
     register_workspace_tools(bridge)
     register_dev_media_tools(bridge)
+    register_overlay_tools(bridge)
+    register_second_brain_tools(bridge)
+    register_core_tools(bridge)
     logger.info(f"Tool registry initialized with {len(bridge.tools)} tools.")
     return bridge
 

@@ -497,9 +497,80 @@ async def clear_command_history():
 
 @agent_router.get("/api/briefing")
 async def get_startup_briefing():
-    """Get personalized startup briefing and system status."""
+    """Build a real daily briefing from local calendar events, active reminders, Second Brain, and telemetry."""
+    from datetime import datetime
     user_name = memory_store.get_preference("user_name", "Boss")
-    return {"success": True, "text": f"Welcome, {user_name}. All systems online and ready."}
+    hour = datetime.now().hour
+    greeting = "Good morning" if hour < 12 else ("Good afternoon" if hour < 17 else "Good evening")
+    parts = [f"{greeting}, {user_name}."]
+
+    # Today's calendar events
+    events_count = 0
+    next_event_text = ""
+    try:
+        from backend.tools.calendar_tools import list_calendar_events
+        cal_res = await asyncio.to_thread(list_calendar_events, days_ahead=1, limit=5)
+        events = cal_res.get("events", []) if isinstance(cal_res, dict) else []
+        events_count = len(events)
+        if events:
+            first = events[0]
+            title = first.get("title") or "Untitled event"
+            start = (first.get("start_time") or "")[11:16]
+            next_event_text = f" Next up: {title}" + (f" at {start}" if start else "") + "."
+    except Exception:
+        pass
+
+    if events_count > 0:
+        parts.append(f"You have {events_count} upcoming calendar event{'s' if events_count != 1 else ''}.{next_event_text}")
+    else:
+        parts.append("Your calendar is clear for the next 24 hours.")
+
+    # Active reminders / timers
+    reminders_count = 0
+    try:
+        from backend.tools.scheduler import list_reminders
+        rems = await asyncio.to_thread(list_reminders)
+        reminders_count = len(rems) if isinstance(rems, list) else 0
+        if reminders_count > 0:
+            parts.append(f"You have {reminders_count} active timer{'s' if reminders_count != 1 else ''} or reminder{'s' if reminders_count != 1 else ''}.")
+    except Exception:
+        pass
+
+    # Second Brain status
+    sb_connected = False
+    try:
+        from backend.memory.second_brain import get_second_brain_dir
+        sb_connected = get_second_brain_dir() is not None
+    except Exception:
+        pass
+
+    # Battery / hardware
+    battery_pct = None
+    try:
+        from backend.tools.desktop import get_system_telemetry
+        tel = await asyncio.to_thread(get_system_telemetry)
+        bat = tel.get("battery") if isinstance(tel, dict) else None
+        if isinstance(bat, dict) and bat.get("percent") is not None:
+            battery_pct = int(bat["percent"])
+    except Exception:
+        pass
+
+    status_bits = []
+    if sb_connected:
+        status_bits.append("Second Brain vault connected")
+    if battery_pct is not None:
+        status_bits.append(f"battery at {battery_pct}%")
+    if status_bits:
+        parts.append("System status: " + ", ".join(status_bits) + ".")
+
+    return {
+        "success": True,
+        "text": " ".join(parts),
+        "events_count": events_count,
+        "reminders_count": reminders_count,
+        "second_brain_connected": sb_connected,
+        "battery_percent": battery_pct,
+    }
 
 
 @agent_router.get("/api/session/token")
@@ -532,3 +603,63 @@ async def get_session_state():
 @agent_router.post("/api/session/clear-pending", dependencies=[Depends(verify_security_token)])
 async def clear_pending_session():
     return {"success": True, "cleared": True}
+
+
+class RegionRect(BaseModel):
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+class RegionAskRequest(BaseModel):
+    query: Optional[str] = "What is this? Explain clearly."
+    region: RegionRect
+    speak: Optional[bool] = True
+
+
+@agent_router.post("/api/agent/region-ask", dependencies=[Depends(verify_security_token)])
+async def region_ask(req: RegionAskRequest):
+    """Capture a user-selected screen region, analyze it via vision LLM, and optionally speak the answer."""
+    from backend.tools.vision import analyze_screen_region
+
+    prompt = (req.query or "").strip() or "What is this? Explain clearly."
+    await ws_manager.broadcast("user_query", {"query": f"[Region {req.region.width}x{req.region.height}] {prompt}", "source": "region"})
+    await ws_manager.broadcast("status", {"state": "thinking"})
+
+    memory_store.log_interaction(role="user", content=f"[Screen Region] {prompt}")
+    t0 = time.perf_counter()
+    res = await analyze_screen_region(
+        x=req.region.x,
+        y=req.region.y,
+        width=req.region.width,
+        height=req.region.height,
+        prompt=prompt,
+    )
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+
+    if res.get("success"):
+        ans = (res.get("analysis") or "Done.").strip()
+        memory_store.log_interaction(role="assistant", content=ans)
+        try:
+            from backend.voice.echo_filter import echo_filter
+            echo_filter.record_speech(ans)
+        except Exception:
+            pass
+        await ws_manager.broadcast("agent_response", {
+            "text": ans,
+            "tools_called": ["analyze_screen_region"],
+            "latency_ms": duration_ms,
+        })
+        await ws_manager.broadcast("status", {"state": "idle"})
+        if req.speak and ans:
+            try:
+                from backend.voice.kokoro_tts import kokoro_tts
+                asyncio.create_task(kokoro_tts.speak_stream_async(ans))
+            except Exception as e:
+                logger.debug(f"Region-ask TTS playback note: {e}")
+        return {"success": True, "response": ans, "tools_called": ["analyze_screen_region"], "latency_ms": duration_ms}
+
+    err = res.get("fallback_message") or res.get("error") or "Could not analyze selected region."
+    await ws_manager.broadcast("status", {"state": "idle"})
+    return {"success": False, "response": err, "error": err, "latency_ms": duration_ms}

@@ -342,12 +342,28 @@ class FridayAgentCore:
         """Construct system prompt with injected user profile, preferences, and complete JARVIS capabilities."""
         profile = memory_store.get_all_preferences()
         profile_str = json.dumps(profile, indent=2) if profile else "No profile stored yet."
+        second_brain_block = ""
+        try:
+            from backend.memory.second_brain import load_second_brain_rules
+            sb_rules = load_second_brain_rules()
+            if sb_rules:
+                second_brain_block = f"\n\nSECOND BRAIN NOTES VAULT:\n{sb_rules}"
+        except Exception:
+            pass
+        learned_rules_block = ""
+        try:
+            from backend.memory.learned_rules import format_rules_for_prompt
+            lr = format_rules_for_prompt()
+            if lr:
+                learned_rules_block = f"\n\nLEARNED USER RULES (ALWAYS FOLLOW):\n{lr}"
+        except Exception:
+            pass
 
         return f"""You are FRIDAY, an ultra-capable, proactive, and intelligent personal AI assistant running locally on Windows.
 You have complete system control, Antigravity-grade interactive browser automation, window management, screen recording, media downloads, coding tools, and vision capabilities.
 
 USER PROFILE & STORED PREFERENCES:
-{profile_str}
+{profile_str}{second_brain_block}{learned_rules_block}
 
 CORE CAPABILITIES & TOOLS AVAILABLE:
 1. Interactive Web & Deep Research:
@@ -386,7 +402,10 @@ CORE CAPABILITIES & TOOLS AVAILABLE:
    - Archiving & Search: `create_archive` (.zip), `extract_archive`, `grep_files`, `search_files`, `download_file`.
 10. Screen Recording & Vision:
     - Recording: `record_screen`, `start_screen_recording`, `stop_screen_recording`.
-    - Vision & OCR: `analyze_screen` (multimodal visual reasoning), `extract_text_ocr` (pytesseract text extraction), `click_text_on_screen` (visually locates on-screen text/button and clicks its center), `capture_window_screenshot`, `take_screenshot`.
+    - Vision & OCR: `analyze_screen` (multimodal visual reasoning), `analyze_screen_region` (crops and analyzes a specific screen rectangle), `extract_text_ocr` (pytesseract text extraction), `click_text_on_screen` (visually locates on-screen text/button and clicks its center), `capture_window_screenshot`, `take_screenshot`.
+    - On-Screen Visual Pointer & Annotation Overlay: `highlight_screen_region` (draws a glowing ring/box/arrow on screen), `point_at_text_on_screen` (finds on-screen text and rings it visually without clicking), `clear_screen_annotations`.
+    - Second Brain (Markdown Vault): `configure_second_brain`, `search_second_brain`, `read_second_brain`, `write_second_brain` (persists notes & research; `_raw/` is read-only).
+    - Core Undo, Learned Rules & Window Context: `undo_last_action` (reverses last reversible OS/file action), `add_learned_rule`, `list_learned_rules`, `remove_learned_rule`, `get_active_window_info`.
 11. Coding & Git Development:
     - IDE & Execution: `open_project_in_editor` (opens folder/file in VS Code, Cursor, PyCharm, Sublime, etc.), `run_terminal_command`, `execute_python_code`.
     - Git: `git_quick_action` (one-call 'commit_all', 'pull', 'push', 'sync', 'stash', 'pop_stash', 'status'), `git_status`, `git_diff`, `git_commit`, `git_log`, `git_branch`.
@@ -1391,6 +1410,46 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 return False
         return True
 
+    _COMPLEX_TASK_MARKERS = (
+        "second brain", "summarize", "research", "create a pdf", "create a word",
+        "write a report", "write a document", "analyze", "compare", " and then ",
+        "step by step", "from my notes", "in my notes",
+    )
+
+    @classmethod
+    def _should_escalate_complex_task(cls, user_query: str) -> bool:
+        """Return True when a query needs multi-step tool planning beyond single-turn DesktopIntent."""
+        lower_q = (user_query or "").strip().lower()
+        if not lower_q:
+            return False
+        if any(m in lower_q for m in cls._COMPLEX_TASK_MARKERS):
+            return True
+        return len(lower_q.split()) >= 18
+
+    def _escalate_tool_snapshot(self, base_snap: ModelSnapshot) -> ModelSnapshot:
+        """Build a tool-capable reasoning ModelSnapshot (Groq if configured, else local qwen3.5:4b)."""
+        if self.groq_api_key and self.groq_api_key != "your_groq_api_key_here":
+            try:
+                from openai import AsyncOpenAI
+                groq_client = AsyncOpenAI(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=self.groq_api_key,
+                )
+                return ModelSnapshot(
+                    provider="groq",
+                    model_name=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+                    client=groq_client,
+                    api_base="https://api.groq.com/openai/v1",
+                )
+            except Exception as e:
+                logger.warning(f"[FridayAgentCore] Could not initialize Groq escalation client: {e}")
+        return ModelSnapshot(
+            provider="ollama",
+            model_name=os.getenv("COMPLEX_TASK_MODEL", "qwen3.5:4b"),
+            client=base_snap.client,
+            api_base=base_snap.api_base,
+        )
+
     async def run_step(
         self,
         user_query: str,
@@ -1483,9 +1542,32 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 prior_str = f"[Prior Action: {json.dumps(self._last_executed_action)}]"
                 effective_query = f"{prior_str}\n{effective_query}"
                 logger.info(f"[FridayAgentCore] Injected 2-turn context for DesktopIntent anaphora: {prior_str}")
+        elif not is_intent_init and intent != "GREETING":
+            try:
+                from backend.utils.window_context import format_window_context_tag
+                win_tag = format_window_context_tag()
+                if win_tag:
+                    effective_query = f"{win_tag}\n{effective_query}"
+            except Exception:
+                pass
 
         if effective_query:
             messages.append({"role": "user", "content": effective_query})
+
+        # Fast-Path Reversible OS/File Action Undo (Instant Zero-Latency Reversal)
+        norm_undo_q = memory_store.normalize_command_query(user_query)
+        if norm_undo_q in ("undo", "undo that", "undo last action", "undo my last action", "revert that"):
+            from backend.core.undo import can_undo, undo_last
+            if can_undo():
+                u_res = undo_last()
+                total_time = int((time.time() - start_time) * 1000)
+                return {
+                    "success": bool(u_res.get("success")),
+                    "response": u_res.get("message", "Done."),
+                    "tools_called": ["undo_last_action"],
+                    "latency_ms": total_time,
+                    "terminal_verified": bool(u_res.get("success")),
+                }
             
         # Fast-Path Voice Switching Command Detection (Instant Zero-Latency Execution)
         voice_switch_match = re.match(
@@ -1651,9 +1733,19 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         # (HUD "switch model") cannot corrupt the in-flight client/model mid-request.
         snap = self._snapshot_model()
         is_desktop_intent = self._is_neural_intent_model(snap.model_name, snap.provider)
+        max_turns = 3
+
+        if is_desktop_intent and self._should_escalate_complex_task(user_query):
+            snap = self._escalate_tool_snapshot(snap)
+            is_desktop_intent = False
+            max_turns = 5
+            if messages and messages[0].get("role") == "system":
+                messages[0]["content"] = self._build_system_prompt()
+            logger.info(
+                f"[FridayAgentCore] Escalated complex multi-step query to {snap.provider}:{snap.model_name} (max_turns={max_turns})"
+            )
 
         try:
-            max_turns = 3
             last_task_res: Optional[Dict[str, Any]] = None
 
             for turn in range(max_turns):
