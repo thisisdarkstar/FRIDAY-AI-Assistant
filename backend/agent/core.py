@@ -1736,6 +1736,54 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 "terminal_verified": False,
             }
             
+        # Fast-Path Timer / Reminder Listing & Cancellation (avoids Whisper/router hallucinations)
+        _timer_q = re.sub(
+            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well|um|uh)[\s,]+)+",
+            "",
+            _raw_lower_q,
+        ).strip()
+        _timer_noun = r"(?:timer|timers|alarm|alarms|reminder|reminders)"
+        _is_timer_list = (
+            bool(re.search(rf"\b(?:list|least|show|check|what(?:'s|\s+are|\s+is)|any|active|current|my)\b.*\b{_timer_noun}\b", _timer_q))
+            or bool(re.match(rf"^(?:the\s+)?(?:reminder|reminders|timer|timers),?\s*(?:list|least)\s+{_timer_noun}\b.*$", _timer_q))
+        ) and not re.search(r"\b(?:set|create|add|start|make|remind\s+me|cancel|stop|delete|remove|clear|pause|resume)\b", _timer_q)
+        if _is_timer_list:
+            from backend.memory.refinement_log import record_refinement_case
+            from backend.tools.scheduler import list_timers
+            record_refinement_case(user_query, "fast_path_rescue", expected_tool="list_timers", model_name=snap_init.model_name)
+            t_res = list_timers()
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": True,
+                "response": t_res.get("message", "You have no active timers or reminders."),
+                "tools_called": ["list_timers"],
+                "latency_ms": total_time,
+                "terminal_verified": True,
+            }
+
+        _is_timer_cancel = bool(re.search(
+            rf"\b(?:cancel|stop|delete|remove|clear|dismiss)\b.*\b{_timer_noun}\b",
+            _timer_q,
+        ))
+        if _is_timer_cancel:
+            from backend.memory.refinement_log import record_refinement_case
+            from backend.tools.scheduler import cancel_timer
+            record_refinement_case(user_query, "fast_path_rescue", expected_tool="cancel_timer", model_name=snap_init.model_name)
+            if re.search(r"\b(?:all|both|every|timers|reminders|alarms)\b", _timer_q) and not re.search(r"\bfor\s+\w+", _timer_q):
+                _t_target = "all"
+            else:
+                _m_for = re.search(r"\b(?:for|of|about|named|called)\s+(.+)$", _timer_q)
+                _t_target = _m_for.group(1).strip(" .,!?") if _m_for else None
+            c_res = cancel_timer(target=_t_target)
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": bool(c_res.get("success", False)),
+                "response": c_res.get("message") or c_res.get("error") or "Done.",
+                "tools_called": ["cancel_timer"],
+                "latency_ms": total_time,
+                "terminal_verified": bool(c_res.get("success", False)),
+            }
+
         # Fast-Path Voice Switching Command Detection (Instant Zero-Latency Execution)
         voice_switch_match = re.match(
             r'^(?:please\s+)?(?:change|switch|set|use)\s+(?:the\s+|your\s+|assistant\s+)?(?:tts\s+)?voice\s+(?:to\s+)?(.+)$',

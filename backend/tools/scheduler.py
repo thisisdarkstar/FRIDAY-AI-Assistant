@@ -231,6 +231,38 @@ class AssistantScheduler:
         res["message"] = f"Timer set for {sec} seconds ({msg})"
         return res
 
+    @staticmethod
+    def _normalize_duration_words(text: str) -> str:
+        """Convert spoken number words (e.g. 'two minutes', 'half an hour') to digits."""
+        import re
+        s = text.strip().lower()
+        s = re.sub(r"\bhalf\s+(?:an?\s+)?hour\b", "30 minutes", s)
+        s = re.sub(r"\bquarter\s+(?:of\s+an?\s+)?hour\b", "15 minutes", s)
+        s = re.sub(r"\b(?:a\s+)?couple\s+(?:of\s+)?", "2 ", s)
+        s = re.sub(r"\b(?:a\s+)?few\s+", "3 ", s)
+        s = re.sub(r"\b(?:a|an)\s+(?=(?:minute|minutes|min|hour|hours|hr|second|seconds|sec)\b)", "1 ", s)
+
+        tens = {
+            "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+            "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+        }
+        ones = {
+            "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+            "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+            "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+            "nineteen": 19,
+        }
+        # Compound tens+ones like "twenty five" or "twenty-five"
+        compound_re = re.compile(
+            r"\b(" + "|".join(tens.keys()) + r")[\s-]+(" + "|".join(k for k in ones if 1 <= ones[k] <= 9) + r")\b"
+        )
+        s = compound_re.sub(lambda m: str(tens[m.group(1)] + ones[m.group(2)]), s)
+        all_words = {**tens, **ones}
+        word_re = re.compile(r"\b(" + "|".join(all_words.keys()) + r")\b")
+        s = word_re.sub(lambda m: str(all_words[m.group(1)]), s)
+        return s
+
     def set_reminder(
         self,
         message: str = "Reminder",
@@ -255,22 +287,24 @@ class AssistantScheduler:
             except Exception:
                 pass
 
-        # 2. Parse relative duration like "in 10 minutes", "10m", "10 min", "1 hour", "30s"
+        # 2. Parse relative duration like "in 10 minutes", "in two minutes", "10m", "half an hour", "30s"
         dur_sec = None
+        clean_dur = ""
         if t_input:
             clean_dur = re.sub(r'^(?:in\s+|after\s+)', '', t_input).strip()
+            clean_dur_norm = self._normalize_duration_words(clean_dur)
             # minutes
-            m_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)$', clean_dur)
+            m_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)$', clean_dur_norm)
             if m_match:
                 dur_sec = int(float(m_match.group(1)) * 60)
             else:
                 # hours
-                h_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)$', clean_dur)
+                h_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)$', clean_dur_norm)
                 if h_match:
                     dur_sec = int(float(h_match.group(1)) * 3600)
                 else:
                     # seconds
-                    s_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)$', clean_dur)
+                    s_match = re.match(r'^(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)$', clean_dur_norm)
                     if s_match:
                         dur_sec = int(float(s_match.group(1)))
 
@@ -414,7 +448,7 @@ class AssistantScheduler:
             return {"success": False, "message": "No active timers or alarms are currently running."}
 
         t_clean = (target or "").strip().lower()
-        if t_clean == "all":
+        if t_clean in ("all", "both", "every", "all timers", "all reminders", "all alarms"):
             count = len(jobs)
             for j in jobs:
                 self.cancel_reminder(j.id)
@@ -670,8 +704,41 @@ class AssistantScheduler:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def cancel_reminder(self, job_id: str) -> Dict[str, Any]:
-        """Cancel a reminder by job ID."""
+    def format_active_timers_summary(self) -> Dict[str, Any]:
+        """Return active timers/reminders along with a natural spoken summary."""
+        items = self.list_reminders()
+        if not items:
+            return {
+                "success": True,
+                "timers": [],
+                "count": 0,
+                "message": "You have no active timers or reminders.",
+            }
+        parts = []
+        for item in items:
+            label = item.get("message") or item.get("timer_type", "Timer").title()
+            rem = int(item.get("remaining_seconds", 0))
+            mins, secs = divmod(rem, 60)
+            hrs, mins = divmod(mins, 60)
+            if hrs:
+                t_str = f"{hrs}h {mins}m"
+            elif mins:
+                t_str = f"{mins}m {secs}s" if secs else f"{mins} minute{'s' if mins != 1 else ''}"
+            else:
+                t_str = f"{secs} seconds"
+            paused_tag = " (paused)" if item.get("is_paused") else ""
+            parts.append(f"{label} ({t_str} left{paused_tag})")
+        return {
+            "success": True,
+            "timers": items,
+            "count": len(items),
+            "message": f"You have {len(items)} active timer{'s' if len(items) != 1 else ''}: " + ", ".join(parts) + ".",
+        }
+
+    def cancel_reminder(self, job_id: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
+        """Cancel a reminder by job ID, or fall back to label/active/all matching."""
+        if not job_id or not self.scheduler.get_job(job_id):
+            return self.cancel_timer(target=target or job_id)
         try:
             self.scheduler.remove_job(job_id)
             meta = self._job_metadata.pop(job_id, {})
@@ -703,8 +770,11 @@ def set_reminder(message: str = "Reminder", time_str: Optional[str] = None, seco
 def list_reminders() -> List[Dict[str, Any]]:
     return assistant_scheduler.list_reminders()
 
-def cancel_reminder(job_id: str) -> Dict[str, Any]:
-    return assistant_scheduler.cancel_reminder(job_id=job_id)
+def list_timers() -> Dict[str, Any]:
+    return assistant_scheduler.format_active_timers_summary()
+
+def cancel_reminder(job_id: Optional[str] = None, target: Optional[str] = None) -> Dict[str, Any]:
+    return assistant_scheduler.cancel_reminder(job_id=job_id, target=target)
 
 def cancel_timer(target: Optional[str] = None) -> Dict[str, Any]:
     return assistant_scheduler.cancel_timer(target=target)
@@ -825,6 +895,13 @@ def register_scheduler_tools(bridge: Any) -> None:
         server_name="scheduler"
     )
     bridge.register_manual_tool(
+        name="list_timers",
+        description="List all active timers, alarms, and reminders with remaining time",
+        input_schema={"type": "object", "properties": {}},
+        handler=assistant_scheduler.format_active_timers_summary,
+        server_name="scheduler"
+    )
+    bridge.register_manual_tool(
         name="list_reminders",
         description="List all scheduled active reminders and timers",
         input_schema={"type": "object", "properties": {}},
@@ -833,11 +910,13 @@ def register_scheduler_tools(bridge: Any) -> None:
     )
     bridge.register_manual_tool(
         name="cancel_reminder",
-        description="Cancel a scheduled reminder by its ID",
+        description="Cancel a scheduled reminder or timer by its ID, label, 'all', or omit to cancel the active one",
         input_schema={
             "type": "object",
-            "properties": {"job_id": {"type": "string"}},
-            "required": ["job_id"]
+            "properties": {
+                "job_id": {"type": "string", "description": "Optional job ID"},
+                "target": {"type": "string", "description": "Optional label, 'all', or 'active'"}
+            }
         },
         handler=assistant_scheduler.cancel_reminder,
         server_name="scheduler"

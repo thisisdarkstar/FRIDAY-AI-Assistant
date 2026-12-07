@@ -339,10 +339,20 @@ export class VoiceSessionController {
       'cut it out',
       'stop it',
     ];
+    const hasActionObject =
+      /\b(timer|timers|alarm|alarms|reminder|reminders|recording|music|media|video|song|playback|download|pc|computer|laptop|system)\b/i.test(
+        cleanLower
+      );
     const isHardStop =
-      hardStopWords.some(
-        (s) => cleanLower === s || cleanLower.endsWith(` ${s}`) || cleanLower.startsWith(`${s} `) || cleanLower.includes(` ${s} `)
-      ) || /\b(that'?s enough|that is enough|stop talking|be quiet|shut up)\b/i.test(cleanLower);
+      (!hasActionObject &&
+        hardStopWords.some(
+          (s) =>
+            cleanLower === s ||
+            cleanLower.endsWith(` ${s}`) ||
+            cleanLower.startsWith(`${s} `) ||
+            cleanLower.includes(` ${s} `)
+        )) ||
+      /\b(that'?s enough|that is enough|stop talking|be quiet|shut up)\b/i.test(cleanLower);
 
     if (isHardStop) {
       console.log('[VoiceSessionController] Fast hard stop recognized:', cleanLower);

@@ -279,18 +279,29 @@ class VoiceSessionManager:
             "stop task", "cancel task", "stop the task", "cancel the task", "cancel that"
         }
 
+        # Domain commands like "cancel the timer", "cancel all reminders", or "stop the alarm"
+        # must reach the agent instead of being swallowed as a TTS barge-in hard stop.
+        _has_action_object = bool(re.search(
+            r"\b(timer|timers|alarm|alarms|reminder|reminders|recording|music|media|video|song|playback|download)\b",
+            clean_lower,
+        ))
         is_hard_stop = (
             clean_lower in hard_stop_phrases
             or clean_lower in task_cancel_phrases
-            or any(clean_lower.endswith(f" {s}") for s in [
-                "stop", "shut up", "be quiet", "silence", "cancel", "never mind",
-                "forget it", "that's enough", "thats enough", "that is enough",
-                "enough", "stop talking", "cut it out", "that'll do"
-            ])
-            or any(clean_lower.startswith(f"{s} ") for s in [
-                "stop", "shut up", "be quiet", "cancel", "that's enough",
-                "thats enough", "that is enough", "enough", "stop talking"
-            ])
+            or (
+                not _has_action_object
+                and (
+                    any(clean_lower.endswith(f" {s}") for s in [
+                        "stop", "shut up", "be quiet", "silence", "cancel", "never mind",
+                        "forget it", "that's enough", "thats enough", "that is enough",
+                        "enough", "stop talking", "cut it out", "that'll do"
+                    ])
+                    or any(clean_lower.startswith(f"{s} ") for s in [
+                        "stop", "shut up", "be quiet", "cancel", "that's enough",
+                        "thats enough", "that is enough", "enough", "stop talking"
+                    ])
+                )
+            )
             or bool(re.search(r"\b(that'?s enough|that is enough|stop talking|be quiet|shut up)\b", clean_lower))
         )
 
