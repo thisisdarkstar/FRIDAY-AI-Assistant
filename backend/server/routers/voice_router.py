@@ -188,7 +188,8 @@ async def handle_transcribe_audio(req: Request):
         return {"success": False, "error": "Unable to decode audio format", "text": ""}
 
     try:
-        text = voice_engine.transcribe_chunk(data)
+        import asyncio
+        text = await asyncio.to_thread(voice_engine.transcribe_chunk, data)
         logger.info(f"[VoiceRouter] Transcribed audio upload: '{text}'")
         return {"success": True, "text": text, "transcript": text}
     except Exception as e:

@@ -155,7 +155,9 @@ class GoalVerifier:
 
         # 10. Negative Predicates: Window Closed
         if p_type == "window_closed":
-            target_lower = target.lower()
+            target_lower = target.strip().lower()
+            if not target_lower or target_lower in ("active", "current", "foreground"):
+                return True
             if world.all_windows:
                 for w in world.all_windows:
                     if target_lower in w.title.lower():

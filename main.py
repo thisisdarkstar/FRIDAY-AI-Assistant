@@ -49,7 +49,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("FRIDAY")
 
 
-def ensure_ollama_running(base_url: str = "http://127.0.0.1:11434", timeout_s: float = 8.0) -> bool:
+def ensure_ollama_running(base_url: str = "http://127.0.0.1:11434", timeout_s: float = 20.0) -> bool:
     """Ensure local Ollama server is running before starting FRIDAY; auto-start 'ollama serve' if down."""
     import shutil
     import subprocess

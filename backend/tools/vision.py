@@ -42,9 +42,30 @@ def _encode_pil_base64(img: Any, max_dimension: int = 768) -> str:
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
-def capture_screen_base64(max_dimension: int = 768) -> str:
-    """Capture current screen and return as optimized base64 JPEG string."""
+def _capture_monitor_bbox(bounds: Dict[str, int], max_dimension: int = 1024) -> str:
+    """Capture a specific monitor bounding box (supports negative/secondary Windows coordinates)."""
     _attach_interactive_desktop()
+    bbox = (
+        int(bounds["left"]),
+        int(bounds["top"]),
+        int(bounds["right"]),
+        int(bounds["bottom"]),
+    )
+    try:
+        screenshot = ImageGrab.grab(bbox=bbox, all_screens=True)
+    except Exception:
+        screenshot = ImageGrab.grab(bbox=bbox)
+    return _encode_pil_base64(screenshot, max_dimension=max_dimension)
+
+
+def capture_screen_base64(max_dimension: int = 768, monitor_index: Optional[int] = None) -> str:
+    """Capture current screen (or a specific monitor_index) and return as base64 JPEG string."""
+    _attach_interactive_desktop()
+    if monitor_index is not None:
+        from backend.tools.display import get_monitors_info
+        mons = get_monitors_info().get("monitors", [])
+        if 0 <= monitor_index < len(mons):
+            return _capture_monitor_bbox(mons[monitor_index]["bounds"], max_dimension=max_dimension)
     try:
         screenshot = ImageGrab.grab()
     except Exception as e:
@@ -90,12 +111,23 @@ def _is_model_unavailable_error(err: Exception) -> bool:
 
 
 def _vision_messages(prompt: str, b64_image: str) -> List[Dict[str, Any]]:
-    """Build the OpenAI-compatible multimodal message payload."""
+    """Build the OpenAI-compatible multimodal message payload with concise voice-friendly guidance."""
+    lower_p = (prompt or "").lower()
+    wants_verbose = any(k in lower_p for k in ("full detail", "list everything", "verbatim", "read all", "every "))
+    guidance = (
+        ""
+        if wants_verbose
+        else (
+            "Respond in 2 to 4 concise, natural plain-text sentences suitable for speaking aloud. "
+            "Highlight only the active app/website, the main content, and any error or notable status. "
+            "Do not use markdown headings, bullet lists, or exhaustive UI inventories.\n\nUser request: "
+        )
+    )
     return [
         {
             "role": "user",
             "content": [
-                {"type": "text", "text": prompt},
+                {"type": "text", "text": f"{guidance}{prompt}"},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_image}"}},
             ],
         }
@@ -126,7 +158,7 @@ async def _analyze_with_local(prompt: str, b64_image: str) -> Dict[str, Any]:
 
     base_url = os.getenv("LLM_ENDPOINT", "http://localhost:11434/v1")
     vision_model = os.getenv("VISION_MODEL", "friday-vision:latest")
-    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=60.0)
+    client = AsyncOpenAI(base_url=base_url, api_key="ollama", timeout=25.0, max_retries=0)
 
     logger.info(f"Analyzing screen with local endpoint ({base_url}, model: {vision_model})...")
     chat_completion = await client.chat.completions.create(
@@ -142,14 +174,16 @@ async def _analyze_with_local(prompt: str, b64_image: str) -> Dict[str, Any]:
         raw_msg = msg.model_dump() if hasattr(msg, "model_dump") else {}
         reasoning = getattr(msg, "reasoning", "") or raw_msg.get("reasoning") or raw_msg.get("thinking") or ""
         analysis = str(reasoning).strip()
+    if not analysis:
+        raise RuntimeError(f"Local vision model '{vision_model}' returned an empty response.")
 
     return {"success": True, "analysis": analysis, "model": vision_model, "backend": "local"}
 
 
 async def _analyze_b64_image(prompt: str, b64_image: str) -> Dict[str, Any]:
-    """Run local-first / Groq-fallback multimodal vision analysis on a base64 JPEG image."""
+    """Run fast cloud-first (when configured) or local-first multimodal vision analysis."""
     attempt_errors: List[str] = []
-    provider = os.getenv("VISION_PROVIDER", "local").lower()
+    provider = os.getenv("VISION_PROVIDER", "auto").lower()
     groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
 
     if provider == "local":
@@ -190,8 +224,159 @@ async def _analyze_b64_image(prompt: str, b64_image: str) -> Dict[str, Any]:
     }
 
 
-async def analyze_screen(prompt: str = "Describe what is on the screen and identify any errors or key UI elements") -> Dict[str, Any]:
-    """Capture the screen and describe or diagnose it using a vision-capable LLM."""
+async def _set_vision_border_glow(
+    active: bool,
+    label: str = "FRIDAY Vision · Analyzing screen...",
+    monitors: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Broadcast screen edge glow on/off to the targeted monitor(s) while Vision LLM is analyzing."""
+    try:
+        from backend.server.websocket_manager import ws_manager
+        if active:
+            payload: Dict[str, Any] = {
+                "action": "border_glow",
+                "label": label,
+                "duration_ms": 25000,
+            }
+            if monitors:
+                payload["monitors"] = [
+                    {
+                        "bounds": m.get("bounds"),
+                        "scale_factor": m.get("scale_factor", 1.0),
+                        "is_primary": bool(m.get("is_primary", False)),
+                    }
+                    for m in monitors
+                    if m.get("bounds")
+                ]
+            await ws_manager.broadcast("screen_overlay", payload)
+        else:
+            await ws_manager.broadcast("screen_overlay", {"action": "clear"})
+    except Exception:
+        pass
+
+
+async def analyze_screen(
+    prompt: str = "Describe what is on the screen and identify any errors or key UI elements",
+    monitor_index: Optional[int] = None,
+    all_monitors: bool = False,
+    exclude_primary: bool = False,
+) -> Dict[str, Any]:
+    """Capture the primary, specific, or multiple monitors and describe them using a vision-capable LLM."""
+    import asyncio
+    from backend.tools.display import get_monitors_info
+
+    if all_monitors or exclude_primary:
+        mons_info = get_monitors_info()
+        monitors = mons_info.get("monitors", [])
+        if not monitors:
+            # Fallback to single primary grab if monitor enumeration returned empty
+            all_monitors = False
+            exclude_primary = False
+        else:
+            targets = [
+                (idx, m) for idx, m in enumerate(monitors)
+                if not (exclude_primary and m.get("is_primary"))
+            ]
+            if exclude_primary and not targets:
+                return {
+                    "success": True,
+                    "analysis": "Only one screen is currently connected, so there are no other screens to inspect.",
+                    "monitors_analyzed": 0,
+                }
+
+            captured: List[tuple[int, Dict[str, Any], str]] = []
+            for idx, m in targets:
+                try:
+                    b64 = _capture_monitor_bbox(m["bounds"], max_dimension=1024)
+                    captured.append((idx, m, b64))
+                except Exception as e:
+                    logger.warning(f"Failed to capture monitor {idx + 1}: {e}")
+
+            if not captured:
+                return {
+                    "success": False,
+                    "error": "Failed to capture target monitors.",
+                    "fallback_message": "Could not capture the other screens to analyze them.",
+                }
+
+            await _set_vision_border_glow(
+                True,
+                label=f"FRIDAY Vision · Analyzing {len(captured)} screen(s)...",
+                monitors=[m for _, m, _ in captured],
+            )
+            try:
+                per_prompt = (
+                    f"{prompt}\n"
+                    "Be concise and clearly describe the visible windows, apps, or content on this specific monitor."
+                )
+                results = await asyncio.gather(
+                    *[_analyze_b64_image(per_prompt, b64) for _, _, b64 in captured],
+                    return_exceptions=True,
+                )
+            finally:
+                await _set_vision_border_glow(False)
+
+            sections: List[str] = []
+            any_success = False
+            last_error = None
+            for (idx, m, _), res in zip(captured, results):
+                label = f"Screen {idx + 1}" + (" (Primary)" if m.get("is_primary") else "")
+                if isinstance(res, Exception):
+                    last_error = str(res)
+                    sections.append(f"{label}: Could not analyze ({res}).")
+                elif res.get("success"):
+                    any_success = True
+                    text = (res.get("analysis") or "").strip()
+                    sections.append(f"{label}: {text}")
+                else:
+                    last_error = res.get("fallback_message") or res.get("error")
+                    sections.append(f"{label}: Could not analyze ({last_error}).")
+
+            if not any_success:
+                return {
+                    "success": False,
+                    "error": last_error or "Vision analysis failed on all target monitors.",
+                    "fallback_message": last_error or "Could not analyze the screens.",
+                }
+
+            return {
+                "success": True,
+                "analysis": "\n\n".join(sections),
+                "monitors_analyzed": len(captured),
+            }
+
+    if monitor_index is not None:
+        mons_info = get_monitors_info()
+        monitors = mons_info.get("monitors", [])
+        if monitors and not (0 <= monitor_index < len(monitors)):
+            return {
+                "success": False,
+                "error": f"Monitor index {monitor_index} out of range ({len(monitors)} detected).",
+                "fallback_message": f"I only detect {len(monitors)} screen(s), so screen {monitor_index + 1} is not available.",
+            }
+        try:
+            b64_image = capture_screen_base64(max_dimension=1024, monitor_index=monitor_index)
+        except Exception as e:
+            logger.error(f"Monitor {monitor_index + 1} capture failed: {e}")
+            return {
+                "success": False,
+                "error": f"Screen capture failed: {e}",
+                "fallback_message": f"Could not capture screen {monitor_index + 1} to analyze it.",
+            }
+        target_mon = [monitors[monitor_index]] if monitors and 0 <= monitor_index < len(monitors) else None
+        await _set_vision_border_glow(
+            True,
+            label=f"FRIDAY Vision · Analyzing Screen {monitor_index + 1}...",
+            monitors=target_mon,
+        )
+        try:
+            res = await _analyze_b64_image(prompt, b64_image)
+            if res.get("success") and res.get("analysis"):
+                res["analysis"] = f"Screen {monitor_index + 1}: {res['analysis'].strip()}"
+            return res
+        finally:
+            await _set_vision_border_glow(False)
+
     try:
         b64_image = capture_screen_base64()
     except Exception as e:
@@ -201,7 +386,11 @@ async def analyze_screen(prompt: str = "Describe what is on the screen and ident
             "error": f"Screen capture failed: {e}",
             "fallback_message": "Could not capture the screen to analyze it.",
         }
-    return await _analyze_b64_image(prompt, b64_image)
+    await _set_vision_border_glow(True)
+    try:
+        return await _analyze_b64_image(prompt, b64_image)
+    finally:
+        await _set_vision_border_glow(False)
 
 
 async def analyze_screen_region(
@@ -221,7 +410,11 @@ async def analyze_screen_region(
             "error": f"Region capture failed: {e}",
             "fallback_message": "Could not capture the selected screen region.",
         }
-    res = await _analyze_b64_image(prompt, b64_image)
+    await _set_vision_border_glow(True, label="FRIDAY Vision · Analyzing region...")
+    try:
+        res = await _analyze_b64_image(prompt, b64_image)
+    finally:
+        await _set_vision_border_glow(False)
     res["region"] = {"x": int(x), "y": int(y), "width": int(width), "height": int(height)}
     return res
 
@@ -233,7 +426,15 @@ def extract_text_ocr(bbox: Optional[list] = None) -> Dict[str, Any]:
     """
     try:
         import pytesseract
+        for cand in (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        ):
+            if os.path.isfile(cand):
+                pytesseract.pytesseract.tesseract_cmd = cand
+                break
 
+        _attach_interactive_desktop()
         if bbox and len(bbox) == 4:
             img = ImageGrab.grab(bbox=tuple(bbox))
         else:
@@ -612,13 +813,27 @@ def register_vision_tools(bridge: Any) -> None:
     """Register screen vision analysis and OCR tools into MCP bridge."""
     bridge.register_manual_tool(
         name="analyze_screen",
-        description="Capture the current computer screen and analyze its visual content, active windows, or error messages with AI Vision",
+        description="Capture the primary, a specific, or all connected computer screens and analyze their visual content with AI Vision",
         input_schema={
             "type": "object",
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "Specific question or request about the screen (e.g. 'What error is shown in the terminal?')"
+                    "description": "Specific question or request about the screen(s) (e.g. 'What error is shown in the terminal?')"
+                },
+                "monitor_index": {
+                    "type": "integer",
+                    "description": "Optional 0-based monitor index (e.g. 0 for Screen 1, 1 for Screen 2)"
+                },
+                "all_monitors": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Set true to inspect all connected monitors"
+                },
+                "exclude_primary": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Set true with all_monitors=true to inspect only the non-primary ('other') screens"
                 }
             }
         },

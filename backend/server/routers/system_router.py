@@ -177,3 +177,10 @@ async def toggle_clipboard_sentry_endpoint(req: ClipboardToggleRequest):
     else:
         clipboard_sentry.stop()
     return {"success": True, "enabled": bool(req.enabled)}
+
+
+@system_router.get("/api/daily/refinement-log")
+async def get_refinement_log_endpoint(limit: int = 50):
+    """Return recorded v10 routing failures and fast-path rescues for fine-tuning."""
+    from backend.memory.refinement_log import read_refinement_cases
+    return {"success": True, **read_refinement_cases(limit=limit)}

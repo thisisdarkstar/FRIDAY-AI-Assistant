@@ -124,6 +124,33 @@ async def _start_background_maintenance():
 
     app.state.tts_prewarm_task = asyncio.create_task(_prewarm_tts_cache())
 
+    # Pre-warm local Ollama router model into VRAM so first voice command has zero 28s cold-load lag
+    async def _prewarm_ollama_model():
+        try:
+            from backend.agent.core import friday_agent
+            if "ollama" not in str(friday_agent.provider).lower():
+                return
+            import urllib.request
+            import json
+            def _warm():
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11434/api/generate",
+                    data=json.dumps({
+                        "model": friday_agent.model_name,
+                        "prompt": "",
+                        "keep_alive": "30m",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    resp.read()
+            await asyncio.to_thread(_warm)
+            logger.info(f"[Startup] Pre-warmed Ollama model '{friday_agent.model_name}' in VRAM (keep_alive=30m).")
+        except Exception as e:
+            logger.debug(f"[Startup] Ollama pre-warm note: {e}")
+
+    app.state.ollama_prewarm_task = asyncio.create_task(_prewarm_ollama_model())
+
     # Start opt-in Clipboard Sentry if enabled in preferences
     try:
         if memory_store.get_preference("clipboard_sentry_enabled", False):
@@ -132,12 +159,20 @@ async def _start_background_maintenance():
     except Exception:
         pass
 
+    # Start Proactive Calendar Alerts background loop (1h / 15m / NOW windows)
+    try:
+        from backend.background.proactive_events import proactive_calendar_loop
+        app.state.proactive_calendar_task = asyncio.create_task(proactive_calendar_loop(60))
+    except Exception as e:
+        logger.debug(f"[Startup] Proactive calendar loop note: {e}")
+
 
 @app.on_event("shutdown")
 async def _stop_background_maintenance():
-    task = getattr(app.state, "maintenance_task", None)
-    if task:
-        task.cancel()
+    for attr in ("maintenance_task", "proactive_calendar_task"):
+        task = getattr(app.state, attr, None)
+        if task:
+            task.cancel()
     try:
         from backend.utils.clipboard_sentry import clipboard_sentry
         clipboard_sentry.stop()

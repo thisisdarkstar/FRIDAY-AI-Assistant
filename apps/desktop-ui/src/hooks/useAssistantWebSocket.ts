@@ -222,6 +222,12 @@ export function useAssistantWebSocket({
                   detail: data.data || data,
                 })
               );
+            } else if (eventType === 'voice_mode') {
+              window.dispatchEvent(
+                new CustomEvent('friday_voice_mode', {
+                  detail: data.data || data,
+                })
+              );
             }
           } catch (err) {
             console.error('[HUD WS] Error processing message:', err);

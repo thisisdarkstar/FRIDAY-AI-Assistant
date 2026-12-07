@@ -5,8 +5,10 @@ import { AssistantState } from './OrbVisualizer';
 interface CapsuleBarProps {
   state: AssistantState;
   isVoiceActive: boolean;
+  isStandby?: boolean;
   audioLevel: number;
   transcript: string;
+  latestReply?: string;
   isPopupOpen: boolean;
   onToggleMic: () => void;
   onPttHold: () => void;
@@ -33,8 +35,10 @@ const STATE_LABEL: Record<AssistantState, string> = {
 export const CapsuleBar: React.FC<CapsuleBarProps> = ({
   state,
   isVoiceActive,
+  isStandby = false,
   audioLevel,
   transcript,
+  latestReply = '',
   isPopupOpen,
   onToggleMic,
   onPttHold,
@@ -95,8 +99,19 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
   return (
     <div
       onPointerDown={handlePointerDown}
-      className="friday-glass-capsule flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full border border-cyan-400/30 select-none cursor-grab active:cursor-grabbing"
+      className={`friday-glass-capsule relative overflow-hidden flex items-center justify-between gap-2.5 w-[352px] h-[64px] px-3 rounded-full border select-none cursor-grab active:cursor-grabbing transition-all duration-300 ${
+        isStandby && state === 'idle'
+          ? 'border-indigo-400/25 opacity-85'
+          : state === 'thinking'
+          ? 'border-amber-400/45'
+          : 'border-cyan-400/30'
+      }`}
     >
+      {state === 'thinking' && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] overflow-hidden">
+          <div className="friday-thinking-sweep h-full w-1/2 bg-gradient-to-r from-transparent via-amber-400/90 to-transparent" />
+        </div>
+      )}
       {/* Left: Visual Gesture Orb + Reactive Waveform */}
       <button
         type="button"
@@ -123,13 +138,15 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
             return (
               <span
                 key={idx}
-                className={`w-[2.5px] rounded-full transition-all duration-100 ${
+                className={`w-[2.5px] rounded-full transition-[height,background-color] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)] ${
                   state === 'listening'
                     ? 'bg-rose-400'
                     : state === 'speaking'
                     ? 'bg-emerald-400 audio-bar'
                     : state === 'thinking'
                     ? 'bg-amber-400 animate-pulse'
+                    : isStandby
+                    ? 'bg-indigo-300/60'
                     : 'bg-cyan-400/80'
                 }`}
                 style={state === 'speaking' ? undefined : { height: `${heightPx}px` }}
@@ -159,11 +176,15 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
             }`}
           />
           <span className="text-xs font-mono font-medium text-slate-100 truncate">
-            {statusText}
+            {isStandby && state === 'idle' ? 'Standby · Say "Friday"' : statusText}
           </span>
         </div>
-        <div className="text-[10px] font-mono text-slate-400 truncate">
-          {isPopupOpen ? 'Ctrl+Shift+F to collapse' : 'Ctrl+Shift+Space voice · Drag to move'}
+        <div className="text-[10px] font-mono text-slate-400 truncate transition-opacity duration-200">
+          {!isPopupOpen && latestReply
+            ? latestReply
+            : isPopupOpen
+            ? 'Ctrl+Alt+F to collapse'
+            : 'Ctrl+Alt+Space voice · Drag to move'}
         </div>
       </button>
 

@@ -16,7 +16,7 @@ app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
-let overlayWindow = null;
+const overlayWindowsById = new Map();
 let overlayHideTimer = null;
 let snipWindow = null;
 let tray = null;
@@ -183,9 +183,9 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   });
 
-  // Global Voice Toggle (Ctrl+Shift+Space — avoids Alt+Space collisions)
+  // Global Voice Toggle (Ctrl+Alt+Space — left-hand friendly, conflict-free)
   try {
-    globalShortcut.register('CommandOrControl+Shift+Space', () => {
+    globalShortcut.register('CommandOrControl+Alt+Space', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (!mainWindow.isVisible()) mainWindow.show();
         mainWindow.focus();
@@ -193,12 +193,12 @@ function createWindow() {
       }
     });
   } catch (err) {
-    console.debug('Global Ctrl+Shift+Space shortcut note:', err.message);
+    console.debug('Global Ctrl+Alt+Space shortcut note:', err.message);
   }
 
-  // Global Capsule/Popup Toggle (Ctrl+Shift+F)
+  // Global Capsule/Popup Toggle (Ctrl+Alt+F — avoids VS Code Find-in-Files collision)
   try {
-    globalShortcut.register('CommandOrControl+Shift+F', () => {
+    globalShortcut.register('CommandOrControl+Alt+F', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (!mainWindow.isVisible()) mainWindow.show();
         mainWindow.focus();
@@ -206,16 +206,25 @@ function createWindow() {
       }
     });
   } catch (err) {
-    console.debug('Global Ctrl+Shift+F shortcut note:', err.message);
+    console.debug('Global Ctrl+Alt+F shortcut note:', err.message);
   }
 
-  // Global Region-to-Ask Snip Shortcut (Ctrl+Shift+A)
+  // Global Region-to-Ask Snip Shortcut (Ctrl+Alt+A — avoids Chrome Search Tabs collision)
   try {
-    globalShortcut.register('CommandOrControl+Shift+A', () => {
+    globalShortcut.register('CommandOrControl+Alt+A', () => {
       openRegionSnip();
     });
   } catch (err) {
-    console.debug('Global Ctrl+Shift+A shortcut note:', err.message);
+    console.debug('Global Ctrl+Alt+A shortcut note:', err.message);
+  }
+
+  // Global Show / Hide Capsule Shortcut (Ctrl+Alt+S)
+  try {
+    globalShortcut.register('CommandOrControl+Alt+S', () => {
+      toggleMainWindowVisibility();
+    });
+  } catch (err) {
+    console.debug('Global Ctrl+Alt+S shortcut note:', err.message);
   }
 
   ipcMain.on('overlay-command', (_e, payload) => {
@@ -259,15 +268,31 @@ function createWindow() {
   });
 }
 
-function ensureOverlayWindow() {
-  if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
-  const primary = screen.getPrimaryDisplay();
-  const { x, y, width, height } = primary.bounds;
-  overlayWindow = new BrowserWindow({
-    x,
-    y,
-    width,
-    height,
+function ensureOverlayWindowForDisplay(display) {
+  const dispId = display.id;
+  const displayBounds = display.bounds;
+  const existing = overlayWindowsById.get(dispId);
+  if (existing && !existing.isDestroyed()) {
+    try {
+      const cur = existing.getBounds();
+      if (
+        cur.x !== displayBounds.x ||
+        cur.y !== displayBounds.y ||
+        cur.width !== displayBounds.width ||
+        cur.height !== displayBounds.height
+      ) {
+        existing.setResizable(true);
+        existing.setBounds(displayBounds);
+        existing.setResizable(false);
+      }
+    } catch (_) {}
+    return existing;
+  }
+  const win = new BrowserWindow({
+    x: displayBounds.x,
+    y: displayBounds.y,
+    width: displayBounds.width,
+    height: displayBounds.height,
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -283,62 +308,109 @@ function ensureOverlayWindow() {
       contextIsolation: true,
     },
   });
-  overlayWindow.setMenuBarVisibility(false);
-  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
-  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-  overlayWindow.loadFile(path.join(__dirname, 'overlay.html')).catch((err) => {
+  win.setMenuBarVisibility(false);
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.loadFile(path.join(__dirname, 'overlay.html')).catch((err) => {
     console.error('Failed to load overlay.html:', err);
   });
-  overlayWindow.hide();
-  return overlayWindow;
+  win.hide();
+  overlayWindowsById.set(dispId, win);
+  return win;
+}
+
+function resolveOverlayDisplays(payload) {
+  if (payload && payload.action === 'border_glow' && Array.isArray(payload.monitors) && payload.monitors.length > 0) {
+    const matched = [];
+    const seenIds = new Set();
+    for (const mon of payload.monitors) {
+      const b = mon && mon.bounds;
+      if (!b) continue;
+      const cx = Math.round((Number(b.left || 0) + Number(b.right || 0)) / 2);
+      const cy = Math.round((Number(b.top || 0) + Number(b.bottom || 0)) / 2);
+      let dipPt = { x: cx, y: cy };
+      try {
+        if (typeof screen.screenToDipPoint === 'function') {
+          dipPt = screen.screenToDipPoint({ x: cx, y: cy });
+        }
+      } catch (_) {}
+      const disp = screen.getDisplayNearestPoint(dipPt);
+      if (disp && !seenIds.has(disp.id)) {
+        seenIds.add(disp.id);
+        matched.push(disp);
+      }
+    }
+    if (matched.length > 0) return matched;
+  }
+  return [screen.getPrimaryDisplay()];
+}
+
+function clearAllOverlayWindows() {
+  for (const win of overlayWindowsById.values()) {
+    if (win && !win.isDestroyed()) {
+      try {
+        win.webContents.send('overlay-command', { action: 'clear' });
+        win.hide();
+      } catch (_) {}
+    }
+  }
 }
 
 function handleOverlayCommand(payload) {
   if (!payload) return;
-  const win = ensureOverlayWindow();
   if (overlayHideTimer) {
     clearTimeout(overlayHideTimer);
     overlayHideTimer = null;
   }
   if (payload.action === 'clear') {
-    if (!win.isDestroyed()) {
-      win.webContents.send('overlay-command', { action: 'clear' });
-      win.hide();
-    }
+    clearAllOverlayWindows();
     return;
   }
 
-  const primary = screen.getPrimaryDisplay();
-  const scale = primary.scaleFactor || 1;
-  const scaledPayload = {
-    ...payload,
-    annotations: (Array.isArray(payload.annotations) ? payload.annotations : []).map((a) => ({
-      ...a,
-      x: Math.round((Number(a.x) || 0) / scale),
-      y: Math.round((Number(a.y) || 0) / scale),
-      width: Math.round((Number(a.width) || 96) / scale),
-      height: Math.round((Number(a.height) || 44) / scale),
-    })),
-  };
-
-  const sendAndShow = () => {
-    if (win.isDestroyed()) return;
-    win.showInactive();
-    win.webContents.send('overlay-command', scaledPayload);
-    const duration = Math.max(800, Number(payload.duration_ms) || 5000);
-    overlayHideTimer = setTimeout(() => {
-      if (win && !win.isDestroyed()) {
+  const targetDisplays = resolveOverlayDisplays(payload);
+  const targetIds = new Set(targetDisplays.map((d) => d.id));
+  for (const [dispId, win] of overlayWindowsById.entries()) {
+    if (!targetIds.has(dispId) && win && !win.isDestroyed()) {
+      try {
         win.webContents.send('overlay-command', { action: 'clear' });
         win.hide();
-      }
-    }, duration + 150);
-  };
-
-  if (win.webContents.isLoading()) {
-    win.webContents.once('did-finish-load', sendAndShow);
-  } else {
-    sendAndShow();
+      } catch (_) {}
+    }
   }
+
+  targetDisplays.forEach((disp) => {
+    const win = ensureOverlayWindowForDisplay(disp);
+    const scale = disp.scaleFactor || 1;
+    const scaledPayload = payload.action === 'border_glow'
+      ? payload
+      : {
+          ...payload,
+          annotations: (Array.isArray(payload.annotations) ? payload.annotations : []).map((a) => ({
+            ...a,
+            x: Math.round((Number(a.x) || 0) / scale),
+            y: Math.round((Number(a.y) || 0) / scale),
+            width: Math.round((Number(a.width) || 96) / scale),
+            height: Math.round((Number(a.height) || 44) / scale),
+          })),
+        };
+
+    const sendAndShow = () => {
+      if (win.isDestroyed()) return;
+      win.showInactive();
+      win.webContents.send('overlay-command', scaledPayload);
+    };
+
+    if (win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', sendAndShow);
+    } else {
+      sendAndShow();
+    }
+  });
+
+  const duration = Math.max(800, Number(payload.duration_ms) || 5000);
+  overlayHideTimer = setTimeout(() => {
+    clearAllOverlayWindows();
+  }, duration + 150);
 }
 
 function openRegionSnip() {
@@ -392,6 +464,52 @@ function quitFridayAll() {
   app.quit();
 }
 
+let mainWindowFadeTimer = null;
+
+function toggleMainWindowVisibility() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindowFadeTimer) {
+    clearInterval(mainWindowFadeTimer);
+    mainWindowFadeTimer = null;
+  }
+  if (mainWindow.isVisible()) {
+    let op = mainWindow.getOpacity();
+    mainWindowFadeTimer = setInterval(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        clearInterval(mainWindowFadeTimer);
+        mainWindowFadeTimer = null;
+        return;
+      }
+      op = Math.max(0, op - 0.2);
+      mainWindow.setOpacity(op);
+      if (op <= 0) {
+        clearInterval(mainWindowFadeTimer);
+        mainWindowFadeTimer = null;
+        mainWindow.hide();
+        mainWindow.setOpacity(1);
+      }
+    }, 18);
+  } else {
+    mainWindow.setOpacity(0);
+    mainWindow.show();
+    mainWindow.focus();
+    let op = 0;
+    mainWindowFadeTimer = setInterval(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        clearInterval(mainWindowFadeTimer);
+        mainWindowFadeTimer = null;
+        return;
+      }
+      op = Math.min(1, op + 0.2);
+      mainWindow.setOpacity(op);
+      if (op >= 1) {
+        clearInterval(mainWindowFadeTimer);
+        mainWindowFadeTimer = null;
+      }
+    }, 18);
+  }
+}
+
 function createTray() {
   try {
     const iconPath = path.join(__dirname, 'tray-icon.png');
@@ -405,20 +523,13 @@ function createTray() {
       { label: 'FRIDAY AI Assistant', enabled: false },
       { type: 'separator' },
       {
-        label: 'Show / Hide Capsule',
+        label: 'Show / Hide Capsule (Ctrl+Alt+S)',
         click: () => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            if (mainWindow.isVisible()) {
-              mainWindow.hide();
-            } else {
-              mainWindow.show();
-              mainWindow.focus();
-            }
-          }
+          toggleMainWindowVisibility();
         },
       },
       {
-        label: 'Toggle Popup (Ctrl+Shift+F)',
+        label: 'Toggle Popup (Ctrl+Alt+F)',
         click: () => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             if (!mainWindow.isVisible()) mainWindow.show();
@@ -428,7 +539,7 @@ function createTray() {
         },
       },
       {
-        label: 'Toggle Voice (Ctrl+Shift+Space)',
+        label: 'Toggle Voice (Ctrl+Alt+Space)',
         click: () => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             if (!mainWindow.isVisible()) mainWindow.show();
@@ -438,7 +549,7 @@ function createTray() {
         },
       },
       {
-        label: 'Region-to-Ask (Ctrl+Shift+A)',
+        label: 'Region-to-Ask (Ctrl+Alt+A)',
         click: () => {
           openRegionSnip();
         },

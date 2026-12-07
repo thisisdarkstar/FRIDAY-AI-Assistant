@@ -71,6 +71,19 @@ class VoicePipelineEngine:
                 import ctranslate2
                 from faster_whisper import WhisperModel
 
+                if os.name == "nt":
+                    try:
+                        import site
+                        for sp in site.getsitepackages():
+                            for sub in ("nvidia\\cublas\\bin", "nvidia\\cudnn\\bin", "ctranslate2"):
+                                dll_dir = os.path.join(sp, sub)
+                                if os.path.isdir(dll_dir):
+                                    os.add_dll_directory(dll_dir)
+                                    if dll_dir not in os.environ.get("PATH", ""):
+                                        os.environ["PATH"] = dll_dir + os.pathsep + os.environ.get("PATH", "")
+                    except Exception:
+                        pass
+
                 target_device = self.device
                 target_compute = self.compute_type
                 if target_device == "auto":
@@ -108,15 +121,28 @@ class VoicePipelineEngine:
                     else:
                         raise
 
+                # Warm up CUDA/CPU kernels with a real non-silent tone to verify cublas/cudnn DLLs
+                try:
+                    t_arr = np.linspace(0, 0.35, 5600, dtype=np.float32)
+                    _warmup_audio = (0.08 * np.sin(2 * np.pi * 440.0 * t_arr)).astype(np.float32)
+                    _segs, _ = self.stt_model.transcribe(_warmup_audio, beam_size=1, language="en", vad_filter=False)
+                    list(_segs)
+                except Exception as warm_err:
+                    if target_device == "cuda":
+                        logger.warning(f"CUDA Whisper kernel warmup failed ({warm_err}); falling back to CPU int8.")
+                        target_device = "cpu"
+                        target_compute = "int8"
+                        self.stt_model = WhisperModel(
+                            self.whisper_model_size,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=min(8, os.cpu_count() or 4),
+                        )
+                    else:
+                        logger.debug(f"CPU Whisper warmup note: {warm_err}")
+
                 self.device = target_device
                 self.compute_type = target_compute
-                # Warm up CUDA/CPU kernels so the very first user voice command is fast
-                try:
-                    _warmup_audio = np.zeros(16000, dtype=np.float32)
-                    _segs, _ = self.stt_model.transcribe(_warmup_audio, beam_size=1, language="en")
-                    list(_segs)
-                except Exception:
-                    pass
 
                 self.is_stt_available = True
                 self._stt_unavailable_reason = None
@@ -190,8 +216,11 @@ class VoicePipelineEngine:
         clean = re.sub(r'\[[^\]]*\]', '', text)
         clean = re.sub(r'\([^\)]*\)', '', clean)
 
-        # 2. Normalize whitespace
+        # 2. Normalize whitespace & collapse Whisper repetition loops (e.g. "Friday, Friday, Friday, ...")
         clean = re.sub(r'\s+', ' ', clean).strip()
+        clean = re.sub(r'\b([\w\'\-]+)\b(?:[,\s]+\1\b){2,}', r'\1', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'(\b[\w\'\-]+\b(?:[,\s]+\b[\w\'\-]+\b){1,2}?)(?:[,\s]+\1){2,}', r'\1', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\s+', ' ', clean).strip(' ,')
 
         # 3. Discard if no alphanumeric words remain (e.g. only dots, dashes, commas, or empty)
         if not re.search(r'[a-zA-Z0-9]', clean):
@@ -210,6 +239,7 @@ class VoicePipelineEngine:
         # System actions
         clean = re.sub(r'\b(screnshot|screen\s*shot)\b', 'screenshot', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(shut\s*dwn|shut\s*down)\b', 'shutdown', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\b(ivernet|hibernet|high\s*burn\s*ate)\b', 'hibernate', clean, flags=re.IGNORECASE)
 
         return clean.strip()
 

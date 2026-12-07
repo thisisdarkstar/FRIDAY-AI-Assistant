@@ -67,6 +67,48 @@
       0%, 100% { transform: translate(0, 0); }
       50% { transform: translate(-6px, -6px); }
     }
+    .vision-border-glow {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      box-sizing: border-box;
+      border: 4px solid rgba(56, 189, 248, 0.85);
+      box-shadow:
+        inset 0 0 36px rgba(56, 189, 248, 0.65),
+        inset 0 0 90px rgba(99, 102, 241, 0.35),
+        inset 0 0 140px rgba(14, 165, 233, 0.22);
+      animation: visionGlowPulse 1.6s ease-in-out infinite;
+    }
+    .vision-badge {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(9, 14, 26, 0.84);
+      border: 1px solid rgba(56, 189, 248, 0.6);
+      color: #e0f2fe;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      box-shadow: 0 0 22px rgba(56, 189, 248, 0.45);
+      backdrop-filter: blur(10px);
+    }
+    @keyframes visionGlowPulse {
+      0%, 100% {
+        border-color: rgba(56, 189, 248, 0.72);
+        box-shadow:
+          inset 0 0 28px rgba(56, 189, 248, 0.55),
+          inset 0 0 75px rgba(99, 102, 241, 0.28);
+      }
+      50% {
+        border-color: rgba(125, 211, 252, 0.98);
+        box-shadow:
+          inset 0 0 46px rgba(56, 189, 248, 0.85),
+          inset 0 0 115px rgba(168, 85, 247, 0.42);
+      }
+    }
   </style>
 </head>
 <body>
@@ -86,8 +128,24 @@
     function renderAnnotations(payload) {
       clearAll();
       if (!payload || payload.action === 'clear') return;
-      const items = Array.isArray(payload.annotations) ? payload.annotations : [];
       const durationMs = Math.max(800, Number(payload.duration_ms) || 5000);
+
+      if (payload.action === 'border_glow') {
+        const frame = document.createElement('div');
+        frame.className = 'vision-border-glow';
+        layer.appendChild(frame);
+        const labelText = (payload.label || '').trim();
+        if (labelText) {
+          const badge = document.createElement('div');
+          badge.className = 'vision-badge';
+          badge.textContent = labelText;
+          layer.appendChild(badge);
+        }
+        clearTimer = setTimeout(clearAll, durationMs);
+        return;
+      }
+
+      const items = Array.isArray(payload.annotations) ? payload.annotations : [];
 
       for (const item of items) {
         const x = Number(item.x) || 0;

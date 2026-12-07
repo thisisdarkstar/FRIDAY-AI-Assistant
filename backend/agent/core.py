@@ -184,6 +184,7 @@ class FridayAgentCore:
         self._last_good_provider: Optional[ModelSnapshot] = None
         self._failed_providers: Dict[str, float] = {}
         self._last_executed_action: Optional[Dict[str, Any]] = None
+        self._last_turn_summary: Optional[Dict[str, Any]] = None
         if hasattr(self, "model_name") and self.model_name:
             if any(marker in self.model_name.lower() for marker in ["o1-", "o3-", "fable", "thinking", "reasoner"]):
                 self._unsupported_params.add("temperature")
@@ -933,7 +934,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 logger.warning(
                     f"Model '{model_name}' on provider '{provider}' exceeded tool count ({e}). Pruning tools to 120 and retrying."
                 )
-                kwargs["tools"] = self._prune_tools_for_groq(kwargs["tools"], max_tools=120)
+                kwargs["tools"] = self._prune_tools_for_groq(kwargs["tools"], max_tools=40)
                 try:
                     res = await client.chat.completions.create(**kwargs)
                     self._record_good_provider(snap)
@@ -1309,9 +1310,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         agy_cmd = shutil.which("agy")
         if agy_cmd:
             try:
-                agy_model = os.getenv("AGY_REASONING_MODEL", "gemini-3.8-flash-medium").strip()
+                agy_model = os.getenv("AGY_REASONING_MODEL", "").strip()
+                agy_args = [agy_cmd, "-p", prompt]
+                if agy_model:
+                    agy_args = [agy_cmd, "--model", agy_model, "-p", prompt]
                 proc = await asyncio.create_subprocess_exec(
-                    agy_cmd, "--model", agy_model, "-p", prompt,
+                    *agy_args,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
@@ -1319,7 +1323,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 if proc.returncode == 0 and stdout:
                     out_text = stdout.decode("utf-8", errors="ignore").strip()
                     if out_text:
-                        logger.info(f"[FridayAgentCore] Successfully fulfilled reasoning delegation via Antigravity ({agy_model}).")
+                        logger.info(f"[FridayAgentCore] Successfully fulfilled reasoning delegation via Antigravity ({agy_model or 'default'}).")
                         return out_text
                 else:
                     err_msg = stderr.decode("utf-8", errors="ignore").strip() if stderr else ""
@@ -1424,7 +1428,8 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             return False
         if any(m in lower_q for m in cls._COMPLEX_TASK_MARKERS):
             return True
-        return len(lower_q.split()) >= 18
+        words = re.findall(r"\b\w+\b", lower_q)
+        return len(words) >= 18 and len(set(words)) >= 10
 
     def _escalate_tool_snapshot(self, base_snap: ModelSnapshot) -> ModelSnapshot:
         """Build a tool-capable reasoning ModelSnapshot (Groq if configured, else local qwen3.5:4b)."""
@@ -1456,7 +1461,38 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         history: Optional[List[Dict[str, str]]] = None,
         session_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Execute a multi-turn agent query with dynamic tool resolution and conversational context."""
+        """Execute a multi-turn agent query with correction-gate reflection and turn tracking."""
+        try:
+            from backend.agent.reflection import is_user_correction, process_user_correction_bg
+            if is_user_correction(user_query) and self._last_turn_summary:
+                prior = dict(self._last_turn_summary)
+                asyncio.create_task(
+                    process_user_correction_bg(
+                        correction_text=user_query,
+                        prior_query=prior.get("query", ""),
+                        prior_response=prior.get("response", ""),
+                        prior_tool=prior.get("tool"),
+                    )
+                )
+        except Exception:
+            pass
+
+        result = await self._run_step_impl(user_query, history=history, session_id=session_id)
+        tools = result.get("tools_called") or []
+        self._last_turn_summary = {
+            "query": user_query,
+            "response": str(result.get("response") or "")[:400],
+            "tool": tools[-1] if tools else None,
+        }
+        return result
+
+    async def _run_step_impl(
+        self,
+        user_query: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        session_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Internal implementation of multi-turn agent query execution."""
         import time
         start_time = time.time()
         logger.info(f"=== AGENT RUN START (Model: {self.model_name} | Provider: {self.provider}) ===")
@@ -1556,9 +1592,16 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
         # Fast-Path Reversible OS/File Action Undo (Instant Zero-Latency Reversal)
         norm_undo_q = memory_store.normalize_command_query(user_query)
-        if norm_undo_q in ("undo", "undo that", "undo last action", "undo my last action", "revert that"):
+        undo_words = re.findall(r"\b\w+\b", norm_undo_q)
+        is_undo_intent = (
+            norm_undo_q in ("undo", "undo that", "undo last action", "undo my last action", "revert that", "undo it")
+            or ("undo" in undo_words and len(undo_words) <= 6)
+        )
+        if is_undo_intent:
             from backend.core.undo import can_undo, undo_last
             if can_undo():
+                from backend.memory.refinement_log import record_refinement_case
+                record_refinement_case(user_query, "fast_path_rescue", expected_tool="undo_last_action", model_name=snap_init.model_name)
                 u_res = undo_last()
                 total_time = int((time.time() - start_time) * 1000)
                 return {
@@ -1568,6 +1611,130 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     "latency_ms": total_time,
                     "terminal_verified": bool(u_res.get("success")),
                 }
+
+        # Fast-Path Laptop/PC Sleep -> Lock Screen (Win+L) instead of Windows Hibernate
+        if re.match(
+            r"^(?:put\s+(?:the\s+|my\s+)?(?:laptop|pc|computer|desktop|system|screen)\s+to\s+sleep|lock\s+(?:the\s+|my\s+)?(?:laptop|pc|computer|desktop|screen|workstation))$",
+            norm_undo_q,
+        ):
+            from backend.memory.refinement_log import record_refinement_case
+            record_refinement_case(user_query, "fast_path_rescue", expected_tool="lock_workstation", model_name=snap_init.model_name)
+            from backend.tools.desktop import lock_workstation
+            l_res = lock_workstation()
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": bool(l_res.get("success")),
+                "response": "Locked your screen." if l_res.get("success") else (l_res.get("error") or "Could not lock screen."),
+                "tools_called": ["lock_workstation"],
+                "latency_ms": total_time,
+                "terminal_verified": bool(l_res.get("success")),
+            }
+
+        # Fast-Path Conversational Acknowledgments (never inject prior-action anaphora or re-run tools on praise)
+        _raw_lower_q = user_query.strip().lower().rstrip(".!?,")
+        if re.match(
+            r"^(?:that(?:'s|s|\s+is)\s+(?:great|good|nice|awesome|cool|fine|helpful|perfect|amazing|wonderful)|"
+            r"sounds\s+(?:good|great)|thank\s+you|thanks(?:\s+a\s+lot)?|awesome|great|cool|nice|perfect|cheers)(?:\s+friday)?$",
+            _raw_lower_q,
+        ):
+            from backend.memory.refinement_log import record_refinement_case
+            record_refinement_case(
+                user_query,
+                "fast_path_rescue",
+                predicted_tool=(self._last_executed_action or {}).get("tool"),
+                expected_tool="chat_response",
+                model_name=snap_init.model_name,
+                details="conversational acknowledgment should not re-trigger prior action",
+            )
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": True,
+                "response": "Glad to help, Boss.",
+                "tools_called": ["chat_response"],
+                "latency_ms": total_time,
+                "terminal_verified": True,
+            }
+
+        # Fast-Path Visual Screen Queries -> analyze_screen (triggers border_glow + Vision LLM, avoids text-only fallback)
+        _screen_check_q = re.sub(
+            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well|um|uh)[\s,]+)+",
+            "",
+            _raw_lower_q,
+        ).strip()
+        _screen_noun = r"(?:screen|screens|monitor|monitors|display|displays)"
+        _screen_scope = (
+            rf"(?:(?:the|my|this|that|all|both|every|each|other|remaining|primary|main|"
+            rf"first|second|third|fourth|1st|2nd|3rd|4th|\d+)\s+)*{_screen_noun}"
+            rf"(?:\s+(?:\d+|one|two|three|four))?"
+        )
+        _is_screen_question = (
+            re.match(
+                rf"^(?:(?:what\s+(?:do\s+you\s+see|is|are|can\s+you\s+see)|what'?s)\b.*\b(?:on|in|across)\s+{_screen_scope}\b.*|"
+                rf"(?:(?:can|could|do)\s+you\s+)?see\b.*\b(?:on|in|across)\s+{_screen_scope}\b.*|"
+                rf"(?:is|are)\s+there\b.*\b(?:on|in|across)\s+{_screen_scope}\b.*|"
+                rf"(?:look\s+at|check\s+out|describe|analyze|analyse|inspect|check|read|scan|view|see)\s+(?:what(?:'s|\s+is|\s+are)\s+on\s+)?{_screen_scope}\b.*|"
+                rf"(?:tell\s+me\s+)?what(?:'s|\s+is|\s+are)\s+on\s+{_screen_scope}\b.*)$",
+                _screen_check_q,
+            )
+            and "click" not in _screen_check_q
+            and not re.search(r"\b(?:take|capture|save)\s+(?:a\s+)?screenshot\b", _screen_check_q)
+        )
+        if _is_screen_question:
+            from backend.memory.refinement_log import record_refinement_case
+            record_refinement_case(user_query, "fast_path_rescue", expected_tool="analyze_screen", model_name=snap_init.model_name)
+            from backend.tools.vision import analyze_screen
+
+            _target_kwargs: Dict[str, Any] = {}
+            if re.search(r"\b(?:other|remaining)\s+(?:screen|screens|monitor|monitors|display|displays)\b", _raw_lower_q):
+                _target_kwargs = {"all_monitors": True, "exclude_primary": True}
+            elif re.search(r"\b(?:all|every|both|each)\s+(?:of\s+the\s+)?(?:screen|screens|monitor|monitors|display|displays)\b", _raw_lower_q):
+                _target_kwargs = {"all_monitors": True}
+            else:
+                _ord_map = {
+                    "1": 0, "1st": 0, "first": 0, "one": 0, "primary": 0, "main": 0,
+                    "2": 1, "2nd": 1, "second": 1, "two": 1,
+                    "3": 2, "3rd": 2, "third": 2, "three": 2,
+                    "4": 3, "4th": 3, "fourth": 3, "four": 3,
+                }
+                _m_after = re.search(rf"\b{_screen_noun}\s+(\d+|one|two|three|four)\b", _raw_lower_q)
+                _m_before = re.search(rf"\b(primary|main|first|second|third|fourth|1st|2nd|3rd|4th)\s+{_screen_noun}\b", _raw_lower_q)
+                if _m_after:
+                    _tok = _m_after.group(1)
+                    _idx = _ord_map.get(_tok) if _tok in _ord_map else max(0, int(_tok) - 1)
+                    _target_kwargs = {"monitor_index": _idx}
+                elif _m_before:
+                    _tok = _m_before.group(1)
+                    if _tok in ("primary", "main"):
+                        try:
+                            from backend.tools.display import get_monitors_info
+                            _mons = get_monitors_info().get("monitors", [])
+                            _p_idx = next((i for i, m in enumerate(_mons) if m.get("is_primary")), 0)
+                            _target_kwargs = {"monitor_index": _p_idx}
+                        except Exception:
+                            _target_kwargs = {"monitor_index": 0}
+                    else:
+                        _target_kwargs = {"monitor_index": _ord_map[_tok]}
+
+            v_res = await analyze_screen(prompt=user_query.strip(), **_target_kwargs)
+            total_time = int((time.time() - start_time) * 1000)
+            if v_res.get("success"):
+                ans_v = (v_res.get("analysis") or "Done.").strip()
+                return {
+                    "success": True,
+                    "response": ans_v,
+                    "tools_called": ["analyze_screen"],
+                    "latency_ms": total_time,
+                    "terminal_verified": True,
+                }
+            err_v = v_res.get("fallback_message") or v_res.get("error") or "Could not analyze screen."
+            return {
+                "success": False,
+                "response": err_v,
+                "error": err_v,
+                "tools_called": ["analyze_screen"],
+                "latency_ms": total_time,
+                "terminal_verified": False,
+            }
             
         # Fast-Path Voice Switching Command Detection (Instant Zero-Latency Execution)
         voice_switch_match = re.match(
@@ -1761,8 +1928,8 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         # For general local models in Ollama, prune tools to fit context window (<3000 tokens)
                         create_params["tools"] = self._prune_tools_for_local_llm(tools)
                     elif "groq" in str(snap.provider).lower() or len(tools) > 120:
-                        # Groq strictly enforces max 128 tools per request
-                        create_params["tools"] = self._prune_tools_for_groq(tools, max_tools=120)
+                        # Groq on-demand tier enforces 8,000 TPM; keep tool payload compact
+                        create_params["tools"] = self._prune_tools_for_groq(tools, max_tools=40)
                     else:
                         create_params["tools"] = tools
                     create_params["tool_choice"] = "auto"
@@ -1833,6 +2000,13 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     from backend.utils.neural_safeguards import apply_safeguards
                     recovered = apply_safeguards([], user_query)
                     if recovered:
+                        from backend.memory.refinement_log import record_refinement_case
+                        record_refinement_case(
+                            user_query,
+                            "safeguard_recovery",
+                            expected_tool=recovered[0].get("tool"),
+                            model_name=snap.model_name,
+                        )
                         logger.info(f"[FridayAgentCore] Safeguard 3 recovered imperative action(s) from pure text turn: {recovered}")
                         extracted_calls = [
                             {"id": f"call_safeguard_{i}", "name": item["tool"], "arguments": item.get("args", {})}
@@ -1870,7 +2044,15 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 ]
 
                 if not registered_calls:
-                    logger.info(f"[FridayAgentCore] Proposed tool(s) {[tc.get('name') for tc in extracted_calls]} not in catalog. Delegating to reasoning model...")
+                    proposed_names = [tc.get("name") for tc in extracted_calls]
+                    from backend.memory.refinement_log import record_refinement_case
+                    record_refinement_case(
+                        user_query,
+                        "unknown_tool",
+                        predicted_tool=", ".join(str(p) for p in proposed_names),
+                        model_name=snap.model_name,
+                    )
+                    logger.info(f"[FridayAgentCore] Proposed tool(s) {proposed_names} not in catalog. Delegating to reasoning model...")
                     ans_reason = await self._execute_reasoning_model(user_query, messages)
                     total_time = int((time.time() - start_time) * 1000)
                     return {
@@ -1939,6 +2121,14 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     total_time = int((time.time() - start_time) * 1000)
                     err = task_res.get("error") or "Execution failed and could not be verified."
                     failure_type = task_res.get("failure_type") or "UNKNOWN"
+                    from backend.memory.refinement_log import record_refinement_case
+                    record_refinement_case(
+                        user_query,
+                        "task_failed",
+                        predicted_tool=new_calls[0].get("name") if new_calls else None,
+                        model_name=snap.model_name,
+                        details=f"{failure_type}: {err}",
+                    )
                     return {
                         "success": False,
                         "error": err,

@@ -1696,8 +1696,9 @@ print("Scaffolded FastAPI app and tests successfully.")
             target = str(args.get("url") or args.get("title") or "")
             preds.append(SuccessPredicate(predicate_type="tab_closed", target=target))
         elif clean_action in ("close_window", "close_app"):
-            target = str(args.get("window_title") or args.get("title") or args.get("app_name") or "")
-            preds.append(SuccessPredicate(predicate_type="window_closed", target=target))
+            target = str(args.get("window_title") or args.get("title_keyword") or args.get("title") or args.get("app_name") or "").strip()
+            if target and target.lower() not in ("active", "current", "foreground"):
+                preds.append(SuccessPredicate(predicate_type="window_closed", target=target))
         elif clean_action in ("launch_app", "launch_application", "focus_window", "open_app"):
             app = str(args.get("app_name") or args.get("name") or args.get("window_title") or "")
             preds.append(SuccessPredicate(predicate_type="window_active", target=app))

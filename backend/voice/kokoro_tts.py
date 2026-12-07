@@ -236,7 +236,8 @@ class KokoroTTSEngine:
         voice_id = voice or self.current_voice or self.default_voice
 
         # 0. Hash-Based Audio Cache Lookup (< 1ms instant retrieval)
-        cache_key = hashlib.md5(f"{voice_id}::{self.speed}::{clean_text}".encode("utf-8")).hexdigest()
+        tts_rate = os.getenv("FRIDAY_TTS_RATE", "+5%").strip() or "+5%"
+        cache_key = hashlib.md5(f"{voice_id}::{self.speed}::{tts_rate}::{clean_text}".encode("utf-8")).hexdigest()
         cache_file = TTS_CACHE_DIR / f"{cache_key}.npz"
         if cache_file.exists():
             try:
@@ -246,8 +247,31 @@ class KokoroTTSEngine:
             except Exception as cache_read_err:
                 logger.debug(f"[TTS Cache] Read error: {cache_read_err}")
 
+        def _polish_audio(samples: Optional[np.ndarray], sample_rate: int) -> Optional[np.ndarray]:
+            """Trim excessive MP3 leading/trailing silence and apply 8ms micro-fades for seamless flow."""
+            if samples is None or len(samples) == 0:
+                return samples
+            arr = np.asarray(samples, dtype=np.float32)
+            amp = np.abs(arr) if arr.ndim == 1 else np.max(np.abs(arr), axis=1)
+            nz = np.where(amp > 0.004)[0]
+            if len(nz) > 0:
+                pad = int(0.035 * sample_rate)
+                start = max(0, int(nz[0]) - pad)
+                end = min(len(arr), int(nz[-1]) + pad + 1)
+                arr = arr[start:end]
+            fade = min(int(0.008 * sample_rate), len(arr) // 4)
+            if fade > 1:
+                ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                if arr.ndim > 1:
+                    ramp = ramp[:, None]
+                arr = arr.copy()
+                arr[:fade] *= ramp
+                arr[-fade:] *= ramp[::-1]
+            return arr
+
         def _save_cache(samples: Optional[np.ndarray], sample_rate: int) -> Tuple[Optional[np.ndarray], int]:
             if samples is not None and len(samples) > 0:
+                samples = _polish_audio(samples, sample_rate)
                 try:
                     np.savez_compressed(cache_file, samples=samples, sample_rate=sample_rate)
                 except Exception as cache_write_err:
@@ -275,7 +299,7 @@ class KokoroTTSEngine:
             
             edge_voice = voice_id if "Neural" in voice_id else "en-US-AriaNeural"
             
-            communicate = edge_tts.Communicate(clean_text, edge_voice)
+            communicate = edge_tts.Communicate(clean_text, edge_voice, rate=tts_rate)
             audio_data = b""
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
@@ -390,9 +414,9 @@ class KokoroTTSEngine:
         for pattern, repl in abbreviations.items():
             protected = re.sub(pattern, repl, protected, flags=re.IGNORECASE)
 
-        # Split by terminal punctuation and newlines: [.!?:\n]
-        raw_chunks = re.split(r'(?<=[.!?:\n])\s+', protected)
-        
+        # Split by terminal sentence punctuation [.!?\n] (keep ':' inline so labels flow naturally)
+        raw_chunks = re.split(r'(?<=[.!?\n])\s+', protected)
+
         sentences = []
         for c in raw_chunks:
             # Restore protected dots
@@ -403,10 +427,22 @@ class KokoroTTSEngine:
             c = c.strip()
             if not c:
                 continue
-
             sentences.append(c)
 
-        return sentences if sentences else [clean_text]
+        if not sentences:
+            return [clean_text]
+
+        # Keep chunk 0 short for instant first-audio, merge subsequent short sentences up to 180 chars
+        merged = [sentences[0]]
+        for s in sentences[1:]:
+            if len(merged) > 1 and len(merged[-1]) + 1 + len(s) <= 180:
+                merged[-1] = f"{merged[-1]} {s}"
+            elif len(merged) == 1 and len(merged[0]) < 45 and len(merged[0]) + 1 + len(s) <= 130:
+                merged[0] = f"{merged[0]} {s}"
+            else:
+                merged.append(s)
+
+        return merged
 
     async def speak_stream_async(
         self,
@@ -564,8 +600,7 @@ class KokoroTTSEngine:
                         for i in range(0, len(samples), blocksize):
                             if session.is_cancelled or not self.is_speaking:
                                 break
-                            stream.write(samples[i:i + blocksize])
-                            await asyncio.sleep(0.001)
+                            await asyncio.to_thread(stream.write, samples[i:i + blocksize])
                     else:
                         raise RuntimeError("OutputStream unavailable")
                 except Exception as stream_err:
@@ -595,6 +630,13 @@ class KokoroTTSEngine:
             logger.error(f"[StreamingTTS Consumer Error] {e}")
         finally:
             if stream is not None:
+                if not session.is_cancelled and played_any and current_sr:
+                    try:
+                        tail = np.zeros(int(current_sr * 0.08), dtype=np.float32)
+                        await asyncio.to_thread(stream.write, tail)
+                        await asyncio.sleep(0.08)
+                    except Exception:
+                        pass
                 try:
                     stream.stop()
                     stream.close()

@@ -64,6 +64,9 @@ class VoiceSessionManager:
         self._lock = asyncio.Lock()
         self._last_wake_time = 0.0
         self._wake_session_ttl = 15.0  # seconds follow-up turns remain awake after wake word
+        self._standby_mode: bool = False
+        self._pending_confirmation: Optional[Dict[str, Any]] = None
+        self._pending_confirmation_at: float = 0.0
 
     @property
     def session(self) -> VoiceSession:
@@ -116,8 +119,9 @@ class VoiceSessionManager:
                 self._session.current_tts_session_id = None
                 self._session.state = VoiceState.LISTENING if self._session.listening else VoiceState.IDLE
                 self._session.updated_at = time.time()
-                # Renew conversational dialogue window from the exact moment speech concludes
-                self._last_wake_time = time.time()
+                # Renew conversational dialogue window from the exact moment speech concludes (unless in standby)
+                if not self._standby_mode:
+                    self._last_wake_time = time.time()
         await self.emit_event("tts_finished", {"session_id": tts_session_id})
 
     async def on_barge_in(self, reason: str = "user_speech", cancel_task: bool = False, preserve_bookmark: bool = True) -> None:
@@ -133,7 +137,8 @@ class VoiceSessionManager:
             self._session.updated_at = time.time()
 
         # Stop audio hardware & cancel TTS session
-        self._last_wake_time = time.time()
+        if not self._standby_mode:
+            self._last_wake_time = time.time()
         tts_session_manager.cancel_all(reason=f"barge_in:{reason}", preserve_bookmark=preserve_bookmark)
 
         try:
@@ -210,6 +215,55 @@ class VoiceSessionManager:
 
         clean_lower = clean_text.lower().rstrip(".!?,")
 
+        # 0.25 STANDBY LOCK: When in standby, ignore everything until explicit "Friday" wake keyword
+        if self._standby_mode and source in ("voice", "cli_voice", "websocket_voice"):
+            _wake_prefixes = ("hey friday", "hi friday", "ok friday", "okay friday", "friday")
+            _woke = any(
+                clean_lower == p or clean_lower.startswith(p + " ") or clean_lower.startswith(p + ",")
+                for p in _wake_prefixes
+            )
+            if not _woke:
+                logger.info(f"[VoiceSession] Standby active — ignored '{clean_text}' (waiting for 'Friday' wake word).")
+                return {
+                    "success": False,
+                    "action": "ignored_no_wake_word",
+                    "message": "Standing by: say 'Friday' to wake.",
+                    "response": "",
+                }
+            self._standby_mode = False
+            logger.info(f"[VoiceSession] Woke up from standby via '{clean_text}'.")
+            await ws_manager.broadcast("voice_mode", {"standby": False})
+
+        # 0.5 VOICE CONFIRMATION Gate (Handles "yes" / "no" when a destructive action is awaiting approval)
+        if self._pending_confirmation and (time.time() - self._pending_confirmation_at) <= 45.0:
+            yes_set = {"yes", "yeah", "yep", "confirm", "proceed", "go ahead", "do it", "yes please", "ok", "okay", "sure"}
+            no_set = {"no", "nope", "cancel", "don't", "do not", "abort", "never mind", "nevermind"}
+            if clean_lower in yes_set:
+                pending = self._pending_confirmation
+                self._pending_confirmation = None
+                tool_name = pending.get("tool", "")
+                tool_args = dict(pending.get("arguments") or {})
+                tool_args["confirmed"] = True
+                logger.info(f"[VoiceSession] Voice confirmation APPROVED for '{tool_name}'.")
+                from backend.tools.mcp_bridge import mcp_bridge
+                c_res = await mcp_bridge.call_tool(tool_name, tool_args)
+                ack = (c_res.get("message") or ("Done." if c_res.get("success") else c_res.get("error") or "Action failed.")) if isinstance(c_res, dict) else "Done."
+                await ws_manager.broadcast("agent_response", {"text": ack, "tools_called": [tool_name], "source": source})
+                if speak and ack:
+                    asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+                await ws_manager.broadcast("status", {"state": "idle"})
+                return {"success": bool(isinstance(c_res, dict) and c_res.get("success", True)), "response": ack, "tools_called": [tool_name]}
+            if clean_lower in no_set:
+                self._pending_confirmation = None
+                ack = "Okay, cancelled."
+                await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
+                if speak:
+                    asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+                await ws_manager.broadcast("status", {"state": "idle"})
+                return {"success": True, "action": "confirmation_cancelled", "response": ack}
+        elif self._pending_confirmation:
+            self._pending_confirmation = None
+
         # 1. HARD STOP Detection (Immediately halts speech, cancels active task, and purges queue)
         hard_stop_phrases = {
             "stop", "friday stop", "hey friday stop", "hi friday stop",
@@ -249,16 +303,54 @@ class VoiceSessionManager:
             await ws_manager.broadcast("status", {"state": "idle"})
             return {"success": True, "action": "hard_stop", "message": "Stopped, queue cleared, and tasks cancelled."}
 
-        # 1.5 PAUSE / HOLD ON Detection (Bookmarks remaining speech so user can resume anytime)
+        # 1.25 STANDBY / SLEEP ASSISTANT Detection (Ends active dialogue; excludes PC power sleep)
+        _pc_power_nouns = ("computer", "pc", "laptop", "system", "windows", "machine", "desktop")
+        _mentions_pc = any(w in clean_lower.split() for w in _pc_power_nouns)
+        _standby_re = re.compile(
+            r"^(?:(?:hey|ok|okay|hi)(?:[\s,]+)?(?:friday[\s,]+)?|(?:friday[\s,]+))?(?:please\s+)?"
+            r"(?:go\s+to\s+stand\s*by(?:\s+mode)?|stand\s*by(?:\s+mode|\s+for\s+now)?|"
+            r"go\s+to\s+sleep|sleep\s+(?:mode|now|for\s+now)|that'?s\s+all(?:\s+for\s+now)?)"
+            r"(?:[\s,]+friday)?$"
+        )
+        if not _mentions_pc and _standby_re.match(clean_lower):
+            from backend.memory.refinement_log import record_refinement_case
+            record_refinement_case(clean_text, "fast_path_rescue", expected_tool="standby")
+            logger.info(f"[VoiceSession] Standby triggered: '{clean_text}'. Ending active dialogue.")
+            task_queue_manager.clear()
+            tts_session_manager.clear_bookmark()
+            kokoro_tts.interrupt(preserve_bookmark=False)
+            await self.on_barge_in(reason="standby", cancel_task=True, preserve_bookmark=False)
+            self._standby_mode = True
+            self._last_wake_time = 0.0
+            self._pending_confirmation = None
+            ack = "Standing by, Boss."
+            await ws_manager.broadcast("voice_mode", {"standby": True})
+            await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
+            if speak:
+                asyncio.create_task(kokoro_tts.speak_stream_async(ack))
+            await ws_manager.broadcast("status", {"state": "idle"})
+            return {"success": True, "action": "standby", "response": ack}
+
+        # 1.5 PAUSE / HOLD ON Detection (Only when TTS is actively speaking AND not a media command)
+        _media_nouns = (
+            "video", "music", "song", "track", "youtube", "spotify",
+            "movie", "media", "player", "netflix", "vlc", "audio", "it",
+        )
+        _mentions_media = any(w in clean_lower.split() for w in _media_nouns)
+        _tts_speaking = bool(kokoro_tts.is_speaking or getattr(tts_session_manager, "active_session", None))
+
         pause_phrases = {
             "pause", "friday pause", "hey friday pause", "hi friday pause",
             "hold on", "hold on friday", "wait a second", "wait a minute",
-            "hold up", "pause speaking", "pause reading", "pause playback", "pause audio"
+            "hold up", "pause speaking", "pause reading"
         }
         is_pause = (
-            clean_lower in pause_phrases
-            or clean_lower == "pause"
-            or any(clean_lower.startswith(f"{p} ") for p in ["pause", "hold on", "wait a second"])
+            _tts_speaking
+            and not _mentions_media
+            and (
+                clean_lower in pause_phrases
+                or any(clean_lower.startswith(f"{p} ") for p in ["hold on", "wait a second"])
+            )
         )
         if is_pause:
             logger.info(f"[VoiceSession] Pause triggered: '{clean_text}'. Bookmarking remaining speech.")
@@ -272,30 +364,23 @@ class VoiceSessionManager:
             await ws_manager.broadcast("status", {"state": "paused"})
             return {"success": True, "action": "speech_paused", "response": ack}
 
-        # 1.6 RESUME / CONTINUE Detection (Seamlessly resumes from where speech paused)
+        # 1.6 RESUME / CONTINUE Detection (Only when a TTS speech bookmark exists and not a media command)
         resume_phrases = {
             "continue", "resume", "go ahead", "keep going", "read on",
             "continue reading", "unpause", "friday continue", "friday resume",
             "carry on", "keep reading", "play on"
         }
-        if clean_lower in resume_phrases:
+        _existing_bm = tts_session_manager.get_bookmark()
+        if clean_lower in resume_phrases and not _mentions_media and _existing_bm and _existing_bm.remaining_text:
             logger.info(f"[VoiceSession] Resume triggered: '{clean_text}'.")
-            bookmark = tts_session_manager.get_bookmark()
-            if bookmark and bookmark.remaining_text:
-                remaining_text = bookmark.remaining_text
-                tts_session_manager.clear_bookmark()
-                logger.info(f"[VoiceSession] Resuming speech bookmark: '{remaining_text[:60]}...'")
-                await ws_manager.broadcast("agent_response", {"text": f"[Resuming] {remaining_text}", "source": source})
-                if speak:
-                    asyncio.create_task(kokoro_tts.speak_stream_async(remaining_text))
-                await ws_manager.broadcast("status", {"state": "speaking"})
-                return {"success": True, "action": "speech_resumed", "response": remaining_text}
-            else:
-                ack = "There is nothing paused right now, Boss."
-                await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
-                if speak:
-                    asyncio.create_task(kokoro_tts.speak_stream_async(ack))
-                return {"success": True, "action": "nothing_paused", "response": ack}
+            remaining_text = _existing_bm.remaining_text
+            tts_session_manager.clear_bookmark()
+            logger.info(f"[VoiceSession] Resuming speech bookmark: '{remaining_text[:60]}...'")
+            await ws_manager.broadcast("agent_response", {"text": f"[Resuming] {remaining_text}", "source": source})
+            if speak:
+                asyncio.create_task(kokoro_tts.speak_stream_async(remaining_text))
+            await ws_manager.broadcast("status", {"state": "speaking"})
+            return {"success": True, "action": "speech_resumed", "response": remaining_text}
 
         # 1.7 REPEAT / CLARIFICATION Detection
         repeat_phrases = {
@@ -423,6 +508,9 @@ class VoiceSessionManager:
             logger.warning(f"[VoiceSession] Failed to log user query to memory: {e}")
 
         res = await friday_agent.run_step(clean_text, session_id=session_id)
+        if res.get("requires_confirmation") and res.get("pending_confirmation"):
+            self._pending_confirmation = res["pending_confirmation"]
+            self._pending_confirmation_at = time.time()
         ans = res.get("response", "")
         tools_called = res.get("tools_called", [])
 

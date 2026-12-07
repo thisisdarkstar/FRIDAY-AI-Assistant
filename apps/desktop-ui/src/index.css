@@ -131,3 +131,42 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 240, 255, 0.6);
 }
+
+@keyframes fridayPopupIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fridayMsgIn {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fridayThinkingSweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+.friday-popup-in {
+  animation: fridayPopupIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.friday-msg-in {
+  animation: fridayMsgIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.friday-thinking-sweep {
+  animation: fridayThinkingSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

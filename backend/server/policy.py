@@ -27,7 +27,6 @@ class SafetyPolicyEngine:
     DANGEROUS_ACTIONS = {
         "shutdown_system": "System Shutdown",
         "restart_system": "System Restart",
-        "sleep_system": "System Sleep / Suspend",
         "hibernate_system": "System Hibernate",
         "delete_file": "Permanent File Deletion",
         "delete_directory": "Directory Deletion",
@@ -109,7 +108,7 @@ class SafetyPolicyEngine:
                 if not is_confirmed:
                     return (
                         PolicyDecision.CONFIRMATION_REQUIRED,
-                        f"Action blocked: Wholesale termination of browser process '{p_name}' requires explicit user confirmation. To close a specific website or tab, use 'close_browser_tab'."
+                        f"Closing the entire '{p_name}' browser requires your confirmation. Say yes to confirm, or ask to close a specific tab."
                     )
 
         # 3. Enforce User Confirmation for Destructive Actions
@@ -119,7 +118,7 @@ class SafetyPolicyEngine:
             if not is_confirmed:
                 return (
                     PolicyDecision.CONFIRMATION_REQUIRED,
-                    f"Action '{clean_name}' ({op_label}) requires explicit user confirmation before execution."
+                    f"Are you sure you want me to proceed with {op_label}? Say yes to confirm or no to cancel."
                 )
 
         # 4. Git write operations gating via git_quick_action

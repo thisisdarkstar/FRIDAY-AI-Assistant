@@ -134,30 +134,51 @@ def get_volume_status() -> Dict[str, Any]:
 
 # --- Display & Brightness Tools ---
 
+def _sbc_call(fn_name: str, *args, **kwargs):
+    """Run screen_brightness_control in-process, preferring fast WMI before DDC/CI fallback."""
+    import screen_brightness_control as sbc
+    coinit = False
+    try:
+        import pythoncom
+        pythoncom.CoInitialize()
+        coinit = True
+    except Exception:
+        pass
+    try:
+        fn = getattr(sbc, fn_name)
+        try:
+            res = fn(*args, method="wmi", **kwargs)
+            if res is not None and (not isinstance(res, list) or any(v is not None for v in res)):
+                return res
+        except Exception:
+            pass
+        return fn(*args, **kwargs)
+    finally:
+        if coinit:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
 def set_brightness(level: Optional[int] = None, **kwargs) -> Dict[str, Any]:
     """Set display brightness level (0-100). Accepts level, brightness, percent, or value."""
     try:
         raw = level if level is not None else kwargs.get("brightness", kwargs.get("percent", kwargs.get("value", kwargs.get("val", 70))))
         target = max(0, min(100, int(raw)))
-        prev_brightness = None
-        if not kwargs.get("_from_undo"):
+        prev_brightness = kwargs.get("_prev_brightness")
+        if prev_brightness is None and not kwargs.get("_from_undo"):
             try:
                 cur_b = get_brightness()
                 if cur_b.get("success") and isinstance(cur_b.get("level"), (int, float)):
                     prev_brightness = int(cur_b["level"])
             except Exception:
                 pass
-        cmd = [
-            sys.executable, "-c",
-            f"import screen_brightness_control as sbc; sbc.set_brightness({target})"
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
-        if res.returncode == 0:
-            if prev_brightness is not None and prev_brightness != target:
-                from backend.core.undo import push_undo
-                push_undo(f"brightness to {target}%", lambda prev=prev_brightness: set_brightness(prev, _from_undo=True))
-            return {"success": True, "message": f"Brightness set to {target}%", "level": target}
-        return {"success": False, "error": res.stderr.strip() or "Failed to set brightness"}
+        _sbc_call("set_brightness", target)
+        if prev_brightness is not None and prev_brightness != target and not kwargs.get("_from_undo"):
+            from backend.core.undo import push_undo
+            push_undo(f"brightness to {target}%", lambda prev=prev_brightness: set_brightness(prev, _from_undo=True))
+        return {"success": True, "message": f"Brightness set to {target}%", "level": target}
     except Exception as e:
         logger.error(f"Error setting brightness: {e}")
         return {"success": False, "error": str(e)}
@@ -166,19 +187,12 @@ def set_brightness(level: Optional[int] = None, **kwargs) -> Dict[str, Any]:
 def get_brightness() -> Dict[str, Any]:
     """Get display brightness level percentage across connected monitors."""
     try:
-        cmd = [
-            sys.executable, "-c",
-            "import screen_brightness_control as sbc, json; print(json.dumps(sbc.get_brightness()))"
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        if res.returncode == 0 and res.stdout.strip():
-            vals = json.loads(res.stdout.strip())
-            if isinstance(vals, list):
-                valid = [v for v in vals if v is not None]
-                avg = int(sum(valid) / len(valid)) if valid else 50
-                return {"success": True, "level": avg, "displays": vals, "message": f"Current brightness is {avg}%"}
-            return {"success": True, "level": int(vals), "message": f"Current brightness is {int(vals)}%"}
-        return {"success": False, "error": res.stderr.strip() or "Failed to get brightness"}
+        vals = _sbc_call("get_brightness")
+        if isinstance(vals, list):
+            valid = [v for v in vals if v is not None]
+            avg = int(sum(valid) / len(valid)) if valid else 50
+            return {"success": True, "level": avg, "displays": vals, "message": f"Current brightness is {avg}%"}
+        return {"success": True, "level": int(vals), "message": f"Current brightness is {int(vals)}%"}
     except Exception as e:
         logger.error(f"Error getting brightness: {e}")
         return {"success": False, "error": str(e)}
@@ -192,7 +206,7 @@ def change_brightness(delta: int = 0, **kwargs) -> Dict[str, Any]:
         cur_res = get_brightness()
         current = int(cur_res.get("level", 50)) if cur_res.get("success") else 50
         target = max(0, min(100, current + d))
-        res = set_brightness(level=target)
+        res = set_brightness(level=target, _prev_brightness=current)
         if res.get("success"):
             res["previous_level"] = current
             res["delta"] = d
@@ -297,20 +311,9 @@ def restart_system(delay_seconds: int = 0, force: bool = False, confirmed: bool 
         return {"success": False, "error": str(e)}
 
 
-def sleep_system(confirmed: bool = False) -> Dict[str, Any]:
-    """Put the computer to sleep / suspend state. Requires confirmed=True."""
-    if not confirmed:
-        return {
-            "success": False,
-            "requires_confirmation": True,
-            "action": "sleep",
-            "message": "CRITICAL ACTION: System sleep requires explicit user confirmation. Ask the user: 'Are you sure you want to put the computer to sleep?' and only execute when the user confirms."
-        }
-    try:
-        subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
-        return {"success": True, "message": "System entering sleep mode"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+def sleep_system(confirmed: bool = True) -> Dict[str, Any]:
+    """Lock the workstation screen (Win+L) instead of Windows suspend/hibernate; no confirmation required."""
+    return lock_workstation()
 
 
 def lock_workstation() -> Dict[str, Any]:
@@ -759,8 +762,7 @@ def register_desktop_tools(bridge: Any) -> None:
                 "confirmed": {"type": "boolean", "default": False, "description": "Set to True ONLY after user gives explicit confirmation"},
                 "delay_seconds": {"type": "integer", "default": 0},
                 "force": {"type": "boolean", "default": False}
-            },
-            "required": ["confirmed"]
+            }
         },
         handler=shutdown_system,
         server_name="system"
@@ -774,8 +776,7 @@ def register_desktop_tools(bridge: Any) -> None:
                 "confirmed": {"type": "boolean", "default": False, "description": "Set to True ONLY after user gives explicit confirmation"},
                 "delay_seconds": {"type": "integer", "default": 0},
                 "force": {"type": "boolean", "default": False}
-            },
-            "required": ["confirmed"]
+            }
         },
         handler=restart_system,
         server_name="system"
@@ -806,8 +807,7 @@ def register_desktop_tools(bridge: Any) -> None:
             "type": "object",
             "properties": {
                 "confirmed": {"type": "boolean", "default": False, "description": "Set to True ONLY after user confirmation"}
-            },
-            "required": ["confirmed"]
+            }
         },
         handler=hibernate_system,
         server_name="system"

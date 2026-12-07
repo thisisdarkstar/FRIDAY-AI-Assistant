@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { OrbVisualizer } from './components/OrbVisualizer';
 import { CapsuleBar } from './components/CapsuleBar';
 import { ChatDrawer } from './components/ChatDrawer';
@@ -29,6 +29,10 @@ export const App: React.FC = () => {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isDailySettingsOpen, setIsDailySettingsOpen] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<{ category: string; preview: string; content: string } | null>(null);
+  const [isStandby, setIsStandby] = useState(false);
+  const [capsuleReply, setCapsuleReply] = useState<string>('');
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastPreviewMsgIdRef = useRef<string | null>(null);
   const [mainInput, setMainInput] = useState('');
   const [systemStats, setSystemStats] = useState<{ cpu: number; mem: number; battery: number }>({
     cpu: 0,
@@ -363,6 +367,39 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const onVoiceMode = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (typeof detail?.standby === 'boolean') {
+        setIsStandby(detail.standby);
+      }
+    };
+    window.addEventListener('friday_voice_mode', onVoiceMode);
+    return () => window.removeEventListener('friday_voice_mode', onVoiceMode);
+  }, []);
+
+  useEffect(() => {
+    if (uiMode === 'popup') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, uiMode]);
+
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'assistant' || !last.text) return;
+    if (last.id === lastPreviewMsgIdRef.current) return;
+    lastPreviewMsgIdRef.current = last.id;
+
+    if (uiMode !== 'capsule') {
+      setCapsuleReply('');
+      return;
+    }
+
+    setCapsuleReply(last.text.replace(/\s+/g, ' ').trim());
+    const t = setTimeout(() => setCapsuleReply(''), 6000);
+    return () => clearTimeout(t);
+  }, [messages, uiMode]);
+
+  useEffect(() => {
     ttsVoiceCallbacksRef.current = {
       onTtsStarted,
       onTtsChunkStarted,
@@ -426,7 +463,7 @@ export const App: React.FC = () => {
     return (
       <div className="w-screen h-screen flex flex-col items-center justify-end p-2 bg-transparent select-none overflow-hidden font-sans">
         {uiMode === 'popup' && (
-          <div className="friday-glass-popup w-[424px] flex-1 min-h-0 mb-2.5 rounded-2xl border border-cyan-400/25 flex flex-col overflow-hidden">
+          <div className="friday-glass-popup friday-popup-in w-[424px] flex-1 min-h-0 mb-2.5 rounded-2xl border border-cyan-400/25 flex flex-col overflow-hidden">
             {/* Compact Popup Header */}
             <div className="app-drag flex items-center justify-between px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-900/50">
               <div className="flex items-center gap-2">
@@ -520,7 +557,7 @@ export const App: React.FC = () => {
               {recentMessages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  className={`friday-msg-in flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                 >
                   <div
                     className={`max-w-[88%] px-3 py-2 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words ${
@@ -533,6 +570,7 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               ))}
+              <div ref={messagesEndRef} />
             </div>
 
             {/* Clipboard Sentry Suggestion */}
@@ -601,7 +639,7 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => (window as any).electronAPI?.startRegionSnip?.()}
                   className="p-2 rounded-xl bg-slate-900/90 border border-slate-800 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/50 transition-colors"
-                  title="Region-to-Ask (Ctrl+Shift+A)"
+                  title="Region-to-Ask (Ctrl+Alt+A)"
                 >
                   <Crop className="w-3.5 h-3.5" />
                 </button>
@@ -628,8 +666,10 @@ export const App: React.FC = () => {
         <CapsuleBar
           state={state}
           isVoiceActive={isVoiceActive}
+          isStandby={isStandby}
           audioLevel={audioLevel}
           transcript={voiceTranscript}
+          latestReply={capsuleReply}
           isPopupOpen={uiMode === 'popup'}
           onToggleMic={toggleMicrophone}
           onPttHold={pttHold}
