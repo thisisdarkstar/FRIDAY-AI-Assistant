@@ -461,7 +461,7 @@ export const App: React.FC = () => {
   if (uiMode !== 'hud') {
     const recentMessages = messages.slice(-16);
     return (
-      <div className="w-screen h-screen flex flex-col items-center justify-end p-2 bg-transparent select-none overflow-hidden font-sans">
+      <div className={`w-screen h-screen flex flex-col items-center ${uiMode === 'capsule' ? 'justify-center' : 'justify-end p-2'} bg-transparent select-none overflow-hidden font-sans`}>
         {uiMode === 'popup' && (
           <div className="friday-glass-popup friday-popup-in w-[424px] flex-1 min-h-0 mb-2.5 rounded-2xl border border-cyan-400/25 flex flex-col overflow-hidden">
             {/* Compact Popup Header */}

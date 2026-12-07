@@ -47,9 +47,13 @@ function saveCapsuleAnchor() {
   } catch (_) {}
 }
 
-function clampBoundsToArea(bounds, area) {
-  const x = Math.max(area.x, Math.min(area.x + area.width - bounds.width, bounds.x));
-  const y = Math.max(area.y, Math.min(area.y + area.height - bounds.height, bounds.y));
+function clampBoundsToArea(bounds, area, padX = 0, padY = 0) {
+  const minX = area.x - padX;
+  const maxX = area.x + area.width - bounds.width + padX;
+  const minY = area.y - padY;
+  const maxY = area.y + area.height - bounds.height + padY;
+  const x = Math.max(minX, Math.min(maxX, bounds.x));
+  const y = Math.max(minY, Math.min(maxY, bounds.y));
   return { ...bounds, x: Math.round(x), y: Math.round(y) };
 }
 
@@ -90,8 +94,9 @@ function getBoundsForMode(mode) {
   }
 
   // Default: compact floating capsule anchored at user's chosen position
-  const width = 368;
-  const height = 88;
+  // Sized with ~20px margin around the 352x64 pill so rounded shadows never clip at window edges
+  const width = 396;
+  const height = 104;
   return clampBoundsToArea(
     {
       width,
@@ -99,7 +104,9 @@ function getBoundsForMode(mode) {
       x: Math.round(anchor.centerX - width / 2),
       y: Math.round(anchor.bottomY - height),
     },
-    area
+    area,
+    16,
+    14
   );
 }
 
@@ -157,8 +164,14 @@ function createWindow() {
     const dy = Math.round(Number(delta && delta.dy) || 0);
     if (dx === 0 && dy === 0) return;
     const b = mainWindow.getBounds();
-    const display = screen.getDisplayMatching(b);
-    const next = clampBoundsToArea({ ...b, x: b.x + dx, y: b.y + dy }, display.workArea);
+    const targetCenter = {
+      x: Math.round(b.x + dx + b.width / 2),
+      y: Math.round(b.y + dy + b.height / 2),
+    };
+    const display = screen.getDisplayNearestPoint(targetCenter);
+    const padX = currentUiMode === 'capsule' ? 16 : 0;
+    const padY = currentUiMode === 'capsule' ? 14 : 0;
+    const next = clampBoundsToArea({ ...b, x: b.x + dx, y: b.y + dy }, display.workArea, padX, padY);
     mainWindow.setBounds(next);
     capsuleAnchor = {
       centerX: Math.round(next.x + next.width / 2),
