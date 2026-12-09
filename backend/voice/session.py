@@ -215,6 +215,18 @@ class VoiceSessionManager:
 
         clean_lower = clean_text.lower().rstrip(".!?,")
 
+        # 0.1 Acoustic Feedback & Speaker Echo Suppression (must run before hard-stop / confirmation gates
+        # so echoed TTS prompts ending in "cancel" or "stop" never self-cancel pending actions)
+        if len(clean_lower.split()) > 2 and echo_filter.is_echo(clean_text):
+            logger.info(f"[VoiceSession] Acoustic feedback suppressed: '{clean_text}' matches recent assistant speech.")
+            await self.emit_event("voice_echo_detected", {"text": clean_text})
+            return {
+                "success": True,
+                "action": "echo_suppressed",
+                "message": "Acoustic feedback suppressed.",
+                "query": clean_text
+            }
+
         # 0.25 STANDBY LOCK: When in standby, ignore everything until explicit "Friday" wake keyword
         if self._standby_mode and source in ("voice", "cli_voice", "websocket_voice"):
             _wake_prefixes = ("hey friday", "hi friday", "ok friday", "okay friday", "friday")
@@ -234,14 +246,19 @@ class VoiceSessionManager:
             logger.info(f"[VoiceSession] Woke up from standby via '{clean_text}'.")
             await ws_manager.broadcast("voice_mode", {"standby": False})
 
-        # 0.5 VOICE CONFIRMATION Gate (Handles "yes" / "no" when a destructive action is awaiting approval)
+        # 0.5 VOICE CONFIRMATION Gate (Handles "yes" / "no" or explicit repeat when a destructive action is awaiting approval)
         if self._pending_confirmation and (time.time() - self._pending_confirmation_at) <= 45.0:
             yes_set = {"yes", "yeah", "yep", "confirm", "proceed", "go ahead", "do it", "yes please", "ok", "okay", "sure"}
             no_set = {"no", "nope", "cancel", "don't", "do not", "abort", "never mind", "nevermind"}
-            if clean_lower in yes_set:
-                pending = self._pending_confirmation
+            pending = self._pending_confirmation
+            p_tool = pending.get("tool", "")
+            _explicit_repeat_confirm = (
+                p_tool == "close_app"
+                and bool(re.search(r"\bclose\b.*\b(chrome|edge|msedge|brave|firefox|browser)\b", clean_lower))
+            )
+            if clean_lower in yes_set or _explicit_repeat_confirm:
                 self._pending_confirmation = None
-                tool_name = pending.get("tool", "")
+                tool_name = p_tool
                 tool_args = dict(pending.get("arguments") or {})
                 tool_args["confirmed"] = True
                 logger.info(f"[VoiceSession] Voice confirmation APPROVED for '{tool_name}'.")
@@ -426,8 +443,8 @@ class VoiceSessionManager:
                     asyncio.create_task(kokoro_tts.speak_stream_async(ack))
                 return {"success": True, "action": "command_queued", "queued_command": sub_cmd, "response": ack}
 
-        # 2. Acoustic Feedback & Speaker Echo Suppression
-        if echo_filter.is_echo(clean_text):
+        # 2. Acoustic Feedback & Speaker Echo Suppression (1-2 word residual echo check)
+        if len(clean_lower.split()) <= 2 and echo_filter.is_echo(clean_text):
             logger.info(f"[VoiceSession] Acoustic feedback suppressed: '{clean_text}' matches recent assistant speech.")
             await self.emit_event("voice_echo_detected", {"text": clean_text})
             return {
@@ -500,6 +517,20 @@ class VoiceSessionManager:
                 task_queue_manager.enqueue(subsequent, source=source, session_id=session_id)
             logger.info(f"[VoiceSession] Chained command split: primary='{clean_text}', queued={split_commands[1:]}")
 
+        # Strip trailing standby suffix (e.g., "Close the current tab and standby") so primary
+        # command executes cleanly and FRIDAY enters standby right after.
+        _standby_after = False
+        if not _mentions_pc:
+            _trail_sb = re.search(
+                r"(?:\s*,\s*|\s+(?:and|then)\s+)(?:please\s+)?"
+                r"(?:go\s+to\s+stand\s*by(?:\s+mode)?|stand\s*by(?:\s+mode|\s+for\s+now)?|that'?s\s+all(?:\s+for\s+now)?)[.!?]*$",
+                clean_text,
+                flags=re.IGNORECASE,
+            )
+            if _trail_sb and _trail_sb.start() > 0:
+                clean_text = clean_text[:_trail_sb.start()].strip(" ,.!?")
+                _standby_after = True
+
         # Retain recent speech bookmark (< 60s) from barge-in so user can say 'continue'
         # after a quick command; expire older bookmarks.
         existing_bm = tts_session_manager.get_bookmark()
@@ -525,6 +556,16 @@ class VoiceSessionManager:
         ans = res.get("response", "")
         tools_called = res.get("tools_called", [])
 
+        if _standby_after:
+            if ans and "stand" not in ans.lower():
+                ans = f"{ans.rstrip('.!?')}. Standing by."
+            elif not ans:
+                ans = "Standing by, Boss."
+            self._standby_mode = True
+            self._last_wake_time = 0.0
+            await ws_manager.broadcast("voice_mode", {"standby": True})
+            logger.info("[VoiceSession] Trailing standby activated after primary command.")
+
         # Register assistant speech into echo filter immediately BEFORE playback begins
         if ans:
             echo_filter.record_speech(ans)
@@ -545,7 +586,8 @@ class VoiceSessionManager:
         if speak and ans:
             asyncio.create_task(kokoro_tts.speak_stream_async(ans))
 
-        self._last_wake_time = time.time()
+        if not _standby_after:
+            self._last_wake_time = time.time()
         await ws_manager.broadcast("status", {"state": "idle"})
 
         # Check and trigger execution of any remaining queued tasks

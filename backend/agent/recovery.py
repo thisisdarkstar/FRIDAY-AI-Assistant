@@ -61,8 +61,11 @@ class RecoveryManager:
         """
         logger.info(f"[RecoveryManager] Diagnosing failure for step: '{step.description}' ({step.action_name})")
 
-        # 1. Reflex: Modal / Cookie Dialog Interference
-        if await self.dismiss_modals(world):
+        # 1. Reflex: Modal / Cookie Dialog Interference (only for browser / UI click steps)
+        _modal_eligible = step.action_name.startswith("browser_") or step.action_name in (
+            "click_ui_element_by_name", "click_text_on_screen", "locate_element_vision"
+        )
+        if _modal_eligible and await self.dismiss_modals(world):
             new_world = await self._capture_world(world)
             if await self._verify_step_outcome(step, new_world, world):
                 step.status = TaskStatus.COMPLETED
@@ -76,7 +79,13 @@ class RecoveryManager:
             target_hint = "chrome"
 
         if target_hint and world.active_window:
-            if target_hint.lower() not in world.active_window.title.lower():
+            try:
+                from backend.tools.apps import APP_WINDOW_TITLE_KEYWORDS
+                hint_variants = APP_WINDOW_TITLE_KEYWORDS.get(target_hint.lower().strip(), [target_hint.lower().strip()])
+            except Exception:
+                hint_variants = [target_hint.lower().strip()]
+            active_low = world.active_window.title.lower()
+            if not any(v in active_low for v in hint_variants):
                 logger.info(f"[Recovery Reflex] Target '{target_hint}' is not foreground (active: '{world.active_window.title}'). Refocusing...")
                 try:
                     from backend.tools.apps import focus_window
@@ -84,7 +93,8 @@ class RecoveryManager:
                     if res.get("success"):
                         await asyncio.sleep(0.5)
                         new_world = await self._capture_world(world)
-                        if new_world.active_window and target_hint.lower() in new_world.active_window.title.lower():
+                        new_low = new_world.active_window.title.lower() if new_world.active_window else ""
+                        if new_world.active_window and any(v in new_low for v in hint_variants):
                             if await self._verify_step_outcome(step, new_world, world):
                                 step.status = TaskStatus.COMPLETED
                             return True

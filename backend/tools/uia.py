@@ -201,12 +201,19 @@ def guide_user_step(
     }
 
 
-def click_ui_element_by_name(element_name: str, control_type: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+def click_ui_element_by_name(
+    element_name: Optional[str] = None,
+    control_type: Optional[str] = None,
+    **kwargs
+) -> Dict[str, Any]:
     """
     Click a specific named button, tab, or control in the active window by its accessibility Name.
     e.g. element_name='Play', 'Save', 'Submit', 'Search', 'Close'.
     """
-    clean_name = str(element_name).strip()
+    raw_name = element_name if element_name is not None else (kwargs.get("name") or kwargs.get("target") or "")
+    clean_name = str(raw_name).strip()
+    if not clean_name:
+        return {"success": False, "error": "element_name is required"}
 
     # Fast-path click using probe find + coordinate click
     try:

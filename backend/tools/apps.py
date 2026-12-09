@@ -8,6 +8,7 @@ import asyncio
 import ctypes
 import logging
 import os
+import re
 import subprocess
 import time
 import urllib.parse
@@ -308,6 +309,22 @@ def _open_notepad_new_tab() -> None:
         logger.debug(f"Notepad new tab note: {tab_err}")
 
 
+def _open_url_in_browser(url: str, browser: Optional[str] = None) -> None:
+    """Open a URL in a specific browser if requested, otherwise use the system default."""
+    b_raw = (browser or "").strip().lower()
+    b_clean = re.sub(r"\s+browser$", "", b_raw).strip()
+    if b_clean:
+        b_exe = APP_ALIASES.get(b_clean, b_clean)
+        if not b_exe.endswith(".exe") and ":" not in b_exe:
+            b_exe = f"{b_exe}.exe"
+        try:
+            subprocess.Popen(f'start "" "{b_exe}" "{url}"', shell=True)
+            return
+        except Exception as be:
+            logger.warning(f"Failed launching '{url}' in '{b_exe}' ({be}); falling back to default browser.")
+    os.startfile(url)
+
+
 def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_fallback: bool = True, **kwargs) -> Dict[str, Any]:
     """
     Intelligently launch an application or web app:
@@ -362,20 +379,23 @@ def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_f
                     }
 
         # 1. Web App & URL Detection
+        target_browser = (kwargs.get("browser") or "").strip()
         if clean_name.startswith("http://") or clean_name.startswith("https://"):
-            os.startfile(raw_name)
+            _open_url_in_browser(raw_name, target_browser)
             return {"success": True, "message": f"Opened website: {raw_name}", "target": raw_name, "type": "web_url"}
 
         if clean_name in WEB_APP_URLS:
             url = WEB_APP_URLS[clean_name]
-            os.startfile(url)
-            return {"success": True, "message": f"Opened web application '{raw_name}' ({url})", "target": url, "type": "web_app"}
+            _open_url_in_browser(url, target_browser)
+            b_note = f" in {target_browser}" if target_browser else ""
+            return {"success": True, "message": f"Opened '{raw_name}'{b_note} ({url})", "target": url, "type": "web_app"}
 
         # Check if query ends with common web domains
         if any(clean_name.endswith(ext) or f"{ext}/" in clean_name for ext in [".com", ".org", ".net", ".io", ".dev", ".ai", ".app", ".in"]):
             target_url = f"https://{raw_name}" if not raw_name.startswith("http") else raw_name
-            os.startfile(target_url)
-            return {"success": True, "message": f"Opened web URL: {target_url}", "target": target_url, "type": "web_url"}
+            _open_url_in_browser(target_url, target_browser)
+            b_note = f" in {target_browser}" if target_browser else ""
+            return {"success": True, "message": f"Opened web URL{b_note}: {target_url}", "target": target_url, "type": "web_url"}
 
         # 1b. Modern Windows 11 Packaged App (AUMID) Launching
         if clean_name in WINDOWS_PACKAGE_AUMIDS:
@@ -643,6 +663,26 @@ def browser_tab_action(action: str = "new", url: Optional[str] = None, **kwargs)
     """
     try:
         act = str(action).strip().lower()
+
+        if act not in ("close", "close_tab"):
+            # Ensure a browser window is focused before sending browser keyboard shortcuts
+            ensure_interactive_desktop()
+            _browser_kws = ("brave", "chrome", "edge", "firefox", "opera", "vivaldi")
+            _active_title = ""
+            try:
+                if gw and gw.getActiveWindow():
+                    _active_title = (gw.getActiveWindow().title or "").lower()
+            except Exception:
+                pass
+            if not any(bk in _active_title for bk in _browser_kws):
+                focused_browser = False
+                for bk in _browser_kws:
+                    if _find_window(bk) is not None and focus_window(bk).get("success"):
+                        time.sleep(0.25)
+                        focused_browser = True
+                        break
+                if not focused_browser:
+                    return {"success": False, "error": "No open browser window found to perform tab action."}
 
         if act in ("new", "new_tab", "open_tab"):
             pyautogui.hotkey("ctrl", "t")
@@ -950,6 +990,36 @@ def _find_window(title_keyword: str):
             if found_hwnds:
                 return _PyGetWindowAdapter(found_hwnds[0])
 
+            # Process-name fallback (e.g. Windows Terminal whose tab title is a directory path)
+            proc_candidates = APP_PROCESS_CANDIDATES.get(clean_kw)
+            if proc_candidates:
+                import win32process
+                cand_set = {c.lower() for c in proc_candidates}
+                proc_hwnds = []
+
+                def proc_cb(h, _):
+                    if not (win32gui.IsWindowVisible(h) or win32gui.IsIconic(h)):
+                        return True
+                    t = (win32gui.GetWindowText(h) or "").strip()
+                    if not t:
+                        return True
+                    try:
+                        _, pid = win32process.GetWindowThreadProcessId(h)
+                        pname = psutil.Process(pid).name().lower()
+                        if pname in cand_set:
+                            proc_hwnds.append(h)
+                            return False
+                    except Exception:
+                        pass
+                    return True
+
+                try:
+                    win32gui.EnumWindows(proc_cb, None)
+                except Exception:
+                    pass
+                if proc_hwnds:
+                    return _PyGetWindowAdapter(proc_hwnds[0])
+
         return None
     except Exception:
         return None
@@ -1046,7 +1116,8 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
         _browser_exes = {"chrome", "chrome.exe", "msedge", "msedge.exe", "edge", "brave", "brave.exe",
                          "firefox", "firefox.exe", "opera", "opera.exe", "vivaldi", "vivaldi.exe"}
         _named_app = str(kwargs.get("app_name") or kwargs.get("name") or "").strip().lower()
-        if _named_app in _browser_exes or (title_keyword is None and clean_kw in _browser_exes):
+        _is_confirmed = bool(kwargs.get("confirmed", False))
+        if not _is_confirmed and (_named_app in _browser_exes or (title_keyword is None and clean_kw in _browser_exes)):
             logger.warning(f"[close_window] Refused to terminate browser process '{clean_kw}'.")
             return {
                 "success": False,
@@ -1243,6 +1314,13 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
 
 # --- Window Geometry & Snapping ---
 
+def _is_protected_hud_window(title: str) -> bool:
+    t = (title or "").strip().lower()
+    return t == "friday" or any(
+        k in t for k in ("friday desktop hud", "friday ai assistant", "friday assistant", "friday hud")
+    )
+
+
 def maximize_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
     """Maximize a window matching title keyword, or active/recently minimized window."""
     global _LAST_MINIMIZED_HWND
@@ -1271,6 +1349,9 @@ def maximize_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
 
         if not target:
             return {"success": False, "error": f"Window '{kw}' not found"}
+
+        if _is_protected_hud_window(getattr(target, "title", "")):
+            return {"success": False, "error": "Refused to maximize FRIDAY HUD window."}
 
         if target.isMinimized:
             target.restore()
@@ -1335,6 +1416,8 @@ def resize_window(title_keyword: str, width: int, height: int) -> Dict[str, Any]
         target = _find_window(title_keyword)
         if not target:
             return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        if _is_protected_hud_window(getattr(target, "title", "")):
+            return {"success": False, "error": "Refused to resize FRIDAY HUD window."}
         if target.isMaximized:
             target.restore()
         target.resizeTo(width, height)
@@ -1349,6 +1432,8 @@ def move_window(title_keyword: str, x: int, y: int) -> Dict[str, Any]:
         target = _find_window(title_keyword)
         if not target:
             return {"success": False, "error": f"Window '{title_keyword}' not found"}
+        if _is_protected_hud_window(getattr(target, "title", "")):
+            return {"success": False, "error": "Refused to move FRIDAY HUD window."}
         if target.isMaximized:
             target.restore()
         target.moveTo(x, y)
@@ -1383,12 +1468,24 @@ def snap_window(
 
         if kw:
             target = _find_window(kw)
+            if not target and " " in kw:
+                for part in kw.split():
+                    if len(part) >= 3 and part.lower() not in ("window", "browser", "app", "the"):
+                        target = _find_window(part)
+                        if target:
+                            break
+            if not target:
+                return {"success": False, "error": f"No open window found matching '{kw}'"}
 
         if not target:
             target = gw.getActiveWindow()
+            if target and "friday" in (getattr(target, "title", "") or "").lower():
+                target = None
 
         if not target:
             return {"success": False, "error": "No active or matching window found"}
+        if _is_protected_hud_window(getattr(target, "title", "")):
+            return {"success": False, "error": "Refused to snap or maximize FRIDAY HUD window."}
 
         pos = (position or kwargs.get("layout", "left")).lower().strip()
 
@@ -1433,19 +1530,42 @@ def snap_window(
         mw = area["width"]
         mh = area["height"]
 
-        if target.isMaximized:
-            target.restore()
+        hwnd = getattr(target, "_hWnd", None)
+        if os.name == "nt" and hwnd:
+            import win32gui
+            import win32con
+            if win32gui.IsZoomed(hwnd) or win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                time.sleep(0.05)
 
-        if pos in ("fullscreen", "maximize", "maximized"):
-            target.moveTo(mx + 50, my + 50)
-            target.maximize()
-            target.activate()
-            return {
-                "success": True,
-                "message": f"Maximized '{target.title}' on monitor {target_mon['id']} ({target_mon['name']})",
-                "position": "fullscreen",
-                "monitor": target_mon["name"]
-            }
+            if pos in ("fullscreen", "maximize", "maximized"):
+                win32gui.SetWindowPos(
+                    hwnd, 0, mx + 50, my + 50, min(mw - 100, 900), min(mh - 100, 700),
+                    win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | win32con.SWP_ASYNCWINDOWPOS
+                )
+                time.sleep(0.04)
+                win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+                force_foreground_window(hwnd)
+                return {
+                    "success": True,
+                    "message": f"Moved and maximized '{target.title}' on monitor {target_mon['id'] + 1} ({target_mon['name']})",
+                    "position": "fullscreen",
+                    "monitor": target_mon["name"]
+                }
+        else:
+            if target.isMaximized:
+                target.restore()
+
+            if pos in ("fullscreen", "maximize", "maximized"):
+                target.moveTo(mx + 50, my + 50)
+                target.maximize()
+                target.activate()
+                return {
+                    "success": True,
+                    "message": f"Maximized '{target.title}' on monitor {target_mon['id']} ({target_mon['name']})",
+                    "position": "fullscreen",
+                    "monitor": target_mon["name"]
+                }
 
         half_w = mw // 2
         half_h = mh // 2

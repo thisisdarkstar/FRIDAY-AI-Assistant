@@ -419,6 +419,22 @@ async def analyze_screen_region(
     return res
 
 
+def _configure_tesseract(pytesseract_mod: Any) -> None:
+    """Point pytesseract at Tesseract binary on PATH or standard Windows install paths."""
+    import shutil
+    if shutil.which("tesseract"):
+        return
+    for cand in (
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Tesseract-OCR\tesseract.exe"),
+    ):
+        if os.path.isfile(cand):
+            pytesseract_mod.pytesseract.tesseract_cmd = cand
+            return
+
+
 def extract_text_ocr(bbox: Optional[list] = None) -> Dict[str, Any]:
     """
     Extract visible on-screen text using Optical Character Recognition (OCR).
@@ -426,13 +442,7 @@ def extract_text_ocr(bbox: Optional[list] = None) -> Dict[str, Any]:
     """
     try:
         import pytesseract
-        for cand in (
-            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        ):
-            if os.path.isfile(cand):
-                pytesseract.pytesseract.tesseract_cmd = cand
-                break
+        _configure_tesseract(pytesseract)
 
         _attach_interactive_desktop()
         if bbox and len(bbox) == 4:
@@ -491,137 +501,167 @@ def capture_window_screenshot(window_title: Optional[str] = None, save_path: Opt
         return {"success": False, "error": str(e)}
 
 
+def _ordered_monitors_for_action(monitor_index: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Return monitors ordered with the active content window's monitor first."""
+    try:
+        from backend.tools.display import get_monitors_info
+        mons = get_monitors_info().get("monitors", [])
+    except Exception:
+        mons = []
+
+    if not mons:
+        sw, sh = pyautogui.size()
+        return [{"id": 0, "is_primary": True, "scale_factor": 1.0, "bounds": {"left": 0, "top": 0, "right": sw, "bottom": sh, "width": sw, "height": sh}}]
+
+    if monitor_index is not None and 0 <= int(monitor_index) < len(mons):
+        return [mons[int(monitor_index)]]
+
+    active_coords = None
+    try:
+        from backend.tools.gui import _find_scroll_target_coords
+        active_coords = _find_scroll_target_coords()
+    except Exception:
+        pass
+
+    if active_coords:
+        ax, ay = active_coords
+        for idx, m in enumerate(mons):
+            b = m.get("bounds", {})
+            if b.get("left", 0) <= ax < b.get("right", 0) and b.get("top", 0) <= ay < b.get("bottom", 0):
+                return [m] + [x for i, x in enumerate(mons) if i != idx]
+
+    return mons
+
+
 def click_text_on_screen(
     text_query: str,
     match_index: int = 0,
     double_click: bool = False,
+    monitor_index: Optional[int] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
     Find text displayed on the screen using OCR and automatically click or double-click its center coordinates.
-    Ideal for clicking buttons, links, or text labels that lack direct UI automation identifiers.
+    Searches the active window's monitor first, then other connected monitors.
     """
     _attach_interactive_desktop()
     try:
         import pytesseract
+        _configure_tesseract(pytesseract)
 
         query = str(text_query).strip().lower()
         if not query:
             return {"success": False, "error": "No text query provided to find on screen"}
 
-        # Capture virtual desktop across all screens (Item 2.3)
-        try:
-            img = ImageGrab.grab(all_screens=True)
-        except Exception:
-            img = ImageGrab.grab()
+        monitors = _ordered_monitors_for_action(monitor_index)
+        for mon in monitors:
+            b = mon["bounds"]
+            scale = float(mon.get("scale_factor", 1.0))
+            bbox = (b["left"], b["top"], b["right"], b["bottom"])
+            try:
+                img = ImageGrab.grab(bbox=bbox, all_screens=True)
+            except Exception:
+                img = ImageGrab.grab()
 
-        # Query display configuration for DPI scaling
-        scale = 1.0
-        try:
-            from backend.tools.display import get_monitors_info
-            mons = get_monitors_info()
-            primary = mons.get("primary_monitor", {})
-            scale = float(primary.get("scale_factor", 1.0))
-        except Exception:
-            scale = 1.0
+            data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
+            n_boxes = len(data.get("text", []))
+            matches = []
 
-        # Extract data dictionary from OCR
-        data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT)
-        
-        n_boxes = len(data.get("text", []))
-        matches = []
-        
-        # 1. First pass: exact or substring match in individual words
-        for i in range(n_boxes):
-            word = str(data["text"][i]).strip()
-            conf_val = data["conf"][i]
-            conf = int(conf_val) if str(conf_val).lstrip('-').isdigit() and int(conf_val) != -1 else 0
-            if conf > 20 and word:
-                if query in word.lower():
-                    matches.append({
-                        "text": word,
-                        "left": int(data["left"][i]),
-                        "top": int(data["top"][i]),
-                        "width": int(data["width"][i]),
-                        "height": int(data["height"][i]),
-                        "confidence": conf
-                    })
+            # 1. First pass: exact or substring match in individual words (conf > 20, then conf >= 0 fallback)
+            for min_conf in (20, -1):
+                for i in range(n_boxes):
+                    word = str(data["text"][i]).strip()
+                    conf_val = data["conf"][i]
+                    conf = int(conf_val) if str(conf_val).lstrip('-').isdigit() and int(conf_val) != -1 else 0
+                    if conf > min_conf and word and query in word.lower():
+                        matches.append({
+                            "text": word,
+                            "left": int(data["left"][i]),
+                            "top": int(data["top"][i]),
+                            "width": int(data["width"][i]),
+                            "height": int(data["height"][i]),
+                            "confidence": conf
+                        })
+                if matches:
+                    break
 
-        # 2. Multi-word phrase search if query has multiple words and single-word pass didn't match
-        if not matches and " " in query:
-            lines = {}
-            for i in range(n_boxes):
-                word = str(data["text"][i]).strip()
-                line_id = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-                if line_id not in lines:
-                    lines[line_id] = []
-                if word:
-                    lines[line_id].append({
-                        "text": word,
-                        "left": int(data["left"][i]),
-                        "top": int(data["top"][i]),
-                        "width": int(data["width"][i]),
-                        "height": int(data["height"][i])
-                    })
-            
-            for line_id, word_list in lines.items():
-                line_str = " ".join(w["text"] for w in word_list).lower()
-                if query in line_str:
-                    left = min(w["left"] for w in word_list)
-                    top = min(w["top"] for w in word_list)
-                    right = max(w["left"] + w["width"] for w in word_list)
-                    bottom = max(w["top"] + w["height"] for w in word_list)
-                    matches.append({
-                        "text": " ".join(w["text"] for w in word_list),
-                        "left": left,
-                        "top": top,
-                        "width": right - left,
-                        "height": bottom - top,
-                        "confidence": 75
-                    })
+            # 2. Multi-word phrase search if query has multiple words and single-word pass didn't match
+            if not matches and " " in query:
+                lines = {}
+                for i in range(n_boxes):
+                    word = str(data["text"][i]).strip()
+                    line_id = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+                    if line_id not in lines:
+                        lines[line_id] = []
+                    if word:
+                        lines[line_id].append({
+                            "text": word,
+                            "left": int(data["left"][i]),
+                            "top": int(data["top"][i]),
+                            "width": int(data["width"][i]),
+                            "height": int(data["height"][i])
+                        })
 
-        if not matches:
+                for _, word_list in lines.items():
+                    line_str = " ".join(w["text"] for w in word_list).lower()
+                    if query in line_str:
+                        left = min(w["left"] for w in word_list)
+                        top = min(w["top"] for w in word_list)
+                        right = max(w["left"] + w["width"] for w in word_list)
+                        bottom = max(w["top"] + w["height"] for w in word_list)
+                        matches.append({
+                            "text": " ".join(w["text"] for w in word_list),
+                            "left": left,
+                            "top": top,
+                            "width": right - left,
+                            "height": bottom - top,
+                            "confidence": 75
+                        })
+
+            if not matches:
+                continue
+
+            target_idx = max(0, min(int(match_index), len(matches) - 1))
+            target = matches[target_idx]
+
+            raw_x = target["left"] + target["width"] // 2
+            raw_y = target["top"] + target["height"] // 2
+
+            img_w = getattr(img, "width", 0)
+            if not isinstance(img_w, (int, float)) and hasattr(img, "size"):
+                img_w = img.size[0]
+            mon_w = max(1, int(b["width"]))
+            if scale > 1.0 and img_w > mon_w and abs((img_w / mon_w) - scale) < 0.3:
+                click_x = int(b["left"]) + int(raw_x / scale)
+                click_y = int(b["top"]) + int(raw_y / scale)
+            else:
+                click_x = int(b["left"]) + raw_x
+                click_y = int(b["top"]) + raw_y
+
+            pyautogui.click(click_x, click_y, clicks=2 if double_click else 1)
+
             return {
-                "success": False,
-                "verified": False,
-                "found": False,
-                "error": f"Text '{text_query}' was not detected on the screen.",
-                "error_code": "TEXT_NOT_FOUND"
+                "success": True,
+                "verified": True,
+                "found": True,
+                "monitor_id": mon.get("id", 0),
+                "clicked_x": click_x,
+                "clicked_y": click_y,
+                "matched_text": target["text"],
+                "total_matches": len(matches),
+                "match_index": target_idx,
+                "double_click": bool(double_click),
+                "scale_factor": scale,
+                "message": f"Clicked '{target['text']}' on screen {mon.get('id', 0) + 1} at ({click_x}, {click_y})",
+                "error_code": None
             }
 
-        target_idx = max(0, min(int(match_index), len(matches) - 1))
-        target = matches[target_idx]
-        
-        raw_x = target["left"] + target["width"] // 2
-        raw_y = target["top"] + target["height"] // 2
-
-        # Adjust coordinate for DPI scaling if captured bitmap is in physical pixels (Item 2.3)
-        sw, sh = pyautogui.size()
-        img_w = getattr(img, "width", 0)
-        if not isinstance(img_w, (int, float)) and hasattr(img, "size"):
-            img_w = img.size[0]
-        if scale > 1.0 and img_w > sw and abs((img_w / sw) - scale) < 0.3:
-            click_x = int(raw_x / scale)
-            click_y = int(raw_y / scale)
-        else:
-            click_x = raw_x
-            click_y = raw_y
-
-        pyautogui.click(click_x, click_y, clicks=2 if double_click else 1)
-
         return {
-            "success": True,
-            "verified": True,
-            "found": True,
-            "clicked_x": click_x,
-            "clicked_y": click_y,
-            "matched_text": target["text"],
-            "total_matches": len(matches),
-            "match_index": target_idx,
-            "double_click": bool(double_click),
-            "scale_factor": scale,
-            "message": f"Clicked '{target['text']}' at screen coordinate ({click_x}, {click_y})",
-            "error_code": None
+            "success": False,
+            "verified": False,
+            "found": False,
+            "error": f"Text '{text_query}' was not detected on any screen.",
+            "error_code": "TEXT_NOT_FOUND"
         }
     except Exception as e:
         logger.error(f"Error in click_text_on_screen: {e}")
@@ -633,87 +673,106 @@ async def locate_element_vision(
     b64_image: Optional[str] = None,
     click: bool = False,
     double_click: bool = False,
+    monitor_index: Optional[int] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
-    Locate any UI element, icon, button, or widget on screen using friday-vision:latest VLM.
-    Extracts spatial coordinates even for non-text graphical elements (e.g. search bar, gear icon, close button),
-    and optionally clicks its calibrated center point.
+    Locate any UI element, icon, button, or widget on screen using vision grounding.
+    Checks the active window's monitor first, then other connected monitors, and maps
+    coordinates into that monitor's virtual-screen bounds.
     """
     import re
     clean_desc = str(element_description).strip()
     if not clean_desc:
         return {"success": False, "error": "element_description is required"}
 
-    if not b64_image:
-        try:
-            b64_image = capture_screen_base64()
-        except Exception as e:
-            return {"success": False, "error": f"Screen capture failed: {e}"}
-
     prompt = (
         f"You are a computer UI visual grounding assistant. "
         f"Locate the UI element '{clean_desc}' on this screen. "
-        f"Output the bounding box coordinates strictly in normalized [ymin, xmin, ymax, xmax] format (0-1000) "
+        f"If the element is NOT visible on this screen, reply ONLY: NOT_FOUND. "
+        f"Otherwise output the bounding box coordinates strictly in normalized [ymin, xmin, ymax, xmax] format (0-1000) "
         f"or [xmin, ymin, xmax, ymax], followed by a brief description of where it is."
     )
 
-    try:
-        v_res = await _analyze_with_local(prompt, b64_image)
-        analysis = v_res.get("analysis", "")
-    except Exception as e:
-        return {"success": False, "error": f"Vision grounding inference failed: {e}"}
-
-    # Parse bounding box from analysis
-    bbox_match = re.search(r'\[\s*(\d{1,4})\s*,\s*(\d{1,4})\s*,\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\]', analysis)
-
-    sw, sh = pyautogui.size()
-    click_x = None
-    click_y = None
-
-    if bbox_match:
-        c1, c2, c3, c4 = [float(x) for x in bbox_match.groups()]
-        scale_base = 1000.0 if max(c1, c2, c3, c4) > 100 else 100.0
-
-        ymin = min(c1, c3) / scale_base
-        ymax = max(c1, c3) / scale_base
-        xmin = min(c2, c4) / scale_base
-        xmax = max(c2, c4) / scale_base
-
-        click_x = int(((xmin + xmax) / 2.0) * sw)
-        click_y = int(((ymin + ymax) / 2.0) * sh)
+    if b64_image:
+        sw, sh = pyautogui.size()
+        targets = [({"id": 0, "bounds": {"left": 0, "top": 0, "right": sw, "bottom": sh, "width": sw, "height": sh}}, b64_image)]
     else:
-        # Fallback coordinate parsing: percentage like "around (30%, 40%)" or "(x: 30%, y: 40%)"
-        pct_match = re.search(r'\(?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*,\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)?', analysis)
-        if pct_match:
-            px, py = float(pct_match.group(1)) / 100.0, float(pct_match.group(2)) / 100.0
-            click_x = int(px * sw)
-            click_y = int(py * sh)
+        targets = []
+        for mon in _ordered_monitors_for_action(monitor_index):
+            try:
+                img_b64 = _capture_monitor_bbox(mon["bounds"], max_dimension=1024)
+                targets.append((mon, img_b64))
+            except Exception as cap_err:
+                logger.debug(f"[Vision] Capture failed for monitor {mon.get('id')}: {cap_err}")
 
-    if click_x is not None and click_y is not None:
-        click_x = max(0, min(sw - 1, click_x))
-        click_y = max(0, min(sh - 1, click_y))
+    if not targets:
+        return {"success": False, "error": "Screen capture failed across all monitors."}
 
-        if click:
-            pyautogui.click(click_x, click_y, clicks=2 if double_click else 1)
+    last_analysis = ""
+    for mon, mon_b64 in targets:
+        try:
+            v_res = await _analyze_b64_image(prompt, mon_b64)
+            analysis = v_res.get("analysis", "")
+            last_analysis = analysis
+        except Exception as e:
+            logger.debug(f"[Vision] Grounding failed on monitor {mon.get('id')}: {e}")
+            continue
 
-        return {
-            "success": True,
-            "element": clean_desc,
-            "coordinates": {"x": click_x, "y": click_y},
-            "clicked_x": click_x,
-            "clicked_y": click_y,
-            "clicked": bool(click),
-            "double_click": bool(double_click),
-            "vision_analysis": analysis,
-            "message": f"Located '{clean_desc}' at ({click_x}, {click_y})" + (" and clicked" if click else "")
-        }
+        if not analysis or "NOT_FOUND" in analysis.upper():
+            continue
+
+        b = mon["bounds"]
+        m_left, m_top = int(b["left"]), int(b["top"])
+        m_w, m_h = max(1, int(b["width"])), max(1, int(b["height"]))
+
+        bbox_match = re.search(r'\[\s*(\d{1,4})\s*,\s*(\d{1,4})\s*,\s*(\d{1,4})\s*,\s*(\d{1,4})\s*\]', analysis)
+        click_x = None
+        click_y = None
+
+        if bbox_match:
+            c1, c2, c3, c4 = [float(x) for x in bbox_match.groups()]
+            scale_base = 1000.0 if max(c1, c2, c3, c4) > 100 else 100.0
+
+            ymin = min(c1, c3) / scale_base
+            ymax = max(c1, c3) / scale_base
+            xmin = min(c2, c4) / scale_base
+            xmax = max(c2, c4) / scale_base
+
+            click_x = m_left + int(((xmin + xmax) / 2.0) * m_w)
+            click_y = m_top + int(((ymin + ymax) / 2.0) * m_h)
+        else:
+            pct_match = re.search(r'\(?\s*(\d{1,3}(?:\.\d+)?)\s*%\s*,\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)?', analysis)
+            if pct_match:
+                px, py = float(pct_match.group(1)) / 100.0, float(pct_match.group(2)) / 100.0
+                click_x = m_left + int(px * m_w)
+                click_y = m_top + int(py * m_h)
+
+        if click_x is not None and click_y is not None:
+            click_x = max(m_left, min(m_left + m_w - 1, click_x))
+            click_y = max(m_top, min(m_top + m_h - 1, click_y))
+
+            if click:
+                pyautogui.click(click_x, click_y, clicks=2 if double_click else 1)
+
+            return {
+                "success": True,
+                "element": clean_desc,
+                "monitor_id": mon.get("id", 0),
+                "coordinates": {"x": click_x, "y": click_y},
+                "clicked_x": click_x,
+                "clicked_y": click_y,
+                "clicked": bool(click),
+                "double_click": bool(double_click),
+                "vision_analysis": analysis,
+                "message": f"Located '{clean_desc}' on screen {mon.get('id', 0) + 1} at ({click_x}, {click_y})" + (" and clicked" if click else "")
+            }
 
     return {
         "success": False,
         "element": clean_desc,
-        "vision_analysis": analysis,
-        "error": f"Could not extract bounding box coordinates for '{clean_desc}' from vision model."
+        "vision_analysis": last_analysis,
+        "error": f"Could not extract bounding box coordinates for '{clean_desc}' from any screen."
     }
 
 

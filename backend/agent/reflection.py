@@ -24,6 +24,7 @@ CORRECTION_PATTERNS = re.compile(
     r"|that(?:'s| is) not (?:how|what|the right)"
     r"|no[,\s]+(?:i (?:said|meant|asked)|that(?:'s| is) not)"
     r"|you(?:'re| are) (?:using|doing) it wrong"
+    r"|you did (?:it|that) wrong"
     r"|that was (?:wrong|incorrect|not right)"
     r")\b",
     re.IGNORECASE,

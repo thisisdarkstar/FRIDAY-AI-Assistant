@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-REFINEMENT_LOG_PATH = Path("data/v10_refinement_log.jsonl")
+REFINEMENT_LOG_PATH = Path(__file__).resolve().parents[2] / "data" / "v10_refinement_log.jsonl"
 _lock = threading.Lock()
 
 

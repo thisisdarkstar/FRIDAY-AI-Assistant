@@ -132,6 +132,7 @@ function createWindow() {
     transparent: true,
     hasShadow: false,
     resizable: false,
+    maximizable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
     backgroundColor: '#00000000',
@@ -146,6 +147,12 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
   mainWindow.setAlwaysOnTop(true, 'floating');
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.unmaximize();
+      applyUiMode(currentUiMode);
+    }
+  });
 
   // Load backend server URL (falls back to built static dist if server is starting)
   mainWindow.loadURL(BACKEND_URL).catch(() => {
@@ -598,6 +605,18 @@ function createTray() {
   } catch (err) {
     console.debug('Tray setup note:', err.message);
   }
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!mainWindow.isVisible()) mainWindow.show();
+      mainWindow.focus();
+    }
+  });
 }
 
 app.whenReady().then(() => {

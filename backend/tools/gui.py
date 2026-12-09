@@ -246,6 +246,88 @@ def get_mouse_position() -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def _find_scroll_target_coords() -> Optional[tuple]:
+    """Return (cx, cy) inside the active non-FRIDAY window so wheel events hit content, not the HUD."""
+    if os.name != "nt":
+        return None
+    try:
+        import win32gui
+
+        def _is_hud_title(title: str) -> bool:
+            t = title.strip().lower()
+            return not t or ("friday" in t and not any(b in t for b in ("chrome", "brave", "edge", "firefox", "code")))
+
+        fg = win32gui.GetForegroundWindow()
+        target_hwnd = None
+        if fg and win32gui.IsWindowVisible(fg) and not win32gui.IsIconic(fg):
+            if not _is_hud_title(win32gui.GetWindowText(fg) or ""):
+                target_hwnd = fg
+
+        if not target_hwnd:
+            candidates: List[int] = []
+
+            def _enum_cb(hwnd, _):
+                if target_hwnd or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+                    return True
+                title = win32gui.GetWindowText(hwnd) or ""
+                if _is_hud_title(title):
+                    return True
+                left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                if (right - left) > 200 and (bottom - top) > 200:
+                    candidates.append(hwnd)
+                    return False
+                return True
+
+            win32gui.EnumWindows(_enum_cb, None)
+            if candidates:
+                target_hwnd = candidates[0]
+
+        if target_hwnd:
+            left, top, right, bottom = win32gui.GetWindowRect(target_hwnd)
+            cx = (left + right) // 2
+            cy = (top + bottom) // 2
+            return (cx, cy)
+    except Exception as e:
+        logger.debug(f"[GUI] Scroll target lookup fallback: {e}")
+    return None
+
+
+def scroll_active_window(direction: str = "down", amount: int = 500) -> Dict[str, Any]:
+    """Scroll the active content window (not FRIDAY's HUD) up, down, to top, or to bottom."""
+    try:
+        d = (direction or "down").strip().lower()
+        clicks = max(5, int(amount) // 100) * 120
+        coords = _find_scroll_target_coords()
+
+        if coords:
+            cx, cy = coords
+            pyautogui.moveTo(cx, cy, duration=0.04)
+            if d == "top":
+                pyautogui.click(cx, cy)
+                pyautogui.hotkey("ctrl", "home")
+            elif d == "bottom":
+                pyautogui.click(cx, cy)
+                pyautogui.hotkey("ctrl", "end")
+            elif d == "up":
+                pyautogui.scroll(clicks, x=cx, y=cy)
+            else:
+                pyautogui.scroll(-clicks, x=cx, y=cy)
+        else:
+            if d == "top":
+                pyautogui.hotkey("ctrl", "home")
+            elif d == "bottom":
+                pyautogui.hotkey("ctrl", "end")
+            elif d == "up":
+                pyautogui.scroll(clicks)
+            else:
+                pyautogui.scroll(-clicks)
+
+        return {"success": True, "message": f"Scrolled {d} on the active window."}
+    except Exception as e:
+        logger.error(f"[GUI] scroll_active_window error: {e}")
+        return {"success": False, "error": str(e)}
+
+
 # --- Keyboard & Text Automation ---
 
 def _win32_send_unicode_text(text: str) -> bool:

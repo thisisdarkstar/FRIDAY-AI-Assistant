@@ -13,6 +13,7 @@ import logging
 import os
 import random
 import re
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set
@@ -300,12 +301,18 @@ class FridayAgentCore:
             return True
         return False
 
-    def _prune_tools_for_local_llm(self, tools: List[Dict[str, Any]], max_tools: int = 25) -> List[Dict[str, Any]]:
-        """Filter tools down to core desktop tools so the payload fits comfortably in local model context (<3000 tokens)."""
+    def _prune_tools_for_local_llm(
+        self,
+        tools: List[Dict[str, Any]],
+        max_tools: int = 25,
+        priority_tools: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Filter tools down to core desktop tools (+ active skill tools) so payload fits local context."""
         CORE_TOOL_NAMES = {
             "launch_app", "close_app", "focus_window", "close_window",
             "snap_window", "maximize_window", "minimize_window",
             "search_in_browser", "browser_tab_action", "browser_navigate",
+            "browser_click", "browser_scroll", "browser_wait_media",
             "set_volume", "change_volume", "mute_audio",
             "set_brightness", "change_brightness",
             "get_battery_status", "get_system_info",
@@ -314,10 +321,18 @@ class FridayAgentCore:
             "send_whatsapp_message", "send_telegram_message", "compose_email",
             "create_directory", "delete_file", "copy_file", "move_file",
         }
-        filtered = [t for t in tools if t.get("function", {}).get("name") in CORE_TOOL_NAMES]
+        pinned = priority_tools or set()
+        pinned_list = [t for t in tools if t.get("function", {}).get("name") in pinned]
+        core_list = [t for t in tools if t.get("function", {}).get("name") in CORE_TOOL_NAMES and t.get("function", {}).get("name") not in pinned]
+        filtered = pinned_list + core_list
         return filtered[:max_tools] if filtered else tools[:max_tools]
 
-    def _prune_tools_for_groq(self, tools: List[Dict[str, Any]], max_tools: int = 120) -> List[Dict[str, Any]]:
+    def _prune_tools_for_groq(
+        self,
+        tools: List[Dict[str, Any]],
+        max_tools: int = 120,
+        priority_tools: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
         """Groq strictly enforces a maximum of 128 tools per request. Ensure payload stays safely under 128."""
         if not tools or len(tools) <= max_tools:
             return tools or []
@@ -325,6 +340,7 @@ class FridayAgentCore:
             "launch_app", "close_app", "focus_window", "close_window",
             "snap_window", "maximize_window", "minimize_window", "restore_window",
             "search_in_browser", "browser_tab_action", "browser_navigate",
+            "browser_click", "browser_scroll", "browser_type", "browser_get_dom_snapshot", "browser_wait_media",
             "set_volume", "change_volume", "mute_audio", "unmute_audio", "toggle_mute",
             "set_brightness", "change_brightness", "get_volume_status",
             "get_battery_status", "get_system_info",
@@ -334,9 +350,11 @@ class FridayAgentCore:
             "create_directory", "delete_file", "copy_file", "move_file",
             "list_processes", "kill_process", "switch_app", "search_web", "conduct_deep_research"
         }
-        core_tools = [t for t in tools if t.get("function", {}).get("name") in CORE_TOOL_NAMES]
-        other_tools = [t for t in tools if t.get("function", {}).get("name") not in CORE_TOOL_NAMES]
-        result = core_tools + other_tools
+        pinned = priority_tools or set()
+        pinned_tools = [t for t in tools if t.get("function", {}).get("name") in pinned]
+        core_tools = [t for t in tools if t.get("function", {}).get("name") in CORE_TOOL_NAMES and t.get("function", {}).get("name") not in pinned]
+        other_tools = [t for t in tools if t.get("function", {}).get("name") not in CORE_TOOL_NAMES and t.get("function", {}).get("name") not in pinned]
+        result = pinned_tools + core_tools + other_tools
         return result[:max_tools]
 
     def _build_system_prompt(self) -> str:
@@ -1179,8 +1197,29 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     if msg:
                         return str(msg)
 
+        # 0. Browser Tab Actions (must precede "close" check so "reopen closed tabs" isn't misphrased as closing)
+        if "browser_tab_action" in executed_actions:
+            if "reopen" in goal_lower or "undo" in goal_lower:
+                done_phrase = "Reopened the closed tab."
+                partial_phrase = "I tried to reopen the closed tab, but couldn't verify it."
+            elif "refresh" in goal_lower or "reload" in goal_lower:
+                done_phrase = "Refreshed the browser page."
+                partial_phrase = "I tried to refresh the page, but couldn't verify it."
+            elif "new" in goal_lower or "open" in goal_lower:
+                done_phrase = "Opened a new browser tab."
+                partial_phrase = "I tried to open a new tab, but couldn't verify it."
+            elif "next" in goal_lower:
+                done_phrase = "Switched to the next tab."
+                partial_phrase = "I tried to switch tabs, but couldn't verify it."
+            elif "prev" in goal_lower or "back" in goal_lower:
+                done_phrase = "Switched to the previous tab."
+                partial_phrase = "I tried to switch tabs, but couldn't verify it."
+            else:
+                done_phrase = "Closed the browser tab."
+                partial_phrase = "I tried to close the browser tab, but couldn't verify it."
+
         # 1. Close/Terminate actions
-        if any(w in goal_lower for w in ("close", "exit", "quit", "kill", "terminate", "shut down")):
+        elif any(w in goal_lower for w in ("close", "exit", "quit", "kill", "terminate", "shut down")):
             app_target = "the application"
             for candidate in ("notepad", "calculator", "calc", "chrome", "edge", "spotify", "discord", "youtube", "browser"):
                 if candidate in goal_lower:
@@ -1305,33 +1344,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             except Exception as re_err:
                 logger.warning(f"[FridayAgentCore] gemini-web2api call failed ({re_err}), failing over to Antigravity CLI.")
 
-        # Tier 2: Authenticated Antigravity CLI (agy) fallback (Zero-setup, uses Google/DeepMind session)
-        import shutil
-        agy_cmd = shutil.which("agy")
-        if agy_cmd:
-            try:
-                agy_model = os.getenv("AGY_REASONING_MODEL", "").strip()
-                agy_args = [agy_cmd, "-p", prompt]
-                if agy_model:
-                    agy_args = [agy_cmd, "--model", agy_model, "-p", prompt]
-                proc = await asyncio.create_subprocess_exec(
-                    *agy_args,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=35.0)
-                if proc.returncode == 0 and stdout:
-                    out_text = stdout.decode("utf-8", errors="ignore").strip()
-                    if out_text:
-                        logger.info(f"[FridayAgentCore] Successfully fulfilled reasoning delegation via Antigravity ({agy_model or 'default'}).")
-                        return out_text
-                else:
-                    err_msg = stderr.decode("utf-8", errors="ignore").strip() if stderr else ""
-                    logger.warning(f"[FridayAgentCore] Antigravity CLI returned code {proc.returncode}: {err_msg}")
-            except Exception as agy_err:
-                logger.warning(f"[FridayAgentCore] Antigravity CLI fallback failed: {agy_err}")
-
-        # Tier 3: Groq Cloud fallback if key is configured
+        # Tier 2: Groq Cloud fallback if key is configured (fast, zero subprocesses)
         if self.groq_api_key and self.groq_api_key != "your_groq_api_key_here":
             try:
                 from groq import AsyncGroq
@@ -1346,7 +1359,35 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 if content.strip():
                     return content.strip()
             except Exception as ge:
-                logger.warning(f"[FridayAgentCore] Groq reasoning call failed ({ge}), trying local fallback.")
+                logger.warning(f"[FridayAgentCore] Groq reasoning call failed ({ge}), trying Antigravity CLI fallback.")
+
+        # Tier 3: Authenticated Antigravity CLI (agy) fallback (Zero-setup, hidden window)
+        import shutil
+        agy_cmd = shutil.which("agy")
+        if agy_cmd:
+            try:
+                agy_model = os.getenv("AGY_REASONING_MODEL", "").strip()
+                agy_args = [agy_cmd, "-p", prompt]
+                if agy_model:
+                    agy_args = [agy_cmd, "--model", agy_model, "-p", prompt]
+                _no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                proc = await asyncio.create_subprocess_exec(
+                    *agy_args,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=_no_win,
+                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=35.0)
+                if proc.returncode == 0 and stdout:
+                    out_text = stdout.decode("utf-8", errors="ignore").strip()
+                    if out_text:
+                        logger.info(f"[FridayAgentCore] Successfully fulfilled reasoning delegation via Antigravity ({agy_model or 'default'}).")
+                        return out_text
+                else:
+                    err_msg = stderr.decode("utf-8", errors="ignore").strip() if stderr else ""
+                    logger.warning(f"[FridayAgentCore] Antigravity CLI returned code {proc.returncode}: {err_msg}")
+            except Exception as agy_err:
+                logger.warning(f"[FridayAgentCore] Antigravity CLI fallback failed: {agy_err}")
 
         # Tier 4: Fallback to local Ollama
         try:
@@ -1415,9 +1456,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         return True
 
     _COMPLEX_TASK_MARKERS = (
-        "second brain", "summarize", "research", "create a pdf", "create a word",
-        "write a report", "write a document", "analyze", "compare", " and then ",
-        "step by step", "from my notes", "in my notes",
+        "second brain", "summarize", "research", "create a pdf", "make a pdf", "generate a pdf",
+        "create pdf", "pdf about", "pdf on", "create a word", "make a word", "generate a word",
+        "create a document", "make a document", "generate a document", "write a document",
+        "create a report", "make a report", "generate a report", "write a report",
+        "analyze", "compare", " and then ", "step by step", "from my notes", "in my notes",
+        "find out about",
     )
 
     @classmethod
@@ -1427,6 +1471,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         if not lower_q:
             return False
         if any(m in lower_q for m in cls._COMPLEX_TASK_MARKERS):
+            return True
+        if re.search(
+            r"\b(?:open|launch|go\s+to|find|search|research|read)\b.+\band\s+"
+            r"(?:type|write|click|play|search|summarize|create|make|generate|save|send|close|scroll|read)\b",
+            lower_q,
+        ):
             return True
         words = re.findall(r"\b\w+\b", lower_q)
         return len(words) >= 18 and len(set(words)) >= 10
@@ -1784,6 +1834,187 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 "terminal_verified": bool(c_res.get("success", False)),
             }
 
+        # Fast-Path Open Website/App in Specific Browser (e.g. "Open YouTube in Brave browser")
+        _open_in_browser_m = re.match(
+            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well)[\s,]+)*"
+            r"(?:open|launch|start|go\s+to)\s+(.+?)\s+(?:in|on|using|with)\s+"
+            r"(brave|chrome|google\s+chrome|edge|msedge|microsoft\s+edge|firefox)(?:\s+browser)?[.!?]*$",
+            _raw_lower_q,
+        )
+        if _open_in_browser_m:
+            _site_target = _open_in_browser_m.group(1).strip(" .,!?")
+            _browser_target = _open_in_browser_m.group(2).strip()
+            if _browser_target == "google chrome":
+                _browser_target = "chrome"
+            elif _browser_target == "microsoft edge":
+                _browser_target = "edge"
+            from backend.memory.refinement_log import record_refinement_case
+            from backend.tools.apps import launch_app
+            record_refinement_case(
+                user_query,
+                "fast_path_rescue",
+                expected_tool="launch_app",
+                model_name=snap_init.model_name,
+                details=f"browser={_browser_target}",
+            )
+            b_res = launch_app(_site_target, browser=_browser_target)
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": bool(b_res.get("success", False)),
+                "response": b_res.get("message") or f"Opened {_site_target} in {_browser_target}.",
+                "tools_called": ["launch_app"],
+                "latency_ms": total_time,
+                "terminal_verified": bool(b_res.get("success", False)),
+            }
+
+        # Fast-Path Move Window to Another Screen/Monitor (prevents capture_monitor_screenshot misroute)
+        _move_mon_m = re.match(
+            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well)[\s,]+)*"
+            r"(?:(?:move|take|put|send|shift|bring|drag)\s+)?(.+?)\s+(?:to|onto|on|over\s+to)\s+"
+            r"(?:the\s+|my\s+)?(?:"
+            r"(first|1st|primary|second|2nd|third|3rd|fourth|4th|other|another|next|\d+)\s+(?:screen|monitor|display)"
+            r"|(?:screen|monitor|display)\s+(\d+|one|two|three|four)"
+            r")[.!?]*$",
+            _raw_lower_q,
+        )
+        if _move_mon_m and not _is_screen_question:
+            _win_raw = _move_mon_m.group(1).strip(" .,!?")
+            _mon_word = (_move_mon_m.group(2) or _move_mon_m.group(3) or "").strip().lower()
+            _win_kw = re.sub(r"^(?:the|this|that|current|my)\s+", "", _win_raw).strip()
+            _win_kw = re.sub(r"\s+window$", "", _win_kw).strip()
+            if _win_kw in ("", "it", "this", "window", "frame", "current window", "active window"):
+                _win_kw = ""
+
+            from backend.tools.display import get_monitors_info
+            from backend.tools.apps import snap_window
+            from backend.memory.refinement_log import record_refinement_case
+
+            mons = get_monitors_info().get("monitors", [])
+            _ord_map = {
+                "first": 0, "1st": 0, "primary": 0, "one": 0,
+                "second": 1, "2nd": 1, "two": 1,
+                "third": 2, "3rd": 2, "three": 2,
+                "fourth": 3, "4th": 3, "four": 3,
+            }
+            if _mon_word in _ord_map:
+                _mon_idx = _ord_map[_mon_word]
+            elif _mon_word.isdigit():
+                _mon_idx = max(0, int(_mon_word) - 1)
+            else:
+                # "other" / "another" / "next": pick next monitor after primary (index 1 if available)
+                _mon_idx = 1 if len(mons) > 1 else 0
+
+            if mons:
+                _mon_idx = max(0, min(_mon_idx, len(mons) - 1))
+
+            record_refinement_case(
+                user_query,
+                "fast_path_rescue",
+                expected_tool="snap_window",
+                model_name=snap_init.model_name,
+                details=f"title={_win_kw or 'active'}, monitor_index={_mon_idx}",
+            )
+            m_res = snap_window(title_keyword=_win_kw or None, position="maximize", monitor_index=_mon_idx)
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": bool(m_res.get("success", False)),
+                "response": m_res.get("message") or (f"Moved window to screen {_mon_idx + 1}." if m_res.get("success") else m_res.get("error") or "Could not move window."),
+                "tools_called": ["snap_window"],
+                "latency_ms": total_time,
+                "terminal_verified": bool(m_res.get("success", False)),
+            }
+
+        # Fast-Path Mouse Click & Desktop Scroll (prevents press_shortcut / Playwright Chrome popup)
+        _gui_q = re.sub(
+            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|yes|yeah|i\s+said|now|so|well)[\s,]+)+",
+            "",
+            _raw_lower_q,
+        ).strip()
+        if re.match(r"^(?:do\s+(?:a\s+)?)?(right\s*click|double\s*click|left\s*click)(?:\s+(?:here|now))?[.!?]*$", _gui_q):
+            from backend.memory.refinement_log import record_refinement_case
+            from backend.tools.gui import click_mouse, double_click_mouse, right_click_mouse
+            if "right" in _gui_q:
+                record_refinement_case(user_query, "fast_path_rescue", expected_tool="right_click_mouse", model_name=snap_init.model_name)
+                g_res = right_click_mouse()
+                g_tool = "right_click_mouse"
+            elif "double" in _gui_q:
+                record_refinement_case(user_query, "fast_path_rescue", expected_tool="double_click_mouse", model_name=snap_init.model_name)
+                g_res = double_click_mouse()
+                g_tool = "double_click_mouse"
+            else:
+                record_refinement_case(user_query, "fast_path_rescue", expected_tool="click_mouse", model_name=snap_init.model_name)
+                g_res = click_mouse()
+                g_tool = "click_mouse"
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": bool(g_res.get("success", False)),
+                "response": g_res.get("message") or "Done.",
+                "tools_called": [g_tool],
+                "latency_ms": total_time,
+                "terminal_verified": bool(g_res.get("success", False)),
+            }
+
+        _scroll_m = re.match(
+            r"^(?:please\s+)?scroll(?:\s+(up|down|top|bottom))?(?:\s+(?:the\s+page|a\s+bit|a\s+little|more|slightly|page|once|twice))?[.!?]*$",
+            _gui_q,
+        )
+        if _scroll_m:
+            from backend.tools.browser_agent import browser_agent
+            from backend.tools.gui import scroll_active_window
+            _s_dir = (_scroll_m.group(1) or "down").lower()
+            if browser_agent.active_page and not browser_agent.active_page.is_closed():
+                s_res = await browser_agent.scroll_page(direction=_s_dir, amount=500)
+                s_tool = "browser_scroll"
+            else:
+                s_res = scroll_active_window(direction=_s_dir, amount=500)
+                s_tool = "scroll_desktop"
+            total_time = int((time.time() - start_time) * 1000)
+            return {
+                "success": bool(s_res.get("success", True)),
+                "response": s_res.get("message") or f"Scrolled {_s_dir}.",
+                "tools_called": [s_tool],
+                "latency_ms": total_time,
+                "terminal_verified": True,
+            }
+
+        _click_target_m = re.match(
+            r"^(?:click|tap)(?:\s+on)?(?:\s+the)?\s+(.+?)(?:\s+(?:button|link|icon|option|tab))?[.!?]*$",
+            _gui_q,
+        )
+        if _click_target_m and not re.search(r"\b(?:right|left|double)\s*click\b", _gui_q):
+            _btn_target = _click_target_m.group(1).strip(" .,!?\"'<>[]")
+            if _btn_target and _btn_target not in ("here", "there", "it", "this", "that"):
+                from backend.memory.refinement_log import record_refinement_case
+                from backend.tools.uia import click_ui_element_by_name
+                from backend.tools.vision import click_text_on_screen, locate_element_vision
+                record_refinement_case(user_query, "fast_path_rescue", expected_tool="click_text_on_screen", model_name=snap_init.model_name)
+                c_res: Dict[str, Any] = {"success": False}
+                c_tool = "click_ui_element_by_name"
+                try:
+                    c_res = click_ui_element_by_name(element_name=_btn_target)
+                except Exception as uia_err:
+                    logger.debug(f"[FastClick] UIA error for '{_btn_target}': {uia_err}")
+                if not c_res.get("success"):
+                    try:
+                        c_res = click_text_on_screen(text_query=_btn_target)
+                        c_tool = "click_text_on_screen"
+                    except Exception as ocr_err:
+                        logger.debug(f"[FastClick] OCR error for '{_btn_target}': {ocr_err}")
+                if not c_res.get("success"):
+                    try:
+                        c_res = await locate_element_vision(element_description=_btn_target, click=True)
+                        c_tool = "locate_element_vision"
+                    except Exception as vis_err:
+                        logger.debug(f"[FastClick] Vision error for '{_btn_target}': {vis_err}")
+                total_time = int((time.time() - start_time) * 1000)
+                return {
+                    "success": bool(c_res.get("success", False)),
+                    "response": c_res.get("message") or (f"Clicked '{_btn_target}'." if c_res.get("success") else c_res.get("error") or f"Could not find '{_btn_target}' on screen."),
+                    "tools_called": [c_tool],
+                    "latency_ms": total_time,
+                    "terminal_verified": bool(c_res.get("success", False)),
+                }
+
         # Fast-Path Voice Switching Command Detection (Instant Zero-Latency Execution)
         voice_switch_match = re.match(
             r'^(?:please\s+)?(?:change|switch|set|use)\s+(?:the\s+|your\s+|assistant\s+)?(?:tts\s+)?voice\s+(?:to\s+)?(.+)$',
@@ -1950,7 +2181,14 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         is_desktop_intent = self._is_neural_intent_model(snap.model_name, snap.provider)
         max_turns = 3
 
-        if is_desktop_intent and self._should_escalate_complex_task(user_query):
+        from backend.skills import skill_registry
+
+        matched_skills = skill_registry.match(user_query, top_k=2)
+
+        if is_desktop_intent and (
+            self._should_escalate_complex_task(user_query)
+            or any(s.escalate for s in matched_skills)
+        ):
             snap = self._escalate_tool_snapshot(snap)
             is_desktop_intent = False
             max_turns = 5
@@ -1959,6 +2197,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             logger.info(
                 f"[FridayAgentCore] Escalated complex multi-step query to {snap.provider}:{snap.model_name} (max_turns={max_turns})"
             )
+
+        if not is_desktop_intent and matched_skills and messages and messages[0].get("role") == "system":
+            skill_block = skill_registry.format_prompt_block(matched_skills)
+            if skill_block:
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{skill_block}"
+                logger.info(f"[FridayAgentCore] Injected skills: {[s.name for s in matched_skills]}")
 
         try:
             last_task_res: Optional[Dict[str, Any]] = None
@@ -1972,12 +2216,13 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 }
                 # Do NOT pass the 21,000-token tools schema to our fine-tuned local neural intent router
                 if tools and not is_desktop_intent:
+                    _skill_tools = {t for s in matched_skills for t in s.tools}
                     if "ollama" in str(snap.provider).lower() or "local" in str(snap.provider).lower():
                         # For general local models in Ollama, prune tools to fit context window (<3000 tokens)
-                        create_params["tools"] = self._prune_tools_for_local_llm(tools)
+                        create_params["tools"] = self._prune_tools_for_local_llm(tools, priority_tools=_skill_tools)
                     elif "groq" in str(snap.provider).lower() or len(tools) > 120:
                         # Groq on-demand tier enforces 8,000 TPM; keep tool payload compact
-                        create_params["tools"] = self._prune_tools_for_groq(tools, max_tools=40)
+                        create_params["tools"] = self._prune_tools_for_groq(tools, max_tools=40, priority_tools=_skill_tools)
                     else:
                         create_params["tools"] = tools
                     create_params["tool_choice"] = "auto"

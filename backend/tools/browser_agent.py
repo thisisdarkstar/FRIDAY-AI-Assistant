@@ -381,8 +381,12 @@ class AntigravityBrowserAgent:
             return {"success": False, "error": str(e)}
 
     async def scroll_page(self, direction: str = "down", amount: int = 500) -> Dict[str, Any]:
-        """Scroll active browser page (up, down, top, bottom)."""
+        """Scroll active browser page, or fall back to active desktop window without launching a new Chrome."""
         try:
+            if not (self.active_page and not self.active_page.is_closed()):
+                from backend.tools.gui import scroll_active_window
+                return scroll_active_window(direction=direction, amount=amount)
+
             page = await self._ensure_browser()
             if not page:
                 return {"success": False, "error": "Browser unavailable"}
@@ -445,8 +449,12 @@ class AntigravityBrowserAgent:
     # --- Tab Management ---
 
     async def new_tab(self, url: Optional[str] = None) -> Dict[str, Any]:
-        """Open a new browser tab and optionally navigate to URL."""
+        """Open a new browser tab and optionally navigate to URL (uses active desktop browser if Playwright isn't attached)."""
         try:
+            if not (self.active_page and not self.active_page.is_closed()):
+                from backend.tools.apps import browser_tab_action
+                return browser_tab_action(action="new", url=url)
+
             await self._ensure_browser()
             new_p = await self.context.new_page()
             self.active_page = new_p

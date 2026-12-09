@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -336,7 +337,7 @@ def hibernate_system(confirmed: bool = False) -> Dict[str, Any]:
         }
 
     try:
-        subprocess.run(["shutdown.exe", "/h"], check=True)
+        subprocess.Popen(["shutdown.exe", "/h"])
         return {"success": True, "message": "System hibernating"}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -514,32 +515,39 @@ def play_music(
             except Exception as e:
                 return {"success": False, "verified": False, "error": str(e), "error_code": "LAUNCH_FAILED"}
 
-    # 3. YouTube Music / YouTube fallback
+    # 3. YouTube / YouTube Music fallback: resolve top video ID so it actually plays instead of stopping on search results
     yt_query = f"{clean_query} playlist" if playlist else clean_query
     yt_encoded = urllib.parse.quote(yt_query)
-    yt_music_url = f"https://music.youtube.com/search?q={yt_encoded}"
+    yt_search_url = f"https://www.youtube.com/results?search_query={yt_encoded}"
+    watch_url = None
     try:
-        os.startfile(yt_music_url)
+        import re as _re
+        req = urllib.request.Request(
+            yt_search_url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        )
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        m_vid = _re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', html)
+        if m_vid:
+            watch_url = f"https://www.youtube.com/watch?v={m_vid.group(1)}"
+    except Exception as yt_fetch_err:
+        logger.debug(f"[play_music] YouTube direct video lookup fallback: {yt_fetch_err}")
+
+    target_url = watch_url or (
+        yt_search_url if target_platform == "youtube" else f"https://music.youtube.com/search?q={yt_encoded}"
+    )
+    try:
+        os.startfile(target_url)
         return {
             "success": True,
             "verified": True,
-            "platform": "youtube_music",
-            "url": yt_music_url,
-            "message": f"Playing '{clean_query}' on YouTube Music"
+            "platform": "youtube" if watch_url or target_platform == "youtube" else "youtube_music",
+            "url": target_url,
+            "message": f"Playing '{clean_query}' on YouTube" if watch_url else f"Opened YouTube search for '{clean_query}'"
         }
-    except Exception:
-        yt_url = f"https://www.youtube.com/results?search_query={yt_encoded}"
-        try:
-            os.startfile(yt_url)
-            return {
-                "success": True,
-                "verified": True,
-                "platform": "youtube",
-                "url": yt_url,
-                "message": f"Opened YouTube search for '{clean_query}'"
-            }
-        except Exception as e:
-            return {"success": False, "verified": False, "error": str(e), "error_code": "LAUNCH_FAILED"}
+    except Exception as e:
+        return {"success": False, "verified": False, "error": str(e), "error_code": "LAUNCH_FAILED"}
 
 
 def search_playlists(query: str, platform: str = "spotify", **kwargs) -> Dict[str, Any]:
