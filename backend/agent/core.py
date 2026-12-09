@@ -315,7 +315,7 @@ class FridayAgentCore:
             "browser_click", "browser_scroll", "browser_wait_media",
             "set_volume", "change_volume", "mute_audio",
             "set_brightness", "change_brightness",
-            "get_battery_status", "get_system_info",
+            "get_battery_status", "get_system_info", "get_detailed_hardware_stats",
             "take_screenshot", "create_timer", "take_note",
             "press_shortcut", "type_text", "click_mouse",
             "send_whatsapp_message", "send_telegram_message", "compose_email",
@@ -343,7 +343,7 @@ class FridayAgentCore:
             "browser_click", "browser_scroll", "browser_type", "browser_get_dom_snapshot", "browser_wait_media",
             "set_volume", "change_volume", "mute_audio", "unmute_audio", "toggle_mute",
             "set_brightness", "change_brightness", "get_volume_status",
-            "get_battery_status", "get_system_info",
+            "get_battery_status", "get_system_info", "get_detailed_hardware_stats",
             "take_screenshot", "create_timer", "take_note",
             "press_shortcut", "type_text", "click_mouse", "press_hotkey", "press_key",
             "send_whatsapp_message", "send_telegram_message", "compose_email",
@@ -1150,6 +1150,32 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 if isinstance(r, dict) and r.get("summary"):
                     return r["summary"]
             return "All core system metrics are nominal."
+
+        if "get_detailed_hardware_stats" in executed_actions:
+            for s_res in (auto_res.get("step_results") or {}).values():
+                r = s_res.get("result", {})
+                if isinstance(r, dict) and ("cpu_percent" in r or "ram_used_percent" in r):
+                    cpu = r.get("cpu_percent")
+                    ram_pct = r.get("ram_used_percent")
+                    ram_tot = r.get("ram_total_gb")
+                    ram_avail = r.get("ram_available_gb")
+                    if "ram" in goal_lower or "memory" in goal_lower:
+                        used_gb = round(float(ram_tot) - float(ram_avail), 2) if (ram_tot is not None and ram_avail is not None) else None
+                        if used_gb is not None:
+                            return f"RAM usage is {ram_pct}% ({used_gb} GB used of {ram_tot} GB total, {ram_avail} GB free)."
+                        return f"RAM usage is {ram_pct}%."
+                    if "cpu" in goal_lower and "gpu" not in goal_lower:
+                        return f"Your CPU usage is {cpu}% across {r.get('cpu_cores', 'available')} cores."
+                    parts = []
+                    if cpu is not None:
+                        parts.append(f"CPU usage is {cpu}%")
+                    if ram_pct is not None:
+                        parts.append(f"RAM usage is {ram_pct}% ({ram_avail} GB free of {ram_tot} GB)")
+                    if "gpu" in goal_lower:
+                        parts.append("GPU utilization is not exposed by the hardware sensor")
+                    if parts:
+                        return ". ".join(parts) + "."
+            return "Hardware stats checked."
 
         if "get_volume_status" in executed_actions:
             for s_res in (auto_res.get("step_results") or {}).values():

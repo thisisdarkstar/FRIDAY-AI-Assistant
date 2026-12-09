@@ -308,6 +308,15 @@ export class VoiceSessionController {
   private handleIncomingSpeech(text: string, isFinal: boolean, fromPtt: boolean = false): void {
     const cleanLower = text.toLowerCase().trim();
 
+    // 0. Dual-Layer Echo Gate (runs before hard-stop so echoed TTS sentences like
+    // "...Say yes to confirm or no to cancel." never self-trigger hard-stop)
+    if (cleanLower.split(/\s+/).length > 2) {
+      const earlyEcho = echoDetector.evaluate(text, this.session.ttsPlaying);
+      if (earlyEcho.isEcho) {
+        return;
+      }
+    }
+
     // 1. Fast Stop Phrase Handling (Immediate Hard Stop / Queue & Task Purge)
     const hardStopWords = [
       'stop',

@@ -121,7 +121,7 @@ def conduct_deep_research(
     topic: str,
     depth: str = "comprehensive",
     generate_pdf: bool = True,
-    generate_charts: bool = True,
+    generate_charts: bool = False,
     output_filename: Optional[str] = None,
     **kwargs
 ) -> Dict[str, Any]:
@@ -206,16 +206,16 @@ def conduct_deep_research(
             f"Generate a thorough, rigorous, and beautifully formatted research document."
         )
 
-        # Run direct completion using active model
-        # Handle async completion from synchronous tool call
+        # Run synthesis via reasoning model (Groq / Gemini / fallback), never the 0.5B router
+        full_prompt = f"{system_prompt}\n\n{user_prompt}"
         try:
             loop = asyncio.get_event_loop()
             if loop.is_running():
                 import nest_asyncio
                 nest_asyncio.apply()
-            report_md = loop.run_until_complete(friday_agent.raw_completion(system_prompt, user_prompt, temperature=0.3))
+            report_md = loop.run_until_complete(friday_agent._execute_reasoning_model(full_prompt))
         except Exception:
-            report_md = asyncio.run(friday_agent.raw_completion(system_prompt, user_prompt, temperature=0.3))
+            report_md = asyncio.run(friday_agent._execute_reasoning_model(full_prompt))
 
     except Exception as e:
         logger.error(f"Error synthesizing research report with LLM: {e}")
@@ -313,7 +313,7 @@ def register_research_tools(bridge: Any) -> None:
                 "topic": {"type": "string", "description": "The target subject, technology, market, or entity to deeply research"},
                 "depth": {"type": "string", "enum": ["overview", "comprehensive", "exhaustive"], "default": "comprehensive"},
                 "generate_pdf": {"type": "boolean", "default": True, "description": "Whether to compile a publication-grade PDF report and save to Downloads"},
-                "generate_charts": {"type": "boolean", "default": True, "description": "Whether to automatically synthesize and embed visual data charts"},
+                "generate_charts": {"type": "boolean", "default": False, "description": "Whether to embed an illustrative chart"},
                 "output_filename": {"type": "string", "description": "Optional custom filename for the PDF report"}
             },
             "required": ["topic"]

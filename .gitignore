@@ -19,4 +19,5 @@ data/*
 venv
 *.md 
 !README.md
+!/backend/skills/*.md
 scratch/

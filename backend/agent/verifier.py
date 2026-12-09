@@ -57,16 +57,24 @@ class GoalVerifier:
         # 2. Window Active Match
         if p_type == "window_active":
             tgt = target.lower().strip()
-            if world.active_window and world.active_window.title and tgt in world.active_window.title.lower():
-                return True
+            try:
+                from backend.tools.apps import APP_WINDOW_TITLE_KEYWORDS
+                tgt_variants = APP_WINDOW_TITLE_KEYWORDS.get(tgt, [tgt])
+            except Exception:
+                tgt_variants = [tgt]
+            if world.active_window and world.active_window.title:
+                active_low = world.active_window.title.lower()
+                if any(v in active_low for v in tgt_variants):
+                    return True
             if world.all_windows:
                 for w in world.all_windows:
-                    if tgt in (w.title or "").lower():
+                    w_low = (w.title or "").lower()
+                    if any(v in w_low for v in tgt_variants):
                         return True
             # Real-time desktop verification fallback (immune to observer lag)
             try:
                 from backend.tools.apps import _find_window
-                if _find_window(tgt) is not None:
+                if any(_find_window(v) is not None for v in tgt_variants):
                     return True
             except Exception:
                 pass
@@ -158,9 +166,15 @@ class GoalVerifier:
             target_lower = target.strip().lower()
             if not target_lower or target_lower in ("active", "current", "foreground"):
                 return True
+            try:
+                from backend.tools.apps import APP_WINDOW_TITLE_KEYWORDS
+                tgt_variants = APP_WINDOW_TITLE_KEYWORDS.get(target_lower, [target_lower])
+            except Exception:
+                tgt_variants = [target_lower]
             if world.all_windows:
                 for w in world.all_windows:
-                    if target_lower in w.title.lower():
+                    w_low = (w.title or "").lower()
+                    if any(v in w_low for v in tgt_variants):
                         return False
             return True
 

@@ -239,7 +239,8 @@ class VoicePipelineEngine:
         # System actions
         clean = re.sub(r'\b(screnshot|screen\s*shot)\b', 'screenshot', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(shut\s*dwn|shut\s*down)\b', 'shutdown', clean, flags=re.IGNORECASE)
-        clean = re.sub(r'\b(ivernet|hibernet|high\s*burn\s*ate)\b', 'hibernate', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\b(ivernet|ivernate|ivanate|ibernate|hibernet|high\s*burn\s*ate)\b', 'hibernate', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\bi\s+can\s+net\b(?=\s+(?:the\s+|my\s+)?(?:pc|system|computer|laptop)\b)', 'hibernate', clean, flags=re.IGNORECASE)
 
         return clean.strip()
 
@@ -276,7 +277,7 @@ class VoicePipelineEngine:
                 best_of=1,
                 temperature=0.0,
                 language="en",
-                hotwords="Friday, Notepad, Chrome, YouTube, WhatsApp, VS Code, Antigravity, Zed, Spotify, Bluetooth, Night Light, brightness, volume, timer, alarm, workspace",
+                hotwords="Friday, Notepad, Chrome, YouTube, WhatsApp, VS Code, Antigravity, Zed, Spotify, Bluetooth, Night Light, brightness, volume, timer, alarm, workspace, hibernate, shutdown, restart, lock, confirm, cancel, screens, monitors",
                 condition_on_previous_text=False,
                 no_speech_threshold=0.55,
                 log_prob_threshold=-0.85,

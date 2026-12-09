@@ -148,9 +148,18 @@ class AcousticEchoFilter:
             # Common short command action words
             action_words = {"open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute", "close", "what", "how", "who", "time"}
             if any(w in action_words for w in input_tokens):
-                # Only mark as echo if it is an exact substring match of at least 12 characters
-                # against recent speech (e.g. "opening youtube for you" is NOT equal to "open youtube")
-                return self._check_exact_substring(norm_input, min_len=12)
+                # Only mark as echo if exact substring match (>= 12 chars) OR all 3 tokens stem-match
+                # a recent assistant phrase (e.g. "open the application for you" vs "opened the application for you").
+                if self._check_exact_substring(norm_input, min_len=12):
+                    return True
+                if len(input_tokens) == 3:
+                    now_sc = time.time()
+                    for _, s_tokens, _, _, _, s_ts in self._spoken_history:
+                        if (now_sc - s_ts) <= 4.0 and len(s_tokens) >= 3:
+                            if all(any(_stems_match(it, st) for st in s_tokens) for it in input_tokens):
+                                logger.info(f"[EchoClassifier] Short-phrase stemmed echo suppressed: '{norm_input}'")
+                                return True
+                return False
 
         now = time.time()
         self._purge_expired(now)
@@ -170,7 +179,7 @@ class AcousticEchoFilter:
             else:
                 curr_session = tts_session_manager.get_current_session()
                 if curr_session and curr_session.completed_at:
-                    if (now - curr_session.completed_at) < 1.2:
+                    if (now - curr_session.completed_at) < 2.5:
                         is_speaker_active = True
         except Exception:
             pass
@@ -178,7 +187,7 @@ class AcousticEchoFilter:
         # Standalone timing fallback when tts_session_manager is not used
         if not is_speaker_active and self._spoken_history:
             most_recent_spoken_time = max(s[5] for s in self._spoken_history)
-            if (now - most_recent_spoken_time) < 1.2:
+            if (now - most_recent_spoken_time) < 2.5:
                 is_speaker_active = True
 
         if active_chunk:

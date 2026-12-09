@@ -103,7 +103,7 @@ class SafetyPolicyEngine:
 
             # Protect browser executables from unconfirmed wholesale termination
             clean_base = p_name.replace(".exe", "")
-            if clean_base in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi") or p_name in self.PROTECTED_BROWSER_PROCESSES:
+            if clean_base in ("chrome", "msedge", "edge", "microsoft edge", "brave", "firefox", "opera", "vivaldi") or p_name in self.PROTECTED_BROWSER_PROCESSES:
                 is_confirmed = bool(args.get("confirmed", False))
                 if not is_confirmed:
                     return (

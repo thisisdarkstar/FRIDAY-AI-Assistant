@@ -280,10 +280,10 @@ class ToolContractRegistry:
 
         self.register(SemanticToolContract(
             tool_name="mouse_click",
-            description="Moves cursor and clicks at specified screen coordinates",
+            description="Moves cursor and clicks at current or specified screen coordinates",
             environment=ActionEnvironment.DESKTOP,
             risk_level=RiskLevel.MEDIUM,
-            required_parameters=["x", "y"],
+            required_parameters=[],
             parameter_schema={"x": {"type": "integer"}, "y": {"type": "integer"}},
             verification_strategies=[VerificationStrategy.SCREENSHOT_DIFF],
             timeout_seconds=5.0
@@ -307,8 +307,8 @@ class ToolContractRegistry:
             description="Brings target application window to the foreground",
             environment=ActionEnvironment.DESKTOP,
             risk_level=RiskLevel.LOW,
-            required_parameters=["window_title"],
-            parameter_schema={"window_title": {"type": "string"}},
+            required_parameters=[],
+            parameter_schema={"window_title": {"type": "string"}, "title_keyword": {"type": "string"}, "app_name": {"type": "string"}},
             expected_effects={"window_visible": True},
             verification_strategies=[VerificationStrategy.PROCESS_CHECK],
             timeout_seconds=10.0,
