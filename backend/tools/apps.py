@@ -1534,7 +1534,8 @@ def snap_window(
         if os.name == "nt" and hwnd:
             import win32gui
             import win32con
-            if win32gui.IsZoomed(hwnd) or win32gui.IsIconic(hwnd):
+            show_cmd = win32gui.GetWindowPlacement(hwnd)[1]
+            if show_cmd == win32con.SW_SHOWMAXIMIZED or win32gui.IsIconic(hwnd):
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
                 time.sleep(0.05)
 

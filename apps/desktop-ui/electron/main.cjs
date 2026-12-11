@@ -110,14 +110,31 @@ function getBoundsForMode(mode) {
   );
 }
 
+function keepWindowOnTop(win, shouldFocus = false) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.moveTop();
+    if (shouldFocus) {
+      win.focus();
+    }
+  } catch (_) {}
+}
+
 function applyUiMode(mode) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const normalized = mode === 'popup' || mode === 'hud' ? mode : 'capsule';
   currentUiMode = normalized;
   const bounds = getBoundsForMode(normalized);
   mainWindow.setResizable(normalized === 'hud');
-  mainWindow.setAlwaysOnTop(normalized !== 'hud', 'floating');
-  mainWindow.setBounds(bounds, true);
+  mainWindow.setBounds(bounds);
+  keepWindowOnTop(mainWindow, normalized !== 'capsule');
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      keepWindowOnTop(mainWindow, false);
+    }
+  }, 50);
 }
 
 function createWindow() {
@@ -146,7 +163,15 @@ function createWindow() {
   });
 
   mainWindow.setMenuBarVisibility(false);
-  mainWindow.setAlwaysOnTop(true, 'floating');
+  keepWindowOnTop(mainWindow, false);
+  mainWindow.on('show', () => {
+    keepWindowOnTop(mainWindow, false);
+  });
+  mainWindow.on('blur', () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      keepWindowOnTop(mainWindow, false);
+    }
+  });
   mainWindow.on('maximize', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.unmaximize();
@@ -180,6 +205,7 @@ function createWindow() {
     const padY = currentUiMode === 'capsule' ? 14 : 0;
     const next = clampBoundsToArea({ ...b, x: b.x + dx, y: b.y + dy }, display.workArea, padX, padY);
     mainWindow.setBounds(next);
+    keepWindowOnTop(mainWindow, false);
     capsuleAnchor = {
       centerX: Math.round(next.x + next.width / 2),
       bottomY: Math.round(next.y + next.height),
@@ -512,7 +538,7 @@ function toggleMainWindowVisibility() {
   } else {
     mainWindow.setOpacity(0);
     mainWindow.show();
-    mainWindow.focus();
+    keepWindowOnTop(mainWindow, true);
     let op = 0;
     mainWindowFadeTimer = setInterval(() => {
       if (!mainWindow || mainWindow.isDestroyed()) {
