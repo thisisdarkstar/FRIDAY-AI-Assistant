@@ -133,6 +133,10 @@ export function useVoiceRecognition({
     controllerRef.current?.onWakeDetected();
   }, []);
 
+  const setStandby = useCallback((standby: boolean) => {
+    controllerRef.current?.setStandby(standby);
+  }, []);
+
   const pttHold = useCallback(() => {
     controllerRef.current?.pttHold();
   }, []);
@@ -177,5 +181,6 @@ export function useVoiceRecognition({
     onTtsFinished,
     onTtsCancelled,
     onWakeDetected,
+    setStandby,
   };
 }

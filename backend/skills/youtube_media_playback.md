@@ -9,6 +9,7 @@ triggers:
   - watch on youtube
   - and play
 tools:
+  - play_music
   - launch_app
   - browser_tab_action
   - browser_navigate
@@ -20,13 +21,11 @@ escalate: true
 
 Choose the flow based on whether the user named a specific browser (`brave`, `chrome`, `edge`, `firefox`):
 
-### Case A: No specific browser named ("open youtube and play <query>")
-1. Call `browser_navigate` directly with `url="https://www.youtube.com/results?search_query=<URL-encoded query>"`.
-2. Call `browser_click(target="top_video")` to open and start playing the first video result.
-3. Optionally call `browser_wait_media()` to verify playback started, then confirm the playing video title.
+### Case A: Playing a requested video/song directly on YouTube (with or without a named browser)
+1. Prefer `play_music(query="<song or video title>", platform="youtube", browser="<optional browser>")` — it resolves the top YouTube video URL directly and starts playback in the user's browser (`brave`, `chrome`, `edge`, `firefox`, or system default).
+2. Only fall back to `browser_navigate` + `browser_click(target="top_video")` if interactive browser-agent control or visual selection from search results is specifically needed.
 
-### Case B: Specific browser named ("open brave and play <query> on youtube", "in chrome play ...")
+### Case B: Interactive multi-step playback inside a named browser
 1. Call `launch_app(app_name="<browser>")` (e.g., `"brave"`, `"chrome"`, `"edge"`, `"firefox"`) so that browser is opened and focused.
-2. Call `browser_tab_action(action="new", url="https://www.youtube.com/results?search_query=<URL-encoded query>")` to open the YouTube search results inside that browser window.
-3. Call `locate_element_vision(element_description="first YouTube video result title or thumbnail", click=True)` to click the top video result and start playback.
-4. Confirm to the user which browser and video were opened.
+2. Call `play_music(query="<query>", platform="youtube", browser="<browser>")` (or `browser_tab_action(action="new", url=...)` + `locate_element_vision` if selecting a non-top result).
+3. Confirm to the user which browser and video were opened.

@@ -91,21 +91,23 @@ export function useAssistantWebSocket({
               isSpeakingRef.current = true;
               clearTimeout(ttsCooldownTimerRef.current);
               setState('speaking');
-              const text = data.data?.text || '';
+              const ttsInfo = data.data?.data || data.data || {};
+              const text = ttsInfo.text || '';
               if (text) {
                 lastSpokenTextRef.current = text.toLowerCase().trim();
               }
-              onTtsStartedRef.current?.(data.data?.session_id || '', text);
+              onTtsStartedRef.current?.(ttsInfo.session_id || '', text);
             } else if (eventType === 'tts_chunk_started') {
               isSpeakingRef.current = true;
               setState('speaking');
-              const chunk = (data.data?.text || '').toLowerCase().trim();
+              const ttsInfo = data.data?.data || data.data || {};
+              const chunk = (ttsInfo.text || '').toLowerCase().trim();
               if (chunk) {
                 lastSpokenTextRef.current = lastSpokenTextRef.current
                   ? `${lastSpokenTextRef.current} ${chunk}`
                   : chunk;
               }
-              onTtsChunkStartedRef.current?.(data.data?.session_id || '', chunk);
+              onTtsChunkStartedRef.current?.(ttsInfo.session_id || '', chunk);
             } else if (
               eventType === 'tts_end' ||
               eventType === 'tts_finished' ||
@@ -114,11 +116,24 @@ export function useAssistantWebSocket({
             ) {
               clearTimeout(ttsCooldownTimerRef.current);
               isSpeakingRef.current = false;
-              setState(isVoiceActiveRef.current ? 'listening' : 'idle');
-              if (eventType === 'tts_cancelled' || eventType === 'voice.barge_in') {
-                onTtsCancelledRef.current?.(data.data?.session_id || '');
+              const ttsInfo = data.data?.data || data.data || {};
+              const sid = ttsInfo.session_id || ttsInfo.previous_tts_session_id || '';
+              const isInterrupted =
+                eventType === 'tts_cancelled' ||
+                eventType === 'voice.barge_in' ||
+                (eventType === 'tts_end' && Boolean(ttsInfo.interrupted));
+              if (isInterrupted) {
+                if (onTtsCancelledRef.current) {
+                  onTtsCancelledRef.current(sid);
+                } else {
+                  setState(isVoiceActiveRef.current ? 'listening' : 'idle');
+                }
               } else {
-                onTtsFinishedRef.current?.(data.data?.session_id || '');
+                if (onTtsFinishedRef.current) {
+                  onTtsFinishedRef.current(sid);
+                } else {
+                  setState(isVoiceActiveRef.current ? 'listening' : 'idle');
+                }
               }
             } else if (eventType === 'agent_processing') {
               setState('thinking');

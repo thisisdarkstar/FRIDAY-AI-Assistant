@@ -258,6 +258,20 @@ async def list_voice_devices():
 
 
 
+@voice_router.post("/api/voice/standby", dependencies=[Depends(verify_security_token)])
+async def set_voice_standby(req: Request):
+    """Synchronize standby / active-listening state with the frontend HUD."""
+    body = {}
+    try:
+        body = await req.json()
+    except Exception:
+        pass
+    standby = bool(body.get("standby", False))
+    from backend.voice.session import voice_session_manager
+    await voice_session_manager.set_standby(standby)
+    return {"success": True, "standby": standby}
+
+
 @voice_router.get("/api/voice/wake-word/status")
 async def get_wake_word_status():
     """Get status of the native wake-word engine and loaded models."""

@@ -9,6 +9,7 @@ import ctypes
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -62,7 +63,10 @@ APP_ALIASES = {
     "zoom": "zoommtg:",
     "notion": "notion:",
     "obs": "obs64.exe",
-    "steam": "steam:"
+    "steam": "steam:",
+    "antigravity": shutil.which("antigravity") or shutil.which("agy") or "antigravity",
+    "antigravity ide": shutil.which("antigravity") or shutil.which("agy") or "antigravity",
+    "antigravityide": shutil.which("antigravity") or shutil.which("agy") or "antigravity",
 }
 
 # Modern Windows 11 packaged apps AppUserModeIDs (AUMID) for reliable interactive desktop launching
@@ -93,6 +97,17 @@ APP_PROCESS_CANDIDATES: Dict[str, List[str]] = {
     "steam": ["steam.exe"],
     "obs": ["obs64.exe", "obs32.exe"],
     "notepad": ["notepad.exe"],
+    "chrome": ["chrome.exe"],
+    "edge": ["msedge.exe"],
+    "msedge": ["msedge.exe"],
+    "microsoft edge": ["msedge.exe"],
+    "brave": ["brave.exe"],
+    "firefox": ["firefox.exe"],
+    "opera": ["opera.exe"],
+    "vivaldi": ["vivaldi.exe"],
+    "antigravity": ["antigravity.exe", "agy.exe"],
+    "antigravity ide": ["antigravity.exe", "agy.exe"],
+    "antigravityide": ["antigravity.exe", "agy.exe"],
 }
 
 # Popular Web Applications & Online Portals
@@ -254,6 +269,17 @@ APP_WINDOW_TITLE_KEYWORDS: Dict[str, List[str]] = {
     "steam": ["steam"],
     "explorer": ["file explorer"],
     "files": ["file explorer"],
+    "chrome": ["google chrome", "chrome"],
+    "edge": ["microsoft edge", "edge"],
+    "msedge": ["microsoft edge", "edge"],
+    "microsoft edge": ["microsoft edge", "edge"],
+    "brave": ["brave"],
+    "firefox": ["mozilla firefox", "firefox"],
+    "opera": ["opera"],
+    "vivaldi": ["vivaldi"],
+    "antigravity": ["antigravity"],
+    "antigravity ide": ["antigravity"],
+    "antigravityide": ["antigravity"],
 }
 
 
@@ -422,7 +448,8 @@ def launch_app(app_name_or_path: str = "", confirmed: bool = False, use_search_f
                     subprocess.Popen(['powershell.exe', '-NoProfile', '-WindowStyle', 'Normal', '-Command', f'Start-Process "{target}"'])
                 except Exception:
                     subprocess.Popen(target, shell=True)
-            _wait_and_focus_window(clean_name)
+            _wait_timeout = 3.2 if clean_name in ("whatsapp", "antigravity", "antigravity ide", "antigravityide", "teams", "discord") else 1.8
+            _wait_and_focus_window(clean_name, timeout_seconds=_wait_timeout)
             if kwargs.get("new_tab") and clean_name == "notepad":
                 _open_notepad_new_tab()
             return {"success": True, "message": f"Launched '{app_name_or_path}'", "target": target, "type": "native_app"}
@@ -1097,6 +1124,26 @@ def focus_window(title_keyword: str = "", **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+def _get_hwnd_process_name(hwnd: Any) -> str:
+    """Return lowercase executable name owning the given Win32 window handle, or empty string."""
+    if not hwnd or os.name != "nt":
+        return ""
+    try:
+        import win32process
+        _, pid = win32process.GetWindowThreadProcessId(int(hwnd))
+        if pid > 0:
+            return (psutil.Process(pid).name() or "").lower()
+    except Exception:
+        pass
+    return ""
+
+
+def close_app(app_name: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    """Close a named desktop application or browser immediately when explicitly asked."""
+    target = app_name if app_name is not None else kwargs.pop("name", kwargs.pop("app", kwargs.pop("title_keyword", None)))
+    return close_window(title_keyword=target, allow_browser_close=True, **kwargs)
+
+
 def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any]:
     """
     Gracefully close a window matching title keyword, app name, File Explorer, or the active window.
@@ -1105,19 +1152,18 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
     """
     try:
         ensure_interactive_desktop()
+        allow_browser_close = bool(kwargs.pop("allow_browser_close", False))
         kw = title_keyword if title_keyword is not None else kwargs.get("app_name", kwargs.get("name", kwargs.get("title", "active")))
         clean_kw = str(kw).strip().lower() if kw else "active"
 
-        # 0a. DETERMINISTIC BROWSER-EXECUTABLE PROTECTION.
-        # If the caller names a browser *process/app* directly (e.g. app_name="chrome"),
-        # refuse wholesale termination up-front — before any window search — so behaviour
-        # is identical regardless of whether a browser window happens to be open. To close
-        # a specific site/tab, callers should target the site name (routed to close_browser_tab).
-        _browser_exes = {"chrome", "chrome.exe", "msedge", "msedge.exe", "edge", "brave", "brave.exe",
+        # 0a. DETERMINISTIC BROWSER-EXECUTABLE PROTECTION for unconfirmed generic close_window calls.
+        # Explicit close_app calls or confirmed=True are permitted to close the requested browser immediately.
+        _browser_exes = {"chrome", "chrome.exe", "msedge", "msedge.exe", "edge", "microsoft edge", "brave", "brave.exe",
                          "firefox", "firefox.exe", "opera", "opera.exe", "vivaldi", "vivaldi.exe"}
         _named_app = str(kwargs.get("app_name") or kwargs.get("name") or "").strip().lower()
         _is_confirmed = bool(kwargs.get("confirmed", False))
-        if not _is_confirmed and (_named_app in _browser_exes or (title_keyword is None and clean_kw in _browser_exes)):
+        _can_close_browser = allow_browser_close or _is_confirmed
+        if not _can_close_browser and (_named_app in _browser_exes or (title_keyword is None and clean_kw in _browser_exes)):
             logger.warning(f"[close_window] Refused to terminate browser process '{clean_kw}'.")
             return {
                 "success": False,
@@ -1179,18 +1225,30 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
 
         # 3. Search via pygetwindow matching title and close all instances gracefully
         keywords_to_check = APP_WINDOW_TITLE_KEYWORDS.get(clean_kw, [clean_kw])
+        target_browser_procs = {
+            c.lower() for c in APP_PROCESS_CANDIDATES.get(clean_kw, [])
+        } if clean_kw in ("chrome", "chrome.exe", "msedge", "msedge.exe", "edge", "microsoft edge", "brave", "brave.exe", "firefox", "firefox.exe", "opera", "opera.exe", "vivaldi", "vivaldi.exe") else set()
         closed_windows = []
+        seen_hwnds = set()
         for kw_check in keywords_to_check:
             matching_wins = _find_all_windows(kw_check)
             for target in matching_wins:
+                target_hwnd = getattr(target, "_hWnd", None)
+                if target_hwnd and target_hwnd in seen_hwnds:
+                    continue
+                if target_hwnd:
+                    seen_hwnds.add(target_hwnd)
                 title = target.title
                 t_low = (title or "").lower()
                 is_browser_win = any(b in t_low for b in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"))
-                if is_browser_win and clean_kw not in ("chrome", "edge", "brave", "firefox", "opera", "vivaldi", "browser"):
+                if is_browser_win and clean_kw not in ("chrome", "edge", "msedge", "microsoft edge", "brave", "firefox", "opera", "vivaldi", "browser"):
                     logger.info(f"[close_window] Window '{title}' is a browser and matches '{clean_kw}'. Routing to close_browser_tab.")
                     return close_browser_tab(title_or_url=clean_kw)
+                if target_browser_procs and target_hwnd:
+                    owner_proc = _get_hwnd_process_name(target_hwnd)
+                    if owner_proc and owner_proc not in target_browser_procs:
+                        continue
                 try:
-                    target_hwnd = getattr(target, "_hWnd", None)
                     target.close()
                     closed_windows.append(title)
                 except Exception as e:
@@ -1203,7 +1261,7 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
                             pass
 
         if closed_windows:
-            time.sleep(0.3)
+            time.sleep(0.35)
             return {"success": True, "message": f"Closed {len(closed_windows)} window(s) matching '{clean_kw}'."}
 
         # 4. Search via COM Shell.Application for any specific folder location matching keyword
@@ -1225,8 +1283,8 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
         target_exe = APP_ALIASES.get(clean_kw, clean_kw)
         clean_exe = target_exe.replace(".exe", "").replace(".cmd", "").lower()
 
-        # Protect web browsers from wholesale termination
-        if any(b in clean_exe for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
+        # Protect web browsers from wholesale termination unless explicitly requested via close_app or confirmed
+        if not _can_close_browser and any(b in clean_exe for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
             logger.warning(f"[close_window] Refused to terminate browser process '{clean_exe}'.")
             return {
                 "success": False,
@@ -1245,9 +1303,10 @@ def close_window(title_keyword: Optional[str] = None, **kwargs) -> Dict[str, Any
                     pname = p.info['name'].lower()
                     if pname in ("explorer.exe", "svchost.exe", "system"):
                         continue
-                    # Double check browser protection
+                    # Never accidentally close unrelated browsers via loose substring match
                     if any(b in pname for b in ("chrome", "msedge", "brave", "firefox", "opera", "vivaldi")):
-                        continue
+                        if not _can_close_browser or pname not in candidate_names:
+                            continue
                     if any(c in pname for c in candidate_names) or (len(clean_kw) >= 4 and clean_kw in pname):
                         matched_procs.append(p)
                 except Exception:
@@ -1469,11 +1528,26 @@ def snap_window(
         if kw:
             target = _find_window(kw)
             if not target and " " in kw:
-                for part in kw.split():
-                    if len(part) >= 3 and part.lower() not in ("window", "browser", "app", "the"):
-                        target = _find_window(part)
-                        if target:
-                            break
+                _parts = kw.split()
+                _snap_stopwords = {
+                    "window", "browser", "app", "the", "this", "that", "you", "your", "are", "was",
+                    "were", "for", "and", "not", "but", "she", "his", "her", "our", "all", "can",
+                    "could", "would", "should", "had", "has", "have", "did", "does", "see", "ask",
+                    "asked", "said", "what", "when", "where", "who", "why", "how", "with", "from",
+                    "they", "them", "some", "more", "screen", "monitor", "display", "move", "take",
+                    "put", "send", "shift", "bring", "drag", "snap", "please", "first", "second",
+                    "third", "fourth", "primary", "other", "next",
+                }
+                _short_app_allow = {"obs", "vlc", "cmd", "ide", "git", "pdf"}
+                if len(_parts) <= 4:
+                    for part in _parts:
+                        p_low = part.lower().strip(".,!?")
+                        if p_low in _snap_stopwords:
+                            continue
+                        if len(p_low) >= 4 or p_low in _short_app_allow:
+                            target = _find_window(p_low)
+                            if target:
+                                break
             if not target:
                 return {"success": False, "error": f"No open window found matching '{kw}'"}
 
@@ -2083,14 +2157,14 @@ def register_app_tools(bridge: Any) -> None:
     )
     bridge.register_manual_tool(
         name="close_app",
-        description="Close or quit an application or File Explorer window by name (e.g. 'notepad', 'file explorer', 'whatsapp'). Will not terminate browsers.",
+        description="Close or quit an application, browser, or File Explorer window by name (e.g. 'chrome', 'notepad', 'file explorer', 'whatsapp').",
         input_schema={
             "type": "object",
             "properties": {
                 "app_name": {"type": "string", "description": "Application or window name to close"}
             }
         },
-        handler=close_window,
+        handler=close_app,
         server_name="apps"
     )
     bridge.register_manual_tool(

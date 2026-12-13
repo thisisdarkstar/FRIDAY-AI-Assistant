@@ -111,9 +111,9 @@ export class EchoDetector {
     const now = Date.now();
     this.purgeExpired(now);
 
-    // Physical Echo Gate: If speakers are silent and have been silent for > 2 seconds,
+    // Physical Echo Gate: If speakers are silent and have been silent for > 2.5 seconds,
     // acoustic echo is physically impossible. Never drop user commands when Friday is silent!
-    const isRecentlySpoken = now - this.lastTtsEndTime < 2000;
+    const isRecentlySpoken = now - this.lastTtsEndTime < 2500;
     if (!isTtsPlaying && !isRecentlySpoken) {
       return { isEcho: false, reason: 'speaker_silent', confidence: 0 };
     }
@@ -164,8 +164,9 @@ export class EchoDetector {
       }
 
       const ratio = tokenMatches / inputTokens.length;
-      const minMatches = isShortCommand ? 2 : 3;
-      const threshold = isShortCommand ? 0.50 : 0.38;
+      const hasActionWord = inputTokens.some((t) => ACTION_WORDS.has(t));
+      const minMatches = isShortCommand || !hasActionWord ? 2 : 3;
+      const threshold = isShortCommand ? 0.50 : (!hasActionWord ? 0.48 : 0.38);
 
       if (tokenMatches >= minMatches && ratio >= threshold) {
         return { isEcho: true, reason: 'token_overlap', confidence: ratio };

@@ -90,6 +90,7 @@ export const App: React.FC = () => {
     onTtsFinished?: (sessionId: string) => void;
     onTtsCancelled?: (sessionId: string) => void;
     onWakeDetected?: () => void;
+    setStandby?: (standby: boolean) => void;
   }>({});
 
   // 2. WebSocket Telemetry Hook
@@ -119,7 +120,9 @@ export const App: React.FC = () => {
   // 4. Command Dispatcher
   const handleSendMessage = useCallback(
     async (text: string, isVoice: boolean = false) => {
-      stopSpeechAndTask();
+      if (!isVoice) {
+        stopSpeechAndTask();
+      }
 
       const userMsgId = `user-${Date.now()}`;
       const now = new Date().toLocaleTimeString();
@@ -314,6 +317,7 @@ export const App: React.FC = () => {
     onTtsFinished,
     onTtsCancelled,
     onWakeDetected,
+    setStandby: setVoiceStandby,
   } = useVoiceRecognition({
     isVoiceActive,
     setIsVoiceActive,
@@ -371,6 +375,7 @@ export const App: React.FC = () => {
       const detail = (e as CustomEvent).detail;
       if (typeof detail?.standby === 'boolean') {
         setIsStandby(detail.standby);
+        ttsVoiceCallbacksRef.current.setStandby?.(detail.standby);
       }
     };
     window.addEventListener('friday_voice_mode', onVoiceMode);
@@ -406,8 +411,9 @@ export const App: React.FC = () => {
       onTtsFinished,
       onTtsCancelled,
       onWakeDetected,
+      setStandby: setVoiceStandby,
     };
-  }, [onTtsStarted, onTtsChunkStarted, onTtsFinished, onTtsCancelled, onWakeDetected]);
+  }, [onTtsStarted, onTtsChunkStarted, onTtsFinished, onTtsCancelled, onWakeDetected, setVoiceStandby]);
 
   // 5. Hardware Vitals Polling
   useEffect(() => {

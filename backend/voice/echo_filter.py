@@ -254,8 +254,20 @@ class AcousticEchoFilter:
                         matches += 1
 
             overlap_ratio = matches / float(len(input_tokens))
-            req_overlap = 0.60 if is_short_command else overlap_threshold
-            req_matches = 3 if not is_short_command else 2
+            has_action_word = any(
+                w in {"open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute", "close", "what", "how", "who", "time"}
+                for w in input_tokens
+            )
+            if is_short_command:
+                req_overlap = 0.60
+                req_matches = 2
+            elif is_speaker_active and not has_action_word:
+                # Active/trailing speaker-bleed window: catch partial Whisper mishearings (e.g. 2/4 content tokens)
+                req_overlap = 0.50
+                req_matches = 2
+            else:
+                req_overlap = overlap_threshold
+                req_matches = 3
 
             if matches >= req_matches and overlap_ratio >= req_overlap:
                 logger.info(

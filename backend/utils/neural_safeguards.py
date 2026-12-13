@@ -151,6 +151,8 @@ APP_CANONICAL_MAP = {
     "task manager": "task manager",
     "task manager app": "task manager",
     "windows settings": "settings",
+    "antigravity ide": "antigravity",
+    "antigravityide": "antigravity",
 }
 
 # Strong action trigger patterns that should NEVER be swallowed by a greeting
@@ -210,6 +212,12 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
             clean_tool = "decrease_brightness"
             args = {"amount": 20}
         elif raw_tool_low == "mute_audio" and (args.get("mute") is False or "unmute" in user_query.lower()):
+            clean_tool = "unmute_volume"
+            args = {}
+        elif raw_tool_low == "press_shortcut" and str(args.get("action") or "").strip().lower() in ("mute_audio", "mute"):
+            clean_tool = "mute_volume"
+            args = {}
+        elif raw_tool_low == "press_shortcut" and str(args.get("action") or "").strip().lower() in ("unmute_audio", "unmute"):
             clean_tool = "unmute_volume"
             args = {}
         elif raw_tool_low in ("pop_window", "dismiss_popup"):
@@ -299,10 +307,17 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
                     plat = "local"
                 args["platform"] = plat
 
+                # Optional browser target extraction ("in brave", "brave browser")
+                _bm = re.search(r'\b(brave|chrome|google\s+chrome|edge|microsoft\s+edge|firefox)(?:\s+browser)?\b', q_low)
+                if _bm and not args.get("browser"):
+                    _b_tok = _bm.group(1).strip()
+                    args["browser"] = "chrome" if "chrome" in _b_tok else ("edge" if "edge" in _b_tok else _b_tok)
+
                 # Clean query string
                 raw_q = str(args.get("query") or user_query).strip()
                 cleaned_q = re.sub(r'^(?:play|listen\s+to)\s+', '', raw_q, flags=re.IGNORECASE)
-                cleaned_q = re.sub(r'\s+on\s+(?:spotify|youtube\s+music|youtube|yt)\s*$', '', cleaned_q, flags=re.IGNORECASE).strip()
+                cleaned_q = re.sub(r'(?:,?\s*(?:in|on|using|with)\s+)?(?:brave|chrome|google\s+chrome|edge|microsoft\s+edge|firefox)(?:\s+browser)?[.!?]*$', '', cleaned_q, flags=re.IGNORECASE).strip(" ,.!?")
+                cleaned_q = re.sub(r'\s+(?:on|in)\s+(?:spotify|youtube\s+music|youtube|yt)\s*$', '', cleaned_q, flags=re.IGNORECASE).strip(" ,.!?")
                 if cleaned_q:
                     args["query"] = cleaned_q
 

@@ -101,14 +101,18 @@ class SafetyPolicyEngine:
             if p_name in self.PROTECTED_PROCESSES:
                 return PolicyDecision.DENY, f"Action blocked: Cannot terminate critical Windows system process '{p_name}'"
 
-            # Protect browser executables from unconfirmed wholesale termination
+            # Protect browser executables from unconfirmed forced kill_process termination;
+            # explicit user close_app requests are allowed immediately without a modal confirmation.
             clean_base = p_name.replace(".exe", "")
-            if clean_base in ("chrome", "msedge", "edge", "microsoft edge", "brave", "firefox", "opera", "vivaldi") or p_name in self.PROTECTED_BROWSER_PROCESSES:
+            if clean_name == "kill_process" and (
+                clean_base in ("chrome", "msedge", "edge", "microsoft edge", "brave", "firefox", "opera", "vivaldi")
+                or p_name in self.PROTECTED_BROWSER_PROCESSES
+            ):
                 is_confirmed = bool(args.get("confirmed", False))
                 if not is_confirmed:
                     return (
                         PolicyDecision.CONFIRMATION_REQUIRED,
-                        f"Closing the entire '{p_name}' browser requires your confirmation. Say yes to confirm, or ask to close a specific tab."
+                        f"Terminating '{p_name}' via kill_process requires your confirmation. Say yes to confirm, or ask to close the browser."
                     )
 
         # 3. Enforce User Confirmation for Destructive Actions

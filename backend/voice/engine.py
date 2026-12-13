@@ -49,6 +49,7 @@ class VoicePipelineEngine:
         self._stt_unavailable_reason = None
         self._stt_last_load_attempt = 0.0
         self._stt_retry_delay = 1.0
+        self._stt_lock = threading.Lock()
         self.is_running = False
         self.is_speaking = False
         self.is_listening_for_command = False
@@ -226,13 +227,16 @@ class VoicePipelineEngine:
         if not re.search(r'[a-zA-Z0-9]', clean):
             return ""
 
-        # 4. Phonetic variants for assistant name & common desktop targets
+        # Phonetic variants for assistant name & common desktop targets
         clean = re.sub(r'\b(hey\s+)?(fraiday|fridey|frieday|priday|fryday|frayday|fridy|bright\s+day)\b', 'Friday', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\b(anti\s*gravity|antigravity\s+i\s*d\s*e)\b', 'Antigravity', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\bstand\s+by\b', 'standby', clean, flags=re.IGNORECASE)
         # Common apps and websites
         clean = re.sub(r'\b(u\s*tube|you\s*tube|ytube)\b', 'YouTube', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(whats\s*app|whatsaap|whatapp)\b', 'WhatsApp', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(v\s*s\s*code|visual\s*studio\s*code)\b', 'VS Code', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\b(google\s*crome|crome)\b', 'Google Chrome', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\b(drave|brav)\b', 'Brave', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\bnote\s+pad\b', 'Notepad', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\bnightlight\b', 'night light', clean, flags=re.IGNORECASE)
         clean = re.sub(r'\bin\s+z\b(?=\s*[.!?]?$)', 'in Zed', clean, flags=re.IGNORECASE)
@@ -271,32 +275,44 @@ class VoicePipelineEngine:
             if rms < 0.008:
                 return ""
 
-            segments, _ = self.stt_model.transcribe(
-                audio_float,
-                beam_size=2,
-                best_of=1,
-                temperature=0.0,
-                language="en",
-                hotwords="Friday, Notepad, Chrome, YouTube, WhatsApp, VS Code, Antigravity, Zed, Spotify, Bluetooth, Night Light, brightness, volume, timer, alarm, workspace, hibernate, shutdown, restart, lock, confirm, cancel, screens, monitors",
-                condition_on_previous_text=False,
-                no_speech_threshold=0.55,
-                log_prob_threshold=-0.85,
-                compression_ratio_threshold=2.2,
-                vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=250, min_speech_duration_ms=200),
+            beam_size = max(1, int(os.getenv("FRIDAY_WHISPER_BEAM_SIZE", "1")))
+            domain_prompt = (
+                "Hey Friday, standby, scroll down, scroll up, open Brave, Edge, Chrome, "
+                "WhatsApp, Antigravity, VS Code, YouTube, terminal, first screen, second screen, third screen."
             )
 
-            valid_parts = []
-            max_no_speech = 0.0
-            for seg in segments:
-                no_sp = getattr(seg, "no_speech_prob", 0.0) or 0.0
-                avg_lp = getattr(seg, "avg_logprob", 0.0) or 0.0
-                max_no_speech = max(max_no_speech, no_sp)
-                if no_sp > 0.6 or avg_lp < -1.0:
-                    continue
-                txt = (seg.text or "").strip()
-                if txt:
-                    valid_parts.append(txt)
+            with self._stt_lock:
+                segments, _ = self.stt_model.transcribe(
+                    audio_float,
+                    beam_size=beam_size,
+                    best_of=1,
+                    temperature=0.0,
+                    language="en",
+                    initial_prompt=domain_prompt,
+                    hotwords="Friday, standby, Brave, Edge, Chrome, Notepad, YouTube, WhatsApp, VS Code, Antigravity, Zed, Spotify, Bluetooth, Night Light, brightness, volume, timer, alarm, workspace, hibernate, shutdown, restart, lock, confirm, cancel, screens, monitors",
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.55,
+                    log_prob_threshold=-0.85,
+                    compression_ratio_threshold=2.2,
+                    vad_filter=True,
+                    vad_parameters=dict(
+                        min_silence_duration_ms=180,
+                        min_speech_duration_ms=180,
+                        speech_pad_ms=150,
+                    ),
+                )
+
+                valid_parts = []
+                max_no_speech = 0.0
+                for seg in segments:
+                    no_sp = getattr(seg, "no_speech_prob", 0.0) or 0.0
+                    avg_lp = getattr(seg, "avg_logprob", 0.0) or 0.0
+                    max_no_speech = max(max_no_speech, no_sp)
+                    if no_sp > 0.6 or avg_lp < -1.0:
+                        continue
+                    txt = (seg.text or "").strip()
+                    if txt:
+                        valid_parts.append(txt)
 
             raw_text = " ".join(valid_parts).strip()
             if not raw_text:
@@ -308,9 +324,13 @@ class VoicePipelineEngine:
                 "thank you", "thanks", "thanks for watching", "thank you for watching",
                 "you", "bye", "bye bye", "subscribe", "subtitles", "subtitle",
                 "friday ai voice assistant", "clear conversational english",
+                "hey friday, standby, scroll down, scroll up, open brave, edge, chrome, whatsapp, antigravity, vs code, youtube, terminal, first screen, second screen, third screen",
             }
             duration_s = len(audio_float) / 16000.0
-            if normalized in phantom_phrases and (duration_s < 1.5 or max_no_speech > 0.3):
+            if (
+                normalized in phantom_phrases
+                or (len(normalized) >= 24 and normalized in domain_prompt.lower())
+            ) and (duration_s < 1.8 or max_no_speech > 0.3):
                 logger.debug(f"[STT] Suppressed Whisper phantom hallucination: '{cleaned}'")
                 return ""
 

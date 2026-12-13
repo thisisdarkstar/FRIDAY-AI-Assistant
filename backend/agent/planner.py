@@ -409,33 +409,28 @@ class TaskPlanner:
                 )
 
         # --- Fast Path: Media Controls ---
-        if g_lower in ("pause", "pause music", "pause playback", "pause song", "pause audio"):
+        g_media = re.sub(
+            r'^(?:(?:so|well|now|alright|ok|okay|please|just)[\s,]+)+',
+            '',
+            g_lower.strip(" .,!?;:\"'"),
+        ).strip()
+        if re.match(
+            r'^(?:pause|resume|unpause)(?:\s+(?:the\s+)?(?:media|video|music|playback|song|audio|track))?$',
+            g_media,
+        ) or re.match(r'^(?:continue|play)\s+(?:the\s+)?(?:media|video|playback)$', g_media):
             return TaskPlan(
                 goal=goal,
                 steps=[
                     TaskStep(
-                        id="step_1_media_pause",
-                        description="Pause media playback",
+                        id="step_1_media_play_pause",
+                        description="Toggle media playback",
                         action_name="media_play_pause",
                         arguments={},
                         max_retries=0
                     )
                 ]
             )
-        if g_lower in ("resume", "resume music", "resume playback", "resume song", "unpause music", "continue music"):
-            return TaskPlan(
-                goal=goal,
-                steps=[
-                    TaskStep(
-                        id="step_1_media_resume",
-                        description="Resume media playback",
-                        action_name="media_play_pause",
-                        arguments={},
-                        max_retries=0
-                    )
-                ]
-            )
-        if g_lower in ("stop music", "stop playback", "stop song", "stop audio"):
+        if re.match(r'^stop\s+(?:the\s+)?(?:media|video|music|playback|song|audio)$', g_media):
             return TaskPlan(
                 goal=goal,
                 steps=[

@@ -754,7 +754,7 @@ class MemoryStore:
         q = q.strip(" .,!?;:\"'")
         # Strip leading wake-words and polite filler prefixes repeatedly
         prefix_pattern = re.compile(
-            r"^(?:hey\s+friday|ok\s+friday|okay\s+friday|friday|please|can\s+you|could\s+you|would\s+you|will\s+you|just)\b[\s,:-]*"
+            r"^(?:hey\s+friday|ok\s+friday|okay\s+friday|friday|please|can\s+you|could\s+you|would\s+you|will\s+you|just|so|well|now|alright|ok|okay|um|uh)\b[\s,:-]*"
         )
         while True:
             updated = prefix_pattern.sub("", q).strip(" .,!?;:\"'")

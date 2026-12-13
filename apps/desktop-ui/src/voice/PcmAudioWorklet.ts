@@ -12,44 +12,53 @@ class PcmProcessor extends AudioWorkletProcessor {
     this.ratio = sampleRate / targetRate;
     this.acc = 0;
     this.carry = [];
+    // Accumulate 30ms frames (480 samples at 16kHz) so onset/silence math matches speech syllabic timing
+    this.frameTarget = 480;
+    this.outBuf = new Int16Array(this.frameTarget);
+    this.outPos = 0;
+    this.sumSq = 0;
+  }
+  _pushSample(s) {
+    const clamped = s < -1 ? -1 : (s > 1 ? 1 : s);
+    this.outBuf[this.outPos++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    this.sumSq += clamped * clamped;
+    if (this.outPos >= this.frameTarget) {
+      const chunk = this.outBuf;
+      const rms = Math.sqrt(this.sumSq / this.frameTarget);
+      this.port.postMessage({ buffer: chunk.buffer, level: rms }, [chunk.buffer]);
+      this.outBuf = new Int16Array(this.frameTarget);
+      this.outPos = 0;
+      this.sumSq = 0;
+    }
   }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
     if (!ch || !ch.length) return true;
 
     const input = this.carry.length ? Float32Array.from([...this.carry, ...ch]) : ch;
-    let sumSq = 0;
 
     if (this.ratio <= 1.001) {
-      const out = new Int16Array(input.length);
       for (let i = 0; i < input.length; i++) {
-        const s = Math.max(-1, Math.min(1, input[i]));
-        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        sumSq += s * s;
+        this._pushSample(input[i]);
       }
       this.carry = [];
-      this.port.postMessage({ buffer: out.buffer, level: Math.sqrt(sumSq / input.length) }, [out.buffer]);
       return true;
     }
 
     const outLen = Math.floor((input.length - this.acc) / this.ratio);
     if (outLen <= 0) { this.carry = Array.from(input); return true; }
-    const out = new Int16Array(outLen);
     let pos = this.acc;
     for (let i = 0; i < outLen; i++) {
       const start = Math.floor(pos);
       const end = Math.min(input.length, Math.floor(pos + this.ratio));
       let sum = 0;
       for (let j = start; j < end; j++) sum += input[j];
-      const s = Math.max(-1, Math.min(1, sum / Math.max(1, end - start)));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      sumSq += s * s;
+      this._pushSample(sum / Math.max(1, end - start));
       pos += this.ratio;
     }
     const consumed = Math.floor(pos);
     this.acc = pos - consumed;
     this.carry = consumed < input.length ? Array.from(input.subarray(consumed)) : [];
-    this.port.postMessage({ buffer: out.buffer, level: Math.sqrt(sumSq / outLen) }, [out.buffer]);
     return true;
   }
 }

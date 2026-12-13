@@ -31,6 +31,24 @@ CORRECTION_PATTERNS = re.compile(
 )
 
 
+def _is_valid_behavioral_rule(rule: str) -> bool:
+    """Reject internal Python/API implementation notes and anti-UX confirmation rules."""
+    low = (rule or "").strip().lower()
+    if len(low) < 8:
+        return False
+    if not (low.startswith("when ") or low.startswith("always ")):
+        return False
+    code_markers = (
+        "win32", "iszoomed", "getwindowplacement", "pygetwindow", "pyautogui",
+        "playwright", "asyncio", "sqlite", ".py", "api ", "hwnd",
+    )
+    if any(m in low for m in code_markers):
+        return False
+    if "scroll" in low and "confirm" in low:
+        return False
+    return True
+
+
 def is_user_correction(text: str) -> bool:
     """Zero-cost regex gate returning True when the user is correcting FRIDAY's previous turn."""
     return bool(CORRECTION_PATTERNS.search((text or "").strip()))
@@ -59,9 +77,10 @@ async def process_user_correction_bg(
             f"Previous tool used: {prior_tool or 'none'}\n"
             f"Previous response: {prior_response[:250]}\n"
             f"User correction: {correction_text}\n\n"
-            "Extract ONE specific, actionable behavioral rule under 15 words starting with 'When ' or 'Always ' "
-            "so FRIDAY avoids this mistake next time. Return ONLY valid JSON: {\"rule\": \"...\"}. "
-            "If nothing specific can be extracted, return {\"rule\": \"\"}."
+            "Extract ONE specific, actionable end-user assistant behavioral rule under 15 words starting with "
+            "'When ' or 'Always ' so FRIDAY avoids this mistake next time. "
+            "Never mention internal code/APIs (e.g. win32gui) and never require extra confirmation for simple actions like scrolling. "
+            "Return ONLY valid JSON: {\"rule\": \"...\"}. If nothing specific can be extracted, return {\"rule\": \"\"}."
         )
         raw = await friday_agent._execute_reasoning_model(prompt)
         match = re.search(r"\{.*\}", raw or "", re.DOTALL)
@@ -69,7 +88,7 @@ async def process_user_correction_bg(
             return
         data = json.loads(match.group(0))
         rule = str(data.get("rule") or "").strip()
-        if rule and len(rule) >= 8:
+        if _is_valid_behavioral_rule(rule):
             add_rule(rule_text=rule, category="reflection", origin="self_critique")
             logger.info(f"[Reflection] Distilled behavioral rule from correction: '{rule}'")
     except Exception as e:

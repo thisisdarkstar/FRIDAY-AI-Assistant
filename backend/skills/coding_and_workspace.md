@@ -12,6 +12,8 @@ triggers:
   - git commit
   - open in vscode
   - compute and copy
+  - adb
+  - adb devices
 tools:
   - scaffold_project
   - apply_code_patch

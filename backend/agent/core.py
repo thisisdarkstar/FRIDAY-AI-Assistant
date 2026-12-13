@@ -186,6 +186,7 @@ class FridayAgentCore:
         self._failed_providers: Dict[str, float] = {}
         self._last_executed_action: Optional[Dict[str, Any]] = None
         self._last_turn_summary: Optional[Dict[str, Any]] = None
+        self._reasoning_api_cooldown_until: float = 0.0
         if hasattr(self, "model_name") and self.model_name:
             if any(marker in self.model_name.lower() for marker in ["o1-", "o3-", "fable", "thinking", "reasoner"]):
                 self._unsupported_params.add("temperature")
@@ -1355,10 +1356,10 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         reasoning_key = os.getenv("REASONING_API_KEY", "sk-gemini").strip()
         reasoning_model = os.getenv("REASONING_MODEL", "gemini-auto").strip()
 
-        if reasoning_base:
+        if reasoning_base and time.time() >= getattr(self, "_reasoning_api_cooldown_until", 0.0):
             try:
                 from openai import AsyncOpenAI
-                r_client = AsyncOpenAI(base_url=reasoning_base, api_key=reasoning_key or "sk-gemini", timeout=12.0)
+                r_client = AsyncOpenAI(base_url=reasoning_base, api_key=reasoning_key or "sk-gemini", timeout=10.0)
                 res = await r_client.chat.completions.create(
                     model=reasoning_model,
                     messages=reason_messages,
@@ -1368,7 +1369,10 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 if content.strip():
                     return content.strip()
             except Exception as re_err:
-                logger.warning(f"[FridayAgentCore] gemini-web2api call failed ({re_err}), failing over to Antigravity CLI.")
+                err_low = str(re_err).lower()
+                if any(k in err_low for k in ("503", "maintenance", "timed out", "timeout", "connection", "refused")):
+                    self._reasoning_api_cooldown_until = time.time() + 300.0
+                logger.warning(f"[FridayAgentCore] gemini-web2api call failed ({re_err}), failing over to next reasoning tier.")
 
         # Tier 2: Groq Cloud fallback if key is configured (fast, zero subprocesses)
         if self.groq_api_key and self.groq_api_key != "your_groq_api_key_here":
@@ -1469,15 +1473,25 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         q = (user_query or "").strip()
         if not q or len(q) > 120 or not tool_calls:
             return False
+        words = q.lower().split()
+        if len(words) < 2 and words[0] not in ("pause", "resume", "mute", "unmute"):
+            return False
+        if " and " in f" {q.lower()} " and len(tool_calls) < 2:
+            return False
         if not task_res.get("success") or not task_res.get("terminal_verified", True):
             return False
         if task_res.get("requires_confirmation"):
             return False
         if cls._is_anaphoric_query(q):
             return False
+        _skip_cache_tools = set(cls._NON_CACHEABLE_TOOLS) | {
+            "take_screenshot", "capture_monitor_screenshot", "start_screen_recording"
+        }
         for tc in tool_calls:
             name = (tc.get("name") or "").strip()
-            if not name or name in cls._NON_CACHEABLE_TOOLS:
+            if not name or name in _skip_cache_tools:
+                return False
+            if name == "launch_app" and any(w in q.lower() for w in ("play ", "search ", "watch ")):
                 return False
         return True
 
@@ -1737,6 +1751,11 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             "",
             _raw_lower_q,
         ).strip()
+        _screen_check_q = re.sub(
+            r"^(?:i\s+(?:just\s+)?(?:asked|told)\s+(?:you\s+)?|i\s+said\s+|(?:can|could)\s+you\s+tell\s+me\s+|tell\s+me\s+)+",
+            "",
+            _screen_check_q,
+        ).strip()
         _screen_noun = r"(?:screen|screens|monitor|monitors|display|displays)"
         _screen_scope = (
             rf"(?:(?:the|my|this|that|all|both|every|each|other|remaining|primary|main|"
@@ -1894,16 +1913,30 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             }
 
         # Fast-Path Move Window to Another Screen/Monitor (prevents capture_monitor_screenshot misroute)
-        _move_mon_m = re.match(
-            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well)[\s,]+)*"
-            r"(?:(?:move|take|put|send|shift|bring|drag)\s+)?(.+?)\s+(?:to|onto|on|over\s+to)\s+"
+        _move_q = re.sub(
+            r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well)[\s,]+)+",
+            "",
+            _raw_lower_q,
+        ).strip()
+        _screen_target_pat = (
             r"(?:the\s+|my\s+)?(?:"
             r"(first|1st|primary|second|2nd|third|3rd|fourth|4th|other|another|next|\d+)\s+(?:screen|monitor|display)"
             r"|(?:screen|monitor|display)\s+(\d+|one|two|three|four)"
-            r")[.!?]*$",
-            _raw_lower_q,
+            r")[.!?]*$"
         )
-        if _move_mon_m and not _is_screen_question:
+        # Explicit move verb permits "to|onto|on|over to"; verb-less phrasing ("Brave to 3rd screen") requires "to|onto|over to" (never bare "on")
+        _move_mon_m = re.match(
+            rf"^(?:move|take|put|send|shift|bring|drag|snap|switch)[\s,]+(.+?)\s+(?:to|onto|on|over\s+to)\s+{_screen_target_pat}",
+            _move_q,
+        ) or re.match(
+            rf"^(.+?)\s+(?:to|onto|over\s+to)\s+{_screen_target_pat}",
+            _move_q,
+        )
+        _is_non_move_prefix = bool(re.match(
+            r"^(?:what|who|where|when|why|how|i\s+asked|i\s+said|do\s+you|can\s+you|could\s+you|is\s+there|are\s+there|check|look|see|describe|analyze|analyse)\b",
+            _move_q,
+        ))
+        if _move_mon_m and not _is_screen_question and not _is_non_move_prefix:
             _win_raw = _move_mon_m.group(1).strip(" .,!?")
             _mon_word = (_move_mon_m.group(2) or _move_mon_m.group(3) or "").strip().lower()
             _win_kw = re.sub(r"^(?:the|this|that|current|my)\s+", "", _win_raw).strip()
@@ -2070,9 +2103,28 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     "latency_ms": total_time
                 }
 
-        # Fast-Path Verified Command Replay (0ms LLM bypass for repeated deterministic commands)
-        if intent != "GREETING" and not self._is_anaphoric_query(user_query):
-            cached_calls = memory_store.get_cached_command(user_query)
+        # Fast-Path Deterministic Media Controls + Verified Command Replay (0ms LLM bypass)
+        _norm_media_q = memory_store.normalize_command_query(user_query)
+        _fast_media_tool = None
+        if re.match(
+            r"^(?:pause|resume|unpause)(?:\s+(?:the\s+)?(?:media|video|music|song|track|playback|audio))?$",
+            _norm_media_q,
+        ) or re.match(r"^(?:continue|play)\s+(?:the\s+)?(?:media|video|playback)$", _norm_media_q):
+            _fast_media_tool = "media_play_pause"
+        elif re.match(r"^(?:next\s+(?:track|song)|skip\s+(?:track|song|this\s+(?:song|track)))$", _norm_media_q):
+            _fast_media_tool = "media_next_track"
+        elif re.match(r"^(?:previous|prev|last)\s+(?:track|song)$", _norm_media_q):
+            _fast_media_tool = "media_prev_track"
+        elif re.match(r"^stop\s+(?:the\s+)?(?:media|video|music|playback|song|audio)$", _norm_media_q):
+            _fast_media_tool = "media_stop"
+
+        if _fast_media_tool or (intent != "GREETING" and not self._is_anaphoric_query(user_query)):
+            used_fast_media = bool(_fast_media_tool)
+            cached_calls = (
+                [{"name": _fast_media_tool, "arguments": {}}]
+                if used_fast_media
+                else memory_store.get_cached_command(user_query)
+            )
             if cached_calls:
                 try:
                     from backend.agent.planner import task_planner
@@ -2105,7 +2157,8 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         ans_text = self._synthesize_autonomous_response(user_query, cache_res)
                         total_time = int((time.time() - start_time) * 1000)
                         executed = list(dict.fromkeys(cache_res.get("executed_actions", [])))
-                        logger.info(f"=== COMMAND CACHE REPLAY COMPLETE ({total_time}ms | Tools: {executed}) ===")
+                        tag = "FAST-PATH MEDIA COMPLETE" if used_fast_media else "COMMAND CACHE REPLAY COMPLETE"
+                        logger.info(f"=== {tag} ({total_time}ms | Tools: {executed}) ===")
                         return {
                             "success": True,
                             "response": ans_text,
@@ -2116,11 +2169,13 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                             "recovery_history": cache_res.get("recovery_history", []),
                             "cache_hit": True,
                         }
-                    logger.warning(f"[FridayAgentCore] Cached replay failed for '{user_query}', invalidating and falling back to LLM.")
-                    memory_store.invalidate_cached_command(user_query)
+                    if not used_fast_media:
+                        logger.warning(f"[FridayAgentCore] Cached replay failed for '{user_query}', invalidating and falling back to LLM.")
+                        memory_store.invalidate_cached_command(user_query)
                 except Exception as cache_err:
                     logger.warning(f"[FridayAgentCore] Command cache replay error ({cache_err}), falling back to LLM.")
-                    memory_store.invalidate_cached_command(user_query)
+                    if not used_fast_media:
+                        memory_store.invalidate_cached_command(user_query)
 
         # Autonomous Computer-Use Controller Routing (Fallback for non-neural router models)
         # When running a general LLM without built-in desktop tool knowledge, route through
@@ -2276,7 +2331,29 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         ]
                         chat_call = None
                     else:
-                        ans_msg = chat_call.get("arguments", {}).get("message", "")
+                        ans_msg = (chat_call.get("arguments", {}).get("message", "") or "").strip()
+                        _q_low_chat = user_query.strip().lower()
+                        _is_knowledge_question = bool(re.match(
+                            r"^(?:is|are|was|were|who|what|when|where|why|how|which|does|do|did|can|could|tell\s+me|explain)\b",
+                            _q_low_chat,
+                        )) and not any(
+                            k in _q_low_chat for k in ("you", "your name", "how are you", "are you there", "who are you")
+                        )
+                        if (not ans_msg and intent != "GREETING") or (
+                            _is_knowledge_question and len(ans_msg) < 40 and intent != "GREETING"
+                        ):
+                            logger.info(
+                                f"[FridayAgentCore] Empty/generic chat_response for non-greeting query '{user_query}'; delegating to reasoning model."
+                            )
+                            ans_reason = await self._execute_reasoning_model(user_query, messages)
+                            total_time = int((time.time() - start_time) * 1000)
+                            return {
+                                "success": True,
+                                "response": ans_reason,
+                                "tools_called": ["delegate_to_reasoning_model"],
+                                "latency_ms": total_time,
+                                "terminal_verified": True
+                            }
                         total_time = int((time.time() - start_time) * 1000)
                         return {
                             "success": True,

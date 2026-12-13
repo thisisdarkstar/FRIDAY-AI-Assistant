@@ -448,6 +448,7 @@ def play_music(
     query: str,
     platform: str = "auto",
     playlist: bool = False,
+    browser: Optional[str] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -538,13 +539,19 @@ def play_music(
         yt_search_url if target_platform == "youtube" else f"https://music.youtube.com/search?q={yt_encoded}"
     )
     try:
-        os.startfile(target_url)
+        target_browser = (browser or kwargs.get("browser_name") or "").strip()
+        if target_browser:
+            from backend.tools.apps import _open_url_in_browser
+            _open_url_in_browser(target_url, target_browser)
+        else:
+            os.startfile(target_url)
+        b_note = f" in {target_browser}" if target_browser else ""
         return {
             "success": True,
             "verified": True,
             "platform": "youtube" if watch_url or target_platform == "youtube" else "youtube_music",
             "url": target_url,
-            "message": f"Playing '{clean_query}' on YouTube" if watch_url else f"Opened YouTube search for '{clean_query}'"
+            "message": f"Playing '{clean_query}' on YouTube{b_note}" if watch_url else f"Opened YouTube search for '{clean_query}'{b_note}"
         }
     except Exception as e:
         return {"success": False, "verified": False, "error": str(e), "error_code": "LAUNCH_FAILED"}
@@ -879,7 +886,8 @@ def register_desktop_tools(bridge: Any) -> None:
                     "default": "auto",
                     "description": "Preferred media platform"
                 },
-                "playlist": {"type": "boolean", "default": False, "description": "Whether to search for playlists"}
+                "playlist": {"type": "boolean", "default": False, "description": "Whether to search for playlists"},
+                "browser": {"type": "string", "description": "Optional browser name ('brave', 'chrome', 'edge', 'firefox')"}
             },
             "required": ["query"]
         },

@@ -62,8 +62,10 @@ class VoiceSessionManager:
     def __init__(self):
         self._session = VoiceSession()
         self._lock = asyncio.Lock()
+        self._agent_turn_lock = asyncio.Lock()
         self._last_wake_time = 0.0
-        self._wake_session_ttl = 15.0  # seconds follow-up turns remain awake after wake word
+        # 0 = keep listening continuously after wake word until explicit standby
+        self._wake_session_ttl = float(os.getenv("FRIDAY_WAKE_TTL_SECONDS", "0"))
         self._standby_mode: bool = False
         self._pending_confirmation: Optional[Dict[str, Any]] = None
         self._pending_confirmation_at: float = 0.0
@@ -85,6 +87,23 @@ class VoiceSessionManager:
             await ws_manager.broadcast(event_type, payload)
         except Exception as e:
             logger.debug(f"[VoiceSessionManager] WebSocket emit error ({event_type}): {e}")
+
+    async def set_standby(self, standby: bool) -> None:
+        """Synchronize standby/active-listening mode between UI and backend."""
+        from backend.server.websocket_manager import ws_manager
+        async with self._lock:
+            self._standby_mode = bool(standby)
+            if self._standby_mode:
+                self._last_wake_time = 0.0
+                self._pending_confirmation = None
+                if not self._session.tts_playing:
+                    self._session.state = VoiceState.IDLE
+            else:
+                self._last_wake_time = time.time()
+                if not self._session.tts_playing and self._session.state != VoiceState.PROCESSING:
+                    self._session.state = VoiceState.LISTENING
+            self._session.updated_at = time.time()
+        await ws_manager.broadcast("voice_mode", {"standby": self._standby_mode})
 
     async def set_listening(self, active: bool) -> None:
         async with self._lock:
@@ -188,6 +207,18 @@ class VoiceSessionManager:
             "tools_called": tools_called or [],
         })
 
+    @staticmethod
+    def _match_wake_phrase(clean_lower: str) -> tuple[Optional[str], bool]:
+        """Match leading or trailing wake phrase ('hey friday', ..., 'friday')."""
+        wake_prefixes = ("hey friday", "hi friday", "ok friday", "okay friday", "friday")
+        for p in wake_prefixes:
+            if clean_lower == p or clean_lower.startswith(p + " ") or clean_lower.startswith(p + ","):
+                return p, False
+        for p in wake_prefixes:
+            if clean_lower.endswith(" " + p) or clean_lower.endswith("," + p) or clean_lower.endswith(", " + p):
+                return p, True
+        return None, False
+
     async def handle_user_utterance(
         self,
         text: str,
@@ -229,12 +260,8 @@ class VoiceSessionManager:
 
         # 0.25 STANDBY LOCK: When in standby, ignore everything until explicit "Friday" wake keyword
         if self._standby_mode and source in ("voice", "cli_voice", "websocket_voice"):
-            _wake_prefixes = ("hey friday", "hi friday", "ok friday", "okay friday", "friday")
-            _woke = any(
-                clean_lower == p or clean_lower.startswith(p + " ") or clean_lower.startswith(p + ",")
-                for p in _wake_prefixes
-            )
-            if not _woke:
+            _woke_prefix, _ = self._match_wake_phrase(clean_lower)
+            if not _woke_prefix:
                 logger.info(f"[VoiceSession] Standby active — ignored '{clean_text}' (waiting for 'Friday' wake word).")
                 return {
                     "success": False,
@@ -335,7 +362,8 @@ class VoiceSessionManager:
         _pc_power_nouns = ("computer", "pc", "laptop", "system", "windows", "machine", "desktop")
         _mentions_pc = any(w in clean_lower.split() for w in _pc_power_nouns)
         _standby_re = re.compile(
-            r"^(?:(?:hey|ok|okay|hi)(?:[\s,]+)?(?:friday[\s,]+)?|(?:friday[\s,]+))?(?:please\s+)?"
+            r"^(?:(?:hey|ok|okay|hi|alright|great|good|fine|nothing|well|so)(?:[\s,]+)?(?:friday[\s,]+)?|(?:friday[\s,]+))*"
+            r"(?:please\s+|just\s+|now\s+)*"
             r"(?:go\s+to\s+stand\s*by(?:\s+mode)?|stand\s*by(?:\s+mode|\s+for\s+now)?|"
             r"go\s+to\s+sleep|sleep\s+(?:mode|now|for\s+now)|that'?s\s+all(?:\s+for\s+now)?)"
             r"(?:[\s,]+friday)?$"
@@ -456,17 +484,15 @@ class VoiceSessionManager:
 
         # 3. Wake Word & Active Dialogue Verification
         clean_lower = clean_text.lower()
-        wake_prefixes = ("hey friday", "hi friday", "ok friday", "okay friday", "friday")
-
-        matched_prefix = None
-        for p in wake_prefixes:
-            if clean_lower == p or clean_lower.startswith(p + " ") or clean_lower.startswith(p + ","):
-                matched_prefix = p
-                break
+        matched_prefix, matched_trailing = self._match_wake_phrase(clean_lower)
 
         now = time.time()
         require_wake = os.getenv("FRIDAY_REQUIRE_WAKE_WORD", "true").strip().lower() in ("1", "true", "yes", "on")
-        is_active_dialogue = (now - self._last_wake_time) < self._wake_session_ttl
+        is_active_dialogue = (
+            not self._standby_mode
+            and self._last_wake_time > 0.0
+            and (self._wake_session_ttl <= 0 or (now - self._last_wake_time) < self._wake_session_ttl)
+        )
 
         if not matched_prefix and require_wake and source in ("voice", "cli_voice", "websocket_voice") and not is_active_dialogue:
             logger.info(f"[VoiceSession] Voice utterance '{clean_text}' ignored: Wake word ('Hey Friday') not detected and not in active dialogue.")
@@ -486,7 +512,13 @@ class VoiceSessionManager:
         if matched_prefix:
             self._last_wake_time = now
             await ws_manager.broadcast("wake_detected", {"wake_word": matched_prefix})
-            stripped = clean_text[len(matched_prefix):].lstrip(" ,:!-").strip()
+            if matched_trailing:
+                stripped = re.sub(rf"[\s,]+{re.escape(matched_prefix)}[.!?]*$", "", clean_text, flags=re.IGNORECASE).strip(" ,:!-")
+                # Keep full text if stripping leaves only a bare verb targeting FRIDAY (e.g. "Close Friday")
+                if stripped.lower() in ("close", "minimize", "maximize", "hide", "show", "quit", "exit", "restart"):
+                    stripped = clean_text
+            else:
+                stripped = clean_text[len(matched_prefix):].lstrip(" ,:!-").strip()
             if not stripped:
                 user_name = memory_store.get_preference("user_name", "Boss")
                 ack = f"Yes, {user_name}?"
@@ -539,69 +571,81 @@ class VoiceSessionManager:
             if bm_age > 60:
                 tts_session_manager.clear_bookmark()
 
-        # 4. Execute via Agent with Concurrent Pipelined Speech Synthesis
-        await self.on_agent_processing_start(clean_text)
-        await ws_manager.broadcast("status", {"state": "thinking"})
-        await ws_manager.broadcast("user_query", {"query": clean_text, "source": source})
-
-        try:
-            memory_store.log_interaction(role="user", content=clean_text, session_id=session_id)
-        except Exception as e:
-            logger.warning(f"[VoiceSession] Failed to log user query to memory: {e}")
-
-        res = await friday_agent.run_step(clean_text, session_id=session_id)
-        if res.get("requires_confirmation") and res.get("pending_confirmation"):
-            self._pending_confirmation = res["pending_confirmation"]
-            self._pending_confirmation_at = time.time()
-        ans = res.get("response", "")
-        tools_called = res.get("tools_called", [])
-
+        # 4. Execute via Agent with Immediate Standby Lock & Serialized Turn Execution
         if _standby_after:
-            if ans and "stand" not in ans.lower():
-                ans = f"{ans.rstrip('.!?')}. Standing by."
-            elif not ans:
-                ans = "Standing by, Boss."
+            # Lock standby immediately so slow commands ending with "and standby" cannot
+            # accept overlapping follow-ups or noise before run_step completes.
             self._standby_mode = True
             self._last_wake_time = 0.0
             await ws_manager.broadcast("voice_mode", {"standby": True})
             logger.info("[VoiceSession] Trailing standby activated after primary command.")
 
-        # Register assistant speech into echo filter immediately BEFORE playback begins
-        if ans:
-            echo_filter.record_speech(ans)
+        async with self._agent_turn_lock:
+            await self.on_agent_processing_start(clean_text)
+            await ws_manager.broadcast("status", {"state": "thinking"})
+            await ws_manager.broadcast("user_query", {"query": clean_text, "source": source})
 
-        try:
-            memory_store.log_interaction(role="assistant", content=ans, session_id=session_id)
-        except Exception as e:
-            logger.warning(f"[VoiceSession] Failed to log assistant response to memory: {e}")
+            try:
+                memory_store.log_interaction(role="user", content=clean_text, session_id=session_id)
+            except Exception as e:
+                logger.warning(f"[VoiceSession] Failed to log user query to memory: {e}")
 
-        await self.on_agent_processing_complete(ans, tools_called)
+            res = await friday_agent.run_step(clean_text, session_id=session_id)
+            if res.get("requires_confirmation") and res.get("pending_confirmation"):
+                self._pending_confirmation = res["pending_confirmation"]
+                self._pending_confirmation_at = time.time()
+                if _standby_after:
+                    # Keep dialogue active temporarily so user can answer "yes" / "no"
+                    self._standby_mode = False
+                    self._last_wake_time = time.time()
+                    await ws_manager.broadcast("voice_mode", {"standby": False})
+            ans = res.get("response", "")
+            tools_called = res.get("tools_called", [])
 
-        await ws_manager.broadcast("agent_response", {
-            "text": ans,
-            "tools_called": tools_called,
-            "source": source
-        })
+            if _standby_after and not res.get("requires_confirmation"):
+                if ans and "stand" not in ans.lower():
+                    ans = f"{ans.rstrip('.!?')}. Standing by."
+                elif not ans:
+                    ans = "Standing by, Boss."
+                self._standby_mode = True
+                self._last_wake_time = 0.0
 
-        if speak and ans:
-            asyncio.create_task(kokoro_tts.speak_stream_async(ans))
+            # Register assistant speech into echo filter immediately BEFORE playback begins
+            if ans:
+                echo_filter.record_speech(ans)
 
-        if not _standby_after:
-            self._last_wake_time = time.time()
-        await ws_manager.broadcast("status", {"state": "idle"})
+            try:
+                memory_store.log_interaction(role="assistant", content=ans, session_id=session_id)
+            except Exception as e:
+                logger.warning(f"[VoiceSession] Failed to log assistant response to memory: {e}")
 
-        # Check and trigger execution of any remaining queued tasks
-        if not task_queue_manager.is_empty():
-            asyncio.create_task(self._process_next_queued_command(speak=speak, source=source, session_id=session_id))
+            await self.on_agent_processing_complete(ans, tools_called)
 
-        return {
-            "success": res.get("success", True),
-            "query": clean_text,
-            "response": ans,
-            "tools_called": tools_called,
-            "action": "completed",
-            "terminal_verified": res.get("terminal_verified", False),
-        }
+            await ws_manager.broadcast("agent_response", {
+                "text": ans,
+                "tools_called": tools_called,
+                "source": source
+            })
+
+            if speak and ans:
+                asyncio.create_task(kokoro_tts.speak_stream_async(ans))
+
+            if not _standby_after or res.get("requires_confirmation"):
+                self._last_wake_time = time.time()
+            await ws_manager.broadcast("status", {"state": "idle"})
+
+            # Check and trigger execution of any remaining queued tasks
+            if not task_queue_manager.is_empty():
+                asyncio.create_task(self._process_next_queued_command(speak=speak, source=source, session_id=session_id))
+
+            return {
+                "success": res.get("success", True),
+                "query": clean_text,
+                "response": ans,
+                "tools_called": tools_called,
+                "action": "completed",
+                "terminal_verified": res.get("terminal_verified", False),
+            }
 
     async def _process_next_queued_command(
         self, speak: bool = True, source: str = "voice", session_id: str = "voice"

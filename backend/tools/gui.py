@@ -830,6 +830,15 @@ COMMON_SHORTCUTS: Dict[str, List[str]] = {
     "lock_screen": ["win", "l"],
     "clipboard_history": ["win", "v"],
     "open_clipboard": ["win", "v"],
+    "mute_audio": ["volumemute"],
+    "mute": ["volumemute"],
+    "unmute_audio": ["volumemute"],
+    "unmute": ["volumemute"],
+    "volume_up": ["volumeup"],
+    "volume_down": ["volumedown"],
+    "play_pause": ["playpause"],
+    "next_track": ["nexttrack"],
+    "prev_track": ["prevtrack"],
 }
 
 
@@ -868,9 +877,21 @@ def press_shortcut(action: Optional[str] = None, keys: Optional[Any] = None, **k
 
     keys = keys_to_press
     try:
+        # Delegate system volume mute/unmute to idempotent audio tools when available
+        if act in ("mute_audio", "mute"):
+            from backend.tools.desktop import mute_volume
+            return mute_volume()
+        if act in ("unmute_audio", "unmute"):
+            from backend.tools.desktop import unmute_volume
+            return unmute_volume()
+
         active_win = _get_active_window()
-        # Some shortcuts like 'show_desktop', 'file_explorer', 'settings', or 'clipboard_history' can be global
-        is_global = act in ("show_desktop", "file_explorer", "settings", "task_manager", "lock_screen", "clipboard_history", "open_clipboard")
+        # Some shortcuts like 'show_desktop', 'file_explorer', 'settings', or media/volume keys can be global
+        is_global = act in (
+            "show_desktop", "file_explorer", "settings", "task_manager",
+            "lock_screen", "clipboard_history", "open_clipboard",
+            "volume_up", "volume_down", "play_pause", "next_track", "prev_track",
+        )
         if not is_global and not active_win:
             return {
                 "success": False,

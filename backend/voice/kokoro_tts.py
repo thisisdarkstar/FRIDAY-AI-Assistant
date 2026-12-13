@@ -4,6 +4,7 @@ Powered by Kokoro-82M ONNX Runtime with Edge-TTS Fallback & Instant Barge-In Can
 """
 
 import asyncio
+from collections import OrderedDict
 import hashlib
 import logging
 import os
@@ -14,7 +15,8 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-TTS_CACHE_DIR = Path("data/tts_cache")
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+TTS_CACHE_DIR = _PROJECT_ROOT / "data" / "tts_cache"
 TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -25,10 +27,12 @@ AVAILABLE_VOICES = [
     {"id": "en-IN-PrabhatNeural", "name": "Prabhat", "gender": "Male", "locale": "en-IN", "category": "Indian English", "description": "Natural Indian English Male Voice"},
     
     # US English Voices
+    {"id": "en-US-AvaMultilingualNeural", "name": "Ava (Natural)", "gender": "Female", "locale": "en-US", "category": "US English", "description": "Expressive, Caring & Natural Conversation"},
+    {"id": "en-US-AndrewMultilingualNeural", "name": "Andrew (Natural)", "gender": "Male", "locale": "en-US", "category": "US English", "description": "Warm, Authentic & Balanced Voice"},
     {"id": "en-US-AriaNeural", "name": "Aria (Default)", "gender": "Female", "locale": "en-US", "category": "US English", "description": "Flagship Expressive AI Assistant"},
     {"id": "en-US-JennyNeural", "name": "Jenny", "gender": "Female", "locale": "en-US", "category": "US English", "description": "Warm Conversational Assistant"},
     {"id": "en-US-GuyNeural", "name": "Guy", "gender": "Male", "locale": "en-US", "category": "US English", "description": "Natural & Calm Male Voice"},
-    {"id": "en-US-AvaNeural", "name": "Ava", "gender": "Female", "locale": "en-US", "category": "US English", "description": "Modern Synthetic Voice"},
+    {"id": "en-US-AvaNeural", "name": "Ava", "gender": "Female", "locale": "en-US", "category": "US English", "description": "Pleasant Expressive Voice"},
     {"id": "en-US-AndrewNeural", "name": "Andrew", "gender": "Male", "locale": "en-US", "category": "US English", "description": "Friendly & Warm Male Voice"},
     {"id": "en-US-ChristopherNeural", "name": "Christopher", "gender": "Male", "locale": "en-US", "category": "US English", "description": "Professional Male Voice"},
     {"id": "en-US-EmmaMultilingualNeural", "name": "Emma", "gender": "Female", "locale": "en-US", "category": "US English", "description": "Expressive Multilingual Voice"},
@@ -64,10 +68,12 @@ class KokoroTTSEngine:
         model_path: Optional[str] = None,
         voices_path: Optional[str] = None,
         default_voice: Optional[str] = None,
-        speed: float = 1.05
+        speed: float = 1.0
     ):
-        self.model_path = model_path or "data/models/kokoro-v0_19.onnx"
-        self.voices_path = voices_path or "data/models/voices.bin"
+        self.model_path = model_path or str(_PROJECT_ROOT / "data" / "models" / "kokoro-v0_19.onnx")
+        self.voices_path = voices_path or str(_PROJECT_ROOT / "data" / "models" / "voices.bin")
+        self._mem_cache: "OrderedDict[str, Tuple[np.ndarray, int]]" = OrderedDict()
+        self._mem_cache_max = 64
         
         stored_voice = None
         try:
@@ -131,7 +137,7 @@ class KokoroTTSEngine:
         # 2. Exact or word-level name match (e.g. "Prabhat", "Neerja", "Aria", "Guy")
         tokens = set(re.findall(r'\b[a-z0-9]+\b', q))
         for v in AVAILABLE_VOICES:
-            name_clean = v["name"].lower().replace("(", "").replace(")", "").replace("default", "").strip()
+            name_clean = v["name"].lower().replace("(", "").replace(")", "").replace("default", "").replace("natural", "").strip()
             if name_clean in tokens or q == name_clean or v["id"].lower() == f"en-us-{q}neural" or v["id"].lower() == f"en-in-{q}neural" or v["id"].lower() == f"en-gb-{q}neural":
                 return v
 
@@ -197,19 +203,35 @@ class KokoroTTSEngine:
         # 4. Strip common text-based emoticons (:), :-), :D, <3, etc.) - protect timestamps (14:30), ratios (3:4), list numbers
         clean = re.sub(r'(?<![a-zA-Z0-9])(?:[:=;][\-]?[)D(\]pPoO]|(?::3)|(?:<3+)|(?:\^_\^))(?![a-zA-Z0-9])', '', clean)
 
-        # 5. Simplify spoken URLs so TTS does not pronounce "h-t-t-p-s colon slash slash"
+        # 5. Simplify spoken URLs & file paths so TTS never spells slashes or drive letters
         clean = re.sub(r'https?://(?:www\.)?youtube\.com[^\s]*', 'YouTube', clean, flags=re.IGNORECASE)
         clean = re.sub(r'https?://(?:www\.)?google\.com[^\s]*', 'Google', clean, flags=re.IGNORECASE)
         clean = re.sub(r'https?://(?:www\.)?github\.com[^\s]*', 'GitHub', clean, flags=re.IGNORECASE)
         clean = re.sub(r'https?://(?:www\.)?reddit\.com[^\s]*', 'Reddit', clean, flags=re.IGNORECASE)
         clean = re.sub(r'https?://(?:www\.)?([a-zA-Z0-9_-]+)\.[a-z]{2,}[^\s]*', r'\1', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\b[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\)*([^\s\\/:*?"<>|]+)', r'\1', clean)
 
         # 6. Strip robotic function explanations
         clean = re.sub(r'The function [`\'"]?([a-zA-Z0-9_-]+)[`\'"]? was called with.*?(It successfully launched|The target URL).*?\.', r'Opening \1 for you.', clean, flags=re.IGNORECASE | re.DOTALL)
         clean = re.sub(r'The function [`\'"]?([a-zA-Z0-9_-]+)[`\'"]? was called.*?\.', '', clean, flags=re.IGNORECASE)
 
-        # 7. Clean markdown characters and normalize spacing
+        # 7. Preserve line/bullet cadence and normalize symbols/units for natural spoken cadence
+        clean = re.sub(r'(?m)^\s*(?:[-•*+]|\d+\.)\s+', '', clean)
+        clean = re.sub(r'(?<![.!?,;:\n])\s*\n+\s*', '. ', clean)
+        clean = re.sub(r'\s*\n+\s*', ' ', clean)
         clean = clean.replace("`", "").replace("*", "").replace("#", "")
+        clean = re.sub(r'\s*(?:—|–|--)\s*', ', ', clean)
+        clean = re.sub(r'\s*\|\s*', ', ', clean)
+        clean = re.sub(r'\s+&\s+', ' and ', clean)
+        clean = re.sub(r'(\d{3,4})\s*[xX×]\s*(\d{3,4})', r'\1 by \2', clean)
+        clean = re.sub(r'(\d+(?:\.\d+)?)\s*°\s*C\b', r'\1 degrees Celsius', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'(\d+(?:\.\d+)?)\s*°\s*F\b', r'\1 degrees Fahrenheit', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'(\d+(?:\.\d+)?)\s*ms\b', r'\1 milliseconds', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'(\d+(?:\.\d+)?)\s*GB\b', r'\1 gigabytes', clean)
+        clean = re.sub(r'(\d+(?:\.\d+)?)\s*MB\b', r'\1 megabytes', clean)
+        clean = re.sub(r'(\d+(?:\.\d+)?)\s*KB\b', r'\1 kilobytes', clean)
+        clean = re.sub(r'\betc\.(?!\w)', 'and so on', clean, flags=re.IGNORECASE)
+        clean = re.sub(r'\.{2,}', '.', clean)
         clean = re.sub(r'\s+', ' ', clean)
         return clean.strip()
 
@@ -235,33 +257,59 @@ class KokoroTTSEngine:
 
         voice_id = voice or self.current_voice or self.default_voice
 
-        # 0. Hash-Based Audio Cache Lookup (< 1ms instant retrieval)
-        tts_rate = os.getenv("FRIDAY_TTS_RATE", "+5%").strip() or "+5%"
-        cache_key = hashlib.md5(f"{voice_id}::{self.speed}::{tts_rate}::{clean_text}".encode("utf-8")).hexdigest()
+        # 0. In-Memory LRU + Hash-Based Disk Cache Lookup (< 0.1ms RAM / < 1ms SSD)
+        # Keep natural conversational rate (+0% instead of rushed +5%) unless overridden via env
+        tts_rate = os.getenv("FRIDAY_TTS_RATE", "+0%").strip() or "+0%"
+        tts_pitch = os.getenv("FRIDAY_TTS_PITCH", "+0Hz").strip() or "+0Hz"
+        cache_key = hashlib.md5(f"v2::{voice_id}::{self.speed}::{tts_rate}::{tts_pitch}::{clean_text}".encode("utf-8")).hexdigest()
+        mem_hit = self._mem_cache.get(cache_key)
+        if mem_hit is not None:
+            self._mem_cache.move_to_end(cache_key)
+            return mem_hit
+
         cache_file = TTS_CACHE_DIR / f"{cache_key}.npz"
         if cache_file.exists():
             try:
-                with np.load(cache_file) as cached:
-                    logger.debug(f"[TTS Cache] Hit for '{clean_text[:30]}' ({cache_key})")
-                    return cached["samples"], int(cached["sample_rate"])
+                def _load_disk_cache() -> Tuple[np.ndarray, int]:
+                    with np.load(cache_file) as cached:
+                        return cached["samples"], int(cached["sample_rate"])
+                c_samples, c_rate = await asyncio.to_thread(_load_disk_cache)
+                self._mem_cache[cache_key] = (c_samples, c_rate)
+                if len(self._mem_cache) > self._mem_cache_max:
+                    self._mem_cache.popitem(last=False)
+                logger.debug(f"[TTS Cache] Hit for '{clean_text[:30]}' ({cache_key})")
+                return c_samples, c_rate
             except Exception as cache_read_err:
                 logger.debug(f"[TTS Cache] Read error: {cache_read_err}")
 
         def _polish_audio(samples: Optional[np.ndarray], sample_rate: int) -> Optional[np.ndarray]:
-            """Trim excessive MP3 leading/trailing silence and apply 8ms micro-fades for seamless flow."""
+            """Trim slack MP3 padding, level loudness smoothly, soft-limit peaks, and apply raised-cosine fades."""
             if samples is None or len(samples) == 0:
                 return samples
             arr = np.asarray(samples, dtype=np.float32)
             amp = np.abs(arr) if arr.ndim == 1 else np.max(np.abs(arr), axis=1)
             nz = np.where(amp > 0.004)[0]
             if len(nz) > 0:
-                pad = int(0.035 * sample_rate)
+                pad = int(0.045 * sample_rate)
                 start = max(0, int(nz[0]) - pad)
                 end = min(len(arr), int(nz[-1]) + pad + 1)
                 arr = arr[start:end]
-            fade = min(int(0.008 * sample_rate), len(arr) // 4)
+
+            # Gentle RMS leveling keeps consecutive sentence chunks consistent without boosting noise
+            rms = float(np.sqrt(np.mean(arr * arr)))
+            if rms > 0.01:
+                gain = min(2.0, max(0.75, 0.11 / rms))
+                arr = arr * gain
+
+            # Soft-knee limiting above 0.85 prevents digital harshness
+            peak = float(np.max(np.abs(arr)))
+            if peak > 0.85:
+                arr = np.tanh(arr * (0.9 / max(peak, 1e-6))) * 0.92
+
+            fade = min(int(0.012 * sample_rate), len(arr) // 4)
             if fade > 1:
-                ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                t = np.linspace(0.0, np.pi, fade, dtype=np.float32)
+                ramp = 0.5 * (1.0 - np.cos(t))
                 if arr.ndim > 1:
                     ramp = ramp[:, None]
                 arr = arr.copy()
@@ -269,11 +317,14 @@ class KokoroTTSEngine:
                 arr[-fade:] *= ramp[::-1]
             return arr
 
-        def _save_cache(samples: Optional[np.ndarray], sample_rate: int) -> Tuple[Optional[np.ndarray], int]:
+        async def _save_cache(samples: Optional[np.ndarray], sample_rate: int) -> Tuple[Optional[np.ndarray], int]:
             if samples is not None and len(samples) > 0:
                 samples = _polish_audio(samples, sample_rate)
+                self._mem_cache[cache_key] = (samples, sample_rate)
+                if len(self._mem_cache) > self._mem_cache_max:
+                    self._mem_cache.popitem(last=False)
                 try:
-                    np.savez_compressed(cache_file, samples=samples, sample_rate=sample_rate)
+                    await asyncio.to_thread(np.savez, cache_file, samples=samples, sample_rate=sample_rate)
                 except Exception as cache_write_err:
                     logger.debug(f"[TTS Cache] Write error: {cache_write_err}")
             return samples, sample_rate
@@ -287,7 +338,7 @@ class KokoroTTSEngine:
                     lambda: self.kokoro.create(clean_text, voice=voice_id, speed=self.speed)
                 )
                 if samples is not None and len(samples) > 0:
-                    return _save_cache(samples, sample_rate)
+                    return await _save_cache(samples, sample_rate)
             except Exception as e:
                 logger.warning(f"Explicit Kokoro voice synthesis failed: {e}. Falling back to Edge-TTS.")
 
@@ -299,7 +350,7 @@ class KokoroTTSEngine:
             
             edge_voice = voice_id if "Neural" in voice_id else "en-US-AriaNeural"
             
-            communicate = edge_tts.Communicate(clean_text, edge_voice, rate=tts_rate)
+            communicate = edge_tts.Communicate(clean_text, edge_voice, rate=tts_rate, pitch=tts_pitch)
             audio_data = b""
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
@@ -308,7 +359,7 @@ class KokoroTTSEngine:
             if audio_data:
                 with io.BytesIO(audio_data) as f:
                     samples, sample_rate = sf.read(f, dtype="float32")
-                return _save_cache(samples, sample_rate)
+                return await _save_cache(samples, sample_rate)
         except Exception as e:
             logger.error(f"Edge-TTS synthesis error with voice '{voice_id}': {e}")
             try:
@@ -333,7 +384,7 @@ class KokoroTTSEngine:
                 )
                 if samples is not None and len(samples) > 0:
                     logger.info(f"Synthesized offline using Kokoro fallback voice '{offline_voice}'.")
-                    return _save_cache(samples, sample_rate)
+                    return await _save_cache(samples, sample_rate)
             except Exception as k_err:
                 logger.warning(f"Kokoro offline fallback failed ({k_err}).")
 
@@ -357,6 +408,7 @@ class KokoroTTSEngine:
     def clear_cache(self) -> int:
         """Purge all cached audio snippets from disk."""
         count = 0
+        self._mem_cache.clear()
         try:
             for f in TTS_CACHE_DIR.glob("*.npz"):
                 f.unlink(missing_ok=True)
@@ -432,15 +484,18 @@ class KokoroTTSEngine:
         if not sentences:
             return [clean_text]
 
-        # Keep chunk 0 short for instant first-audio, merge subsequent short sentences up to 180 chars
-        merged = [sentences[0]]
-        for s in sentences[1:]:
-            if len(merged) > 1 and len(merged[-1]) + 1 + len(s) <= 180:
-                merged[-1] = f"{merged[-1]} {s}"
-            elif len(merged) == 1 and len(merged[0]) < 45 and len(merged[0]) + 1 + len(s) <= 130:
-                merged[0] = f"{merged[0]} {s}"
+        # Preserve clear sentence boundaries for expressive inflections & instant first-audio;
+        # merge only ultra-short fragments (<= 12 chars, e.g. "Yes." / "Ok.") with the next sentence.
+        merged = []
+        i = 0
+        while i < len(sentences):
+            cur = sentences[i]
+            if len(cur) <= 12 and i + 1 < len(sentences):
+                merged.append(f"{cur} {sentences[i + 1]}")
+                i += 2
             else:
-                merged.append(s)
+                merged.append(cur)
+                i += 1
 
         return merged
 
@@ -596,7 +651,13 @@ class KokoroTTSEngine:
                                 stream = None
 
                     if stream is not None:
-                        blocksize = int(sample_rate * 0.03)
+                        if chunk_idx > 1:
+                            # Insert natural ~140ms breathing pause between distinct sentences
+                            breath_len = int(sample_rate * 0.14)
+                            breath_shape = (breath_len,) if channels == 1 else (breath_len, channels)
+                            breath_buf = np.zeros(breath_shape, dtype=np.float32)
+                            await asyncio.to_thread(stream.write, breath_buf)
+                        blocksize = int(sample_rate * 0.06)
                         for i in range(0, len(samples), blocksize):
                             if session.is_cancelled or not self.is_speaking:
                                 break
@@ -645,18 +706,25 @@ class KokoroTTSEngine:
                 if session.active_stream is stream:
                     session.active_stream = None
             session.stop_stream()
-            sd.stop()
-            self.is_speaking = False
+            is_active_session = tts_session_manager.get_current_session() is session
+            if is_active_session:
+                sd.stop()
+                self.is_speaking = False
             if producer_task in self._active_tasks:
                 self._active_tasks.remove(producer_task)
             if not producer_task.done():
                 producer_task.cancel()
 
             if session.is_cancelled:
+                if played_any:
+                    echo_filter.record_speech(full_text)
                 await ws_manager.broadcast("tts_cancelled", {"session_id": session.id})
                 await ws_manager.broadcast("tts_end", {"interrupted": True, "session_id": session.id})
             else:
                 session.mark_completed()
+                # Refresh spoken history timestamp on playback completion so long (>8s) utterances
+                # still protect their final chunks against immediate trailing speaker bleed.
+                echo_filter.record_speech(full_text)
                 await voice_session_manager.on_tts_finished(session.id)
                 await ws_manager.broadcast("tts_finished", {"session_id": session.id})
                 await ws_manager.broadcast("tts_end", {"interrupted": False, "session_id": session.id})

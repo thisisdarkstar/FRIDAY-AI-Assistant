@@ -1,7 +1,7 @@
 import { VoiceSession, VoiceState } from './types';
 import { echoDetector } from './EchoDetector';
-import { stopSpeechAndTask, loadSessionToken } from '../api';
-import { createPcmAudioPipeline, pcmToWav, AudioPipelineHandle } from './PcmAudioWorklet';
+import { apiPost, stopSpeechAndTask, loadSessionToken } from '../api';
+import { createPcmAudioPipeline, AudioPipelineHandle } from './PcmAudioWorklet';
 
 export interface VoiceSessionControllerOptions {
   onStateChange: (state: VoiceState) => void;
@@ -30,7 +30,8 @@ export class VoiceSessionController {
   private lastDispatchedText: string = '';
   private lastDispatchedTime: number = 0;
   private lastWakeTime: number = 0;
-  private wakeTtlMs: number = 12000; // 12 seconds conversational dialogue window
+  // 0 = keep listening continuously after wake word until explicit standby
+  private wakeTtlMs: number = 0;
 
   // Ultra-Fast AudioWorklet 16kHz PCM streaming pipeline
   private pcmPipeline: AudioPipelineHandle | null = null;
@@ -39,6 +40,9 @@ export class VoiceSessionController {
   private isSpeakingLocally: boolean = false;
   private isPttHeld: boolean = false;
   private lastSpeechTime: number = 0;
+  private speechStartTime: number = 0;
+  private activeSpeechFrames: number = 0;
+  private isTranscribing: boolean = false;
 
   constructor(options: VoiceSessionControllerOptions) {
     this.options = options;
@@ -53,11 +57,15 @@ export class VoiceSessionController {
   }
 
   public initSpeechRecognition(): boolean {
+    const isElectron =
+      typeof window !== 'undefined' &&
+      (Boolean((window as any).electronAPI) || navigator.userAgent.includes('Electron'));
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
-    if (!SpeechRecognition) {
-      console.info('[VoiceSessionController] SpeechRecognition API not available; initializing Local Whisper fallback.');
+    // Electron Chromium lacks Google WebSpeech API keys; start local Whisper directly without network error delay.
+    if (isElectron || !SpeechRecognition) {
+      console.info('[VoiceSessionController] Initializing Local Whisper 16kHz PCM pipeline.');
       this.startLocalWhisper();
       return true;
     }
@@ -145,23 +153,28 @@ export class VoiceSessionController {
     this.isAwake = awake;
     if (awake) {
       this.lastWakeTime = Date.now();
-      // Start 12s countdown to sleep
-      this.sleepTimer = setTimeout(() => {
-        if (this.session.state !== 'SPEAKING' && this.session.state !== 'PROCESSING') {
-          console.log('[VoiceSessionController] Conversational window expired (~12s). Returning to sleep.');
-          this.setAwake(false);
-        }
-      }, this.wakeTtlMs);
+      if (this.wakeTtlMs > 0) {
+        this.sleepTimer = setTimeout(() => {
+          if (this.session.state !== 'SPEAKING' && this.session.state !== 'PROCESSING') {
+            console.log('[VoiceSessionController] Conversational window expired. Returning to standby.');
+            this.setAwake(false);
+          }
+        }, this.wakeTtlMs);
+      }
 
       if (!this.session.ttsPlaying && this.session.state !== 'PROCESSING') {
         this.updateState('LISTENING');
       }
     } else {
-      console.log('[VoiceSessionController] FRIDAY is now in STANDBY (sleeping). Awaiting wake word.');
+      console.log('[VoiceSessionController] FRIDAY is now in STANDBY. Awaiting wake word.');
       if (!this.session.ttsPlaying && this.session.state !== 'PROCESSING') {
         this.updateState('IDLE');
       }
     }
+  }
+
+  public setStandby(standby: boolean): void {
+    this.setAwake(!standby);
   }
 
   public renewWakeWindow(): void {
@@ -169,13 +182,26 @@ export class VoiceSessionController {
       this.lastWakeTime = Date.now();
       if (this.sleepTimer) {
         clearTimeout(this.sleepTimer);
+        this.sleepTimer = null;
       }
-      this.sleepTimer = setTimeout(() => {
-        if (this.session.state !== 'SPEAKING' && this.session.state !== 'PROCESSING') {
-          console.log('[VoiceSessionController] Conversational window expired (~12s). Returning to sleep.');
-          this.setAwake(false);
-        }
-      }, this.wakeTtlMs);
+      if (this.wakeTtlMs > 0) {
+        this.sleepTimer = setTimeout(() => {
+          if (this.session.state !== 'SPEAKING' && this.session.state !== 'PROCESSING') {
+            console.log('[VoiceSessionController] Conversational window expired. Returning to standby.');
+            this.setAwake(false);
+          }
+        }, this.wakeTtlMs);
+      }
+    }
+  }
+
+  private restoreIdleOrListeningState(): void {
+    if (this.session.ttsPlaying) {
+      this.updateState('SPEAKING');
+    } else if (this.session.listening && this.isAwake) {
+      this.updateState('LISTENING');
+    } else {
+      this.updateState('IDLE');
     }
   }
 
@@ -204,17 +230,20 @@ export class VoiceSessionController {
 
       if (!this.recognizer) {
         this.initSpeechRecognition();
+      } else if (!this.isLocalRecording) {
+        this.startLocalWhisper();
       }
       if (this.recognizer && !this.isRecognizing) {
         try {
           this.recognizer.start();
         } catch (e) {
-          console.warn('[VoiceSessionController] start error:', e);
+          console.debug('[VoiceSessionController] start notice:', e);
         }
       }
-      // User explicitly enabled microphone -> immediately active listening!
+      // User explicitly enabled microphone -> immediately active listening and sync backend standby=false!
       this.setAwake(true);
       this.updateState('LISTENING');
+      apiPost('/api/voice/standby', { standby: false }).catch(() => {});
     } else {
       this.setAwake(false);
       this.stopLocalWhisper();
@@ -237,7 +266,11 @@ export class VoiceSessionController {
    * Fast command dispatcher with de-duplication guard.
    * Strips optional wake words and prevents duplicate execution across interim silence vs isFinal.
    */
-  private dispatchVoiceCommand(rawText: string, matchedPrefix: string | null = null): void {
+  private dispatchVoiceCommand(
+    rawText: string,
+    matchedPrefix: string | null = null,
+    enterStandby: boolean = false
+  ): void {
     const text = (rawText || '').trim();
     if (!text) return;
 
@@ -269,15 +302,32 @@ export class VoiceSessionController {
 
     this.options.onTranscriptChange('');
 
-    // Ensure state is awake and active dialogue window is renewed
-    this.setAwake(true);
+    if (enterStandby) {
+      // Lock standby immediately so slow commands ending with "and standby" don't stay open
+      this.setAwake(false);
+    } else {
+      // Ensure state is awake and active dialogue window is renewed
+      this.setAwake(true);
+    }
 
     if (matchedPrefix) {
       const lower = text.toLowerCase();
       const prefixIdx = lower.indexOf(matchedPrefix);
       let command = '';
       if (prefixIdx !== -1) {
-        command = text.substring(prefixIdx + matchedPrefix.length).replace(/^[,\s.!?-]+/, '').trim();
+        const beforeRaw = text.substring(0, prefixIdx).replace(/[,\s.!?-]+$/, '').trim();
+        const after = text.substring(prefixIdx + matchedPrefix.length).replace(/^[,\s.!?-]+/, '').trim();
+        const fillerOnly = /^(?:hey|hi|ok|okay|alright|so|well|um|uh|please)$/i.test(beforeRaw);
+        const before = fillerOnly ? '' : beforeRaw;
+        if (before && after) {
+          command = `${before} ${after}`.trim();
+        } else if (after) {
+          command = after;
+        } else if (before) {
+          // If only a bare single verb aimed at FRIDAY (e.g. "Close Friday"), keep full phrase intact
+          const bareTargetVerb = /^(?:close|minimize|maximize|hide|show|quit|exit|restart)$/i.test(before);
+          command = bareTargetVerb ? text.trim() : before;
+        }
       }
       if (!command) {
         // User spoke ONLY the wake word ("Hey Friday" / "Friday")
@@ -285,7 +335,7 @@ export class VoiceSessionController {
         console.log('[VoiceSessionController] Wake word alone detected. Dispatching wake greeting.');
         this.options.onVoiceCommand('Hey Friday');
       } else {
-        // User spoke "Hey Friday, <command>"
+        // User spoke "<wake> <command>" or "<command> <wake>"
         console.log('[VoiceSessionController] Wake word + command detected. Dispatching command:', command);
         this.options.onVoiceCommand(command);
       }
@@ -363,13 +413,13 @@ export class VoiceSessionController {
         )) ||
       /\b(that'?s enough|that is enough|stop talking|be quiet|shut up)\b/i.test(cleanLower);
 
-    if (isHardStop) {
+    if (isHardStop && (this.session.ttsPlaying || this.isAwake)) {
       console.log('[VoiceSessionController] Fast hard stop recognized:', cleanLower);
       if (this.silenceTimer) {
         clearTimeout(this.silenceTimer);
         this.silenceTimer = null;
       }
-      this.triggerBargeIn('stop_phrase');
+      this.triggerBargeIn('stop_phrase', this.isAwake);
       this.options.onTranscriptChange('');
       return;
     }
@@ -379,20 +429,23 @@ export class VoiceSessionController {
     const isPauseWord = pauseWords.some(
       (p) => cleanLower === p || cleanLower.startsWith(`${p} `) || cleanLower.endsWith(` ${p}`)
     );
-    if (isPauseWord && this.session.ttsPlaying) {
+    if (isPauseWord && this.session.ttsPlaying && this.isAwake) {
       console.log('[VoiceSessionController] Pause phrase over active speech. Silencing speakers.');
-      this.triggerBargeIn('pause_phrase');
+      this.triggerBargeIn('pause_phrase', true);
     }
 
-    // 2. Explicit Sleep Phrase Handling
-    const sleepPhrases = ['go to sleep', 'sleep friday', 'goodbye friday', 'bye friday', 'standby friday', 'friday sleep'];
-    const isSleepPhrase = sleepPhrases.some((p) => cleanLower === p || cleanLower.includes(p));
-    if (isSleepPhrase && this.isAwake) {
-      console.log('[VoiceSessionController] Explicit sleep phrase recognized. Going to sleep.');
-      this.setAwake(false);
-      this.options.onTranscriptChange('');
-      return;
-    }
+    // 2. Explicit Standby Phrase Recognition (never swallow without syncing backend)
+    const mentionsPcSleep = /\b(computer|pc|laptop|system|windows|machine|desktop)\b/i.test(cleanLower);
+    const isStandbyPhrase =
+      !mentionsPcSleep &&
+      /^(?:(?:hey|ok|okay|hi|alright|great|good|fine|nothing|well|so)[\s,]+)*(?:friday[\s,]+)?(?:please\s+|just\s+|now\s+)*(?:go\s+to\s+stand\s*by(?:\s+mode)?|stand\s*by(?:\s+mode|\s+for\s+now)?|go\s+to\s+sleep|sleep\s+(?:mode|now|for\s+now)|that'?s\s+all(?:\s+for\s+now)?)(?:[\s,]+friday)?[.!?]*$/i.test(
+        cleanLower
+      );
+    const hasTrailingStandby =
+      !mentionsPcSleep &&
+      /(?:\s*,\s*|\s+(?:and|then)\s+)(?:please\s+)?(?:go\s+to\s+stand\s*by(?:\s+mode)?|stand\s*by(?:\s+mode|\s+for\s+now)?|that'?s\s+all(?:\s+for\s+now)?)[.!?]*$/i.test(
+        cleanLower
+      );
 
     // 3. Dual-Layer Echo Gate
     const echoEval = echoDetector.evaluate(text, this.session.ttsPlaying);
@@ -423,39 +476,56 @@ export class VoiceSessionController {
       }
     }
 
-    // 6. Strict Gate Check: Wake Word vs Active Dialogue Window
+    // 6. Strict Gate Check: Wake Word vs Active Continuous Listening
     const now = Date.now();
-    const isWithinActiveWindow = this.isAwake && (now - this.lastWakeTime < this.wakeTtlMs);
+    const isWithinActiveWindow =
+      this.isAwake && (this.wakeTtlMs <= 0 || now - this.lastWakeTime < this.wakeTtlMs);
 
-    // Audio-level Barge-In: If TTS is active, barge-in is ONLY permitted if:
+    // Audio-level Barge-In: If TTS is active, barge-in is permitted ONLY if:
     // a) An explicit wake word was detected ("Hey Friday"), OR
-    // b) User is in an active conversational window.
-    // Random headphone bleed or background noise without a wake word must NEVER interrupt TTS!
+    // b) User is in active listening mode (not standby).
     if (this.session.ttsPlaying) {
       if (!matchedPrefix && !isWithinActiveWindow) {
-        console.log('[VoiceSessionController] Mic bleed/noise while TTS playing suppressed (no wake word, not awake):', text);
+        console.log('[VoiceSessionController] Mic bleed/noise while TTS playing in standby suppressed:', text);
         return;
       }
       console.log('[VoiceSessionController] Authorized user barged in over TTS:', text);
-      this.triggerBargeIn('speech_onset');
+      this.triggerBargeIn('speech_onset', true);
       this.setAwake(true);
     }
 
+    if (isStandbyPhrase) {
+      if (this.isAwake || matchedPrefix) {
+        this.dispatchVoiceCommand(text, null, true);
+      } else {
+        this.restoreIdleOrListeningState();
+      }
+      return;
+    }
+
     if (matchedPrefix) {
-      // WAKE WORD DETECTED: Awaken FRIDAY and show live transcript
-      this.setAwake(true);
+      // WAKE WORD DETECTED: Awaken FRIDAY and keep listening (unless trailing standby requested)
+      if (hasTrailingStandby) {
+        this.setAwake(false);
+      } else {
+        this.setAwake(true);
+      }
       this.options.onTranscriptChange(text);
     } else if (isWithinActiveWindow || fromPtt) {
       // ALREADY AWAKE or explicit Push-to-Talk: process natural follow-up speech
-      this.setAwake(true);
-      this.renewWakeWindow();
+      if (hasTrailingStandby) {
+        this.setAwake(false);
+      } else {
+        this.setAwake(true);
+        this.renewWakeWindow();
+      }
       this.options.onTranscriptChange(text);
     } else {
       // STANDBY & NO WAKE WORD: strictly ignore utterance!
       if (this.isAwake) {
         this.setAwake(false);
       }
-      this.updateState(this.session.ttsPlaying ? 'SPEAKING' : 'IDLE');
+      this.restoreIdleOrListeningState();
       if (text.length > 2) {
         this.options.onTranscriptChange('Say "Hey Friday" to wake...');
         if (this.silenceTimer) {
@@ -463,14 +533,14 @@ export class VoiceSessionController {
         }
         this.silenceTimer = setTimeout(() => {
           this.options.onTranscriptChange('');
-        }, 1800);
+        }, 1500);
       }
       return;
     }
 
     // 7. Final or Fast Silence-Debounced Dispatch
     if (isFinal && text.trim().length > 0) {
-      this.dispatchVoiceCommand(text, matchedPrefix);
+      this.dispatchVoiceCommand(text, matchedPrefix, hasTrailingStandby);
     } else if (text.trim().length > 0) {
       if (this.silenceTimer) {
         clearTimeout(this.silenceTimer);
@@ -490,13 +560,13 @@ export class VoiceSessionController {
       this.silenceTimer = setTimeout(() => {
         if (this.session.listening && this.isMounted && text.trim().length > 0) {
           console.log('[VoiceSessionController] Silence pause detected; fast finalizing speech.');
-          this.dispatchVoiceCommand(text, matchedPrefix);
+          this.dispatchVoiceCommand(text, matchedPrefix, hasTrailingStandby);
         }
       }, debounceDelay);
     }
   }
 
-  public triggerBargeIn(reason: string = 'user_speech'): void {
+  public triggerBargeIn(reason: string = 'user_speech', keepAwake: boolean = true): void {
     this.session.bargeInCount++;
     this.session.ttsPlaying = false;
     echoDetector.setActiveTtsChunk('');
@@ -505,17 +575,14 @@ export class VoiceSessionController {
     // Only cancel background computer-use tasks if the user explicitly said a stop phrase
     stopSpeechAndTask(reason === 'stop_phrase');
 
-    // Barge-in means user is engaged in active dialogue
-    this.setAwake(true);
+    if (keepAwake) {
+      this.setAwake(true);
+    }
 
-    this.updateState('BARGE_IN');
-    // Rapid transition back to LISTENING
+    this.updateState(keepAwake ? 'BARGE_IN' : 'IDLE');
+    // Rapid transition back to LISTENING (or IDLE if standby)
     setTimeout(() => {
-      if (this.session.listening && this.isAwake) {
-        this.updateState('LISTENING');
-      } else {
-        this.updateState('IDLE');
-      }
+      this.restoreIdleOrListeningState();
     }, 80);
   }
 
@@ -559,6 +626,10 @@ export class VoiceSessionController {
   }
 
   public onTtsCancelled(sessionId: string): void {
+    // Ignore late cancellation events for an older superseded TTS session
+    if (sessionId && this.session.currentTtsSessionId && this.session.currentTtsSessionId !== sessionId) {
+      return;
+    }
     this.session.ttsPlaying = false;
     this.session.currentTtsSessionId = undefined;
     echoDetector.notifyTtsFinished();
@@ -619,53 +690,104 @@ export class VoiceSessionController {
       });
 
       this.isLocalRecording = true;
-      const RMS_THRESHOLD = 0.032; // Continuous voice activity threshold (filters ambient hum/clicks)
-      const SILENCE_MS = 650;      // Balanced pause window: preserves multi-clause commands while cutting lag
-      const PRE_ROLL_MAX = 3;      // Keep ~350ms lookback so initial syllables ("Fri-day") are never clipped
-      let speechFrames = 0;
+      const BASE_RMS_THRESHOLD = 0.032; // Continuous voice activity threshold (filters ambient hum/clicks)
+      const TTS_RMS_THRESHOLD = 0.048;  // Elevated gate during TTS to avoid speaker bleed while allowing barge-in
+      const PRE_ROLL_MAX_MS = 360;      // Real 360ms lookback so initial syllables ("Hey Fri-day") are never clipped
+      const ONSET_MIN_MS = 120;         // Require 120ms sustained energy (filters <50ms keycaps/clicks/pops)
+      const ACTIVE_MIN_MS = 120;        // Require >=120ms real speech energy in clip before Whisper upload
+      const MAX_STANDBY_CAPTURE_MS = 5500;
+      const MAX_ACTIVE_CAPTURE_MS = 15000;
+      let sustainedSpeechMs = 0;
+      let activeSpeechMs = 0;
       let preRollChunks: Uint8Array[] = [];
+      let preRollBytes = 0;
+      const maxPreRollBytes = Math.round(PRE_ROLL_MAX_MS * 32); // 16kHz * Int16 = 32 bytes/ms
 
       this.pcmPipeline = await createPcmAudioPipeline(stream, (pcm16Chunk, level) => {
         if (!this.session.listening || !this.isMounted) return;
         this.options.onAudioLevel?.(level);
 
         const now = Date.now();
+        const chunkMs = Math.max(1, pcm16Chunk.byteLength / 32);
 
         // 1. Push-To-Talk Mode: capture every chunk unconditionally while hotkey is held
         if (this.isPttHeld) {
           this.pcmAudioChunks.push(pcm16Chunk);
+          this.activeSpeechFrames += 1;
           return;
         }
 
-        // 2. Continuous Hands-Free Mode: Real-time RMS speech detection with pre-roll
-        if (level > RMS_THRESHOLD) {
-          speechFrames += 1;
+        const activeThreshold = this.session.ttsPlaying ? TTS_RMS_THRESHOLD : BASE_RMS_THRESHOLD;
+        const silenceMs = this.session.ttsPlaying ? 380 : this.isAwake ? 450 : 420;
+
+        // 2. Continuous Hands-Free Mode: Duration-accurate RMS speech detection with pre-roll
+        if (level > activeThreshold) {
+          sustainedSpeechMs += chunkMs;
           this.lastSpeechTime = now;
-          if (!this.isSpeakingLocally && speechFrames >= 2) {
+          if (!this.isSpeakingLocally && sustainedSpeechMs >= ONSET_MIN_MS) {
             this.isSpeakingLocally = true;
+            this.speechStartTime = now;
+            activeSpeechMs = sustainedSpeechMs;
+            this.activeSpeechFrames = 1;
             this.pcmAudioChunks = [...preRollChunks];
             preRollChunks = [];
-            this.options.onTranscriptChange('Listening...');
-            this.updateState('LISTENING');
+            preRollBytes = 0;
+            if (this.isAwake && !this.session.ttsPlaying) {
+              this.options.onTranscriptChange('Listening...');
+              this.updateState('LISTENING');
+            }
           }
           if (this.isSpeakingLocally) {
+            activeSpeechMs += chunkMs;
+            this.activeSpeechFrames += 1;
             this.pcmAudioChunks.push(pcm16Chunk);
-          } else {
-            preRollChunks.push(pcm16Chunk);
-            if (preRollChunks.length > PRE_ROLL_MAX) preRollChunks.shift();
-          }
-        } else {
-          speechFrames = 0;
-          if (this.isSpeakingLocally) {
-            this.pcmAudioChunks.push(pcm16Chunk);
-            if (now - this.lastSpeechTime > SILENCE_MS) {
+            const capMs = this.isAwake ? MAX_ACTIVE_CAPTURE_MS : MAX_STANDBY_CAPTURE_MS;
+            if (now - this.speechStartTime > capMs) {
               this.isSpeakingLocally = false;
+              sustainedSpeechMs = 0;
               preRollChunks = [];
-              this.sendPcmChunksToBackend();
+              preRollBytes = 0;
+              if (this.isAwake) {
+                this.sendPcmChunksToBackend();
+              } else {
+                // Continuous background media in standby (>5.5s without pause) -> discard instead of burning Whisper
+                this.pcmAudioChunks = [];
+                this.activeSpeechFrames = 0;
+              }
+              activeSpeechMs = 0;
             }
           } else {
             preRollChunks.push(pcm16Chunk);
-            if (preRollChunks.length > PRE_ROLL_MAX) preRollChunks.shift();
+            preRollBytes += pcm16Chunk.byteLength;
+            while (preRollBytes > maxPreRollBytes && preRollChunks.length > 1) {
+              const removed = preRollChunks.shift();
+              if (removed) preRollBytes -= removed.byteLength;
+            }
+          }
+        } else {
+          sustainedSpeechMs = 0;
+          if (this.isSpeakingLocally) {
+            this.pcmAudioChunks.push(pcm16Chunk);
+            if (now - this.lastSpeechTime > silenceMs) {
+              this.isSpeakingLocally = false;
+              preRollChunks = [];
+              preRollBytes = 0;
+              if (activeSpeechMs >= ACTIVE_MIN_MS) {
+                this.sendPcmChunksToBackend();
+              } else {
+                this.pcmAudioChunks = [];
+                this.restoreIdleOrListeningState();
+              }
+              activeSpeechMs = 0;
+              this.activeSpeechFrames = 0;
+            }
+          } else {
+            preRollChunks.push(pcm16Chunk);
+            preRollBytes += pcm16Chunk.byteLength;
+            while (preRollBytes > maxPreRollBytes && preRollChunks.length > 1) {
+              const removed = preRollChunks.shift();
+              if (removed) preRollBytes -= removed.byteLength;
+            }
           }
         }
       });
@@ -678,8 +800,7 @@ export class VoiceSessionController {
   }
 
   /**
-   * Fast in-memory WAV packaging (<0.1ms) and direct transcription dispatch.
-   * Completely avoids MediaRecorder, WebM decoding, and backend ffmpeg subprocesses!
+   * Zero-copy 16kHz Int16 PCM upload to backend Whisper fast-path (avoids WAV packaging & soundfile decode).
    */
   private async sendPcmChunksToBackend(fromPtt: boolean = false): Promise<void> {
     if (this.pcmAudioChunks.length === 0) return;
@@ -689,19 +810,34 @@ export class VoiceSessionController {
     // Filter out accidental clicks/taps (< 0.35s = ~11,200 bytes of 16kHz 16-bit mono)
     let totalBytes = 0;
     for (let i = 0; i < chunks.length; i++) totalBytes += chunks[i].byteLength;
-    if (totalBytes < 10000) {
-      this.updateState(this.session.ttsPlaying ? 'SPEAKING' : 'IDLE');
+    if (totalBytes < 11200) {
+      this.restoreIdleOrListeningState();
       return;
     }
 
-    const wavBlob = pcmToWav(chunks, 16000, 1);
-    this.options.onTranscriptChange('Transcribing voice...');
-    this.updateState('PROCESSING');
+    // Avoid overlapping concurrent Whisper uploads during rapid noise spikes
+    if (this.isTranscribing && !fromPtt) {
+      this.restoreIdleOrListeningState();
+      return;
+    }
+
+    const pcmBytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      pcmBytes.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+
+    if (this.isAwake && !this.session.ttsPlaying) {
+      this.options.onTranscriptChange('Transcribing voice...');
+      this.updateState('PROCESSING');
+    }
+    this.isTranscribing = true;
 
     try {
       let token = await loadSessionToken();
       const apiBase = this.options.getApiBase();
-      const headers: Record<string, string> = { 'Content-Type': 'audio/wav' };
+      const headers: Record<string, string> = { 'Content-Type': 'audio/pcm' };
       if (token) headers['X-Friday-Token'] = token;
 
       const url = token
@@ -711,7 +847,7 @@ export class VoiceSessionController {
       let res = await fetch(url, {
         method: 'POST',
         headers,
-        body: wavBlob,
+        body: pcmBytes,
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -720,7 +856,7 @@ export class VoiceSessionController {
         const retryUrl = token
           ? `${apiBase}/api/voice/transcribe?token=${encodeURIComponent(token)}`
           : `${apiBase}/api/voice/transcribe`;
-        res = await fetch(retryUrl, { method: 'POST', headers, body: wavBlob });
+        res = await fetch(retryUrl, { method: 'POST', headers, body: pcmBytes });
       }
 
       if (res.ok) {
@@ -728,21 +864,25 @@ export class VoiceSessionController {
         const transcript = (data.text || data.transcript || '').trim();
         if (transcript && transcript !== '[speech engine unavailable]') {
           const cleaned = this.cleanIndianEnglish(transcript);
-          this.options.onTranscriptChange(cleaned);
+          if (this.isAwake) {
+            this.options.onTranscriptChange(cleaned);
+          }
           this.handleIncomingSpeech(cleaned, true, fromPtt);
         } else {
-          this.options.onTranscriptChange('');
-          this.updateState('IDLE');
+          if (this.isAwake) this.options.onTranscriptChange('');
+          this.restoreIdleOrListeningState();
         }
       } else {
         console.warn('[LocalWhisper] Transcribe HTTP error:', res.status);
         this.options.onTranscriptChange('');
-        this.updateState('IDLE');
+        this.restoreIdleOrListeningState();
       }
     } catch (err) {
       console.warn('[LocalWhisper] Transcribe error:', err);
       this.options.onTranscriptChange('');
-      this.updateState('IDLE');
+      this.restoreIdleOrListeningState();
+    } finally {
+      this.isTranscribing = false;
     }
   }
 
