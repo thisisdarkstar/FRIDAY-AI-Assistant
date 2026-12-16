@@ -276,8 +276,9 @@ export const App: React.FC = () => {
       else if (lower.startsWith('friday')) clean = clean.substring(6).replace(/^[,\s]+/, '').trim();
 
       if (pendingConfirmation) {
-        const norm = (clean || phrase).toLowerCase().replace(/[.,!?]+/g, '').trim();
-        if (['yes', 'confirm', 'proceed', 'do it', 'go ahead', 'ok', 'okay', 'sure', 'yeah', 'yup'].includes(norm)) {
+        const rawNorm = (clean || phrase).toLowerCase().replace(/[.,!?]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const norm = rawNorm.replace(/^(yes|yeah|yep|yup|no|nope)(?:\s+\1)+$/i, '$1');
+        if (['yes', 'confirm', 'proceed', 'do it', 'go ahead', 'ok', 'okay', 'sure', 'yeah', 'yup', 'yes please'].includes(norm)) {
           handleConfirmAction();
           return;
         }

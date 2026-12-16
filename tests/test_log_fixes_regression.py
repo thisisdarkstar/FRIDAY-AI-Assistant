@@ -281,3 +281,238 @@ def test_instant_close_app_allows_browsers_while_kill_process_stays_gated():
 
     refused = apps_mod.close_window(app_name="chrome")
     assert refused["success"] is False
+
+
+def test_echo_filter_never_drops_confirmations_or_repeated_commands():
+    ef = AcousticEchoFilter()
+    ef.record_speech("Are you sure you want me to proceed with Send WhatsApp Message? Say yes to confirm or no to cancel.")
+    assert ef.is_echo("Yes, yes.") is False
+    assert ef.is_echo("Yes.") is False
+    assert ef.is_echo("Confirm") is False
+    assert ef.is_echo("Send WhatsApp message.") is False
+    assert ef.is_echo("Send WhatsApp message to Arnab.") is False
+
+
+def test_memory_followup_escalation_and_grounded_recipient_and_yes_yes_confirm():
+    from backend.agent.core import ModelSnapshot
+    from backend.tools.mcp_bridge import mcp_bridge
+    from backend.server.websocket_manager import ws_manager
+    from backend.voice.kokoro_tts import kokoro_tts
+
+    agent = FridayAgentCore()
+    # Grounding check prevents invented recipients like Alice on bare "WhatsApp"
+    assert agent._has_grounded_messaging_recipient(
+        "send_whatsapp_message", {"contact": "Alice", "message": "Hello"}, "WhatsApp", []
+    ) is False
+    assert agent._has_grounded_messaging_recipient(
+        "send_whatsapp_message", {"contact": "Darjeeting", "message": "Hi"}, "proceed with that",
+        [{"role": "user", "content": "Send WhatsApp message to Darjeeting asking how are you"}]
+    ) is True
+
+    # Memory follow-up escalates with history injected instead of stateless 2-message payload
+    captured_messages = []
+    async def fake_completion(snapshot=None, **kwargs):
+        captured_messages.append(kwargs.get("messages", []))
+        msg = MagicMock()
+        msg.content = "Sent WhatsApp message to Darjeeting."
+        msg.tool_calls = None
+        choice = MagicMock()
+        choice.message = msg
+        resp = MagicMock()
+        resp.choices = [choice]
+        return resp
+
+    hist = [
+        {"role": "user", "content": "Send WhatsApp message to Darjeeting asking how are you"},
+        {"role": "assistant", "content": "Are you sure you want me to proceed with Send WhatsApp Message? [Pending action: send_whatsapp_message {\"contact\": \"Darjeeting\", \"message\": \"how are you\"}]"},
+    ]
+    with patch.object(agent, "_is_neural_intent_model", return_value=True), \
+         patch.object(agent, "_escalate_tool_snapshot", return_value=ModelSnapshot(provider="groq", model_name="openai/gpt-oss-120b", client=None)), \
+         patch.object(agent, "_create_chat_completion", side_effect=fake_completion):
+        res = asyncio.run(agent.run_step("I asked you to send a WhatsApp message, proceed with that.", history=hist))
+    assert res["success"] is True
+    assert captured_messages and len(captured_messages[0]) == 4  # system + 2 history turns + user query
+
+    # VoiceSessionManager accepts repeated confirmation "Yes, yes."
+    mgr = VoiceSessionManager()
+    mgr._standby_mode = False
+    mgr._last_wake_time = 9999999999.0
+    mgr._pending_confirmation = {"tool": "send_whatsapp_message", "arguments": {"contact": "Darjeeting", "message": "Hi"}}
+    mgr._pending_confirmation_at = 9999999999.0
+    with patch.object(mcp_bridge, "call_tool", AsyncMock(return_value={"success": True, "message": "Sent."})) as mock_call, \
+         patch.object(ws_manager, "broadcast", AsyncMock()), \
+         patch.object(kokoro_tts, "speak_stream_async", AsyncMock()):
+        conf_res = asyncio.run(mgr.handle_user_utterance("Yes, yes.", speak=False, source="voice"))
+    assert conf_res["success"] is True
+    mock_call.assert_awaited_once()
+    assert mock_call.call_args.args[1]["confirmed"] is True
+
+
+def test_memory_tools_store_recall_forget_and_security():
+    import os
+    import tempfile
+    from backend.memory.store import MemoryStore
+    from backend.tools import core_tools
+    from backend.tools.mcp_bridge import mcp_bridge
+    import backend.tools.registry  # ensure all tools are registered
+
+    # Registered in MCP tool bridge
+    for tname in ("remember_fact", "recall_memory", "forget_memory"):
+        assert tname in mcp_bridge.tools
+
+    db_file = os.path.join(tempfile.mkdtemp(prefix="friday_memtools_"), "mem.db")
+    fake_vec = SimpleNamespace(add_memory=lambda *a, **kw: True, search_semantic=lambda *a, **kw: [], table=None)
+    with patch("backend.memory.vector_store.vector_store", fake_vec):
+        isolated_store = MemoryStore(db_path=db_file)
+        isolated_store.set_preference("active_provider", "secret_internal")
+        isolated_store.set_preference("api_key_backup", "sk-secret-value")
+        isolated_store.log_interaction("user", "Earlier I mentioned my staging URL is staging.internal:8443")
+        isolated_store.log_interaction("user", "Do you remember my staging URL?")
+
+        with patch.object(core_tools, "memory_store", isolated_store), \
+             patch.object(core_tools, "list_rules", return_value=[]):
+            # 1. Remember + deduplicate
+            r1 = core_tools.remember_fact("that my deploy server IP is 10.0.0.5", category="work")
+            r2 = core_tools.remember_fact("my deploy server IP is 10.0.0.5", category="work")
+            assert r1["success"] is True
+            assert r1["fact_id"] == r2["fact_id"]
+            assert "10.0.0.5" in r1["message"]
+
+            # 2. Punctuation-safe recall + internal preference filtering + meta-recall exclusion
+            rec = core_tools.recall_memory("What is my deploy server IP?")
+            assert rec["success"] is True
+            assert rec["count"] >= 1
+            assert "10.0.0.5" in rec["message"]
+            assert "active_provider" not in rec["preferences"]
+            assert "api_key_backup" not in rec["preferences"]
+
+            rec_hist = core_tools.recall_memory("staging URL")
+            assert rec_hist["success"] is True
+            assert any("8443" in h["content"] for h in rec_hist["history"])
+            assert not any(h["content"].startswith("Do you remember") for h in rec_hist["history"])
+
+            # 3. Forget removes stored fact
+            f_res = core_tools.forget_memory("deploy server IP")
+            assert f_res["success"] is True
+            assert f_res["deleted"] == 1
+            assert isolated_store.list_facts() == []
+
+
+def test_memory_safeguards_and_agent_routing_without_dirtying_logs():
+    import os
+    import tempfile
+    from pathlib import Path
+    from backend.memory.store import MemoryStore
+    from backend.tools import core_tools
+    from backend.skills import skill_registry
+    from backend.agent import core as core_mod
+
+    # Skill loaded cleanly with escalate=False
+    matched = skill_registry.match("what do you remember about my project", top_k=2)
+    assert any(s.name == "memory_and_recall" and not s.escalate for s in matched)
+
+    # Safeguards normalize aliases, arguments, and rescue chat_response/empty outputs
+    assert apply_safeguards(
+        [{"tool": "save_memory", "args": {"content": "my port is 9090"}}],
+        "remember my port is 9090",
+    ) == [{"tool": "remember_fact", "args": {"fact": "my port is 9090"}}]
+    assert apply_safeguards(
+        [{"tool": "search_memory", "args": {"topic": "deploy port"}}],
+        "search memory for deploy port",
+    ) == [{"tool": "recall_memory", "args": {"query": "deploy port"}}]
+    assert apply_safeguards(
+        [{"tool": "chat_response", "args": {"message": "Sure"}}],
+        "Do you remember the command to open terminal?",
+    ) == [{"tool": "recall_memory", "args": {"query": "the command to open terminal"}}]
+    # Task reminders and multi-clause commands must NOT be hijacked into remember_fact
+    assert apply_safeguards([], "Remember to call John at 5 PM") == []
+    assert apply_safeguards([], "Remember my IP is 1.2.3.4 and open Brave") == []
+
+    # End-to-end FridayAgentCore routing with isolated DB and temp refinement log
+    db_file = os.path.join(tempfile.mkdtemp(prefix="friday_memagent_"), "mem.db")
+    fake_vec = SimpleNamespace(add_memory=lambda *a, **kw: True, search_semantic=lambda *a, **kw: [], table=None)
+    temp_log = Path(tempfile.mkdtemp(prefix="friday_reflog_")) / "ref.jsonl"
+    agent = FridayAgentCore()
+
+    with patch("backend.memory.vector_store.vector_store", fake_vec):
+        isolated_store = MemoryStore(db_path=db_file)
+        with patch.object(core_tools, "memory_store", isolated_store), \
+             patch.object(core_tools, "list_rules", return_value=[]), \
+             patch.object(core_mod, "memory_store", isolated_store), \
+             patch("backend.memory.refinement_log.REFINEMENT_LOG_PATH", temp_log):
+            res_save = asyncio.run(agent.run_step("Remember that my deploy port is 9090."))
+            assert res_save["success"] is True
+            assert res_save["tools_called"] == ["remember_fact"]
+            assert "9090" in res_save["response"]
+
+            res_rec = asyncio.run(agent.run_step("What do you remember about my deploy port?"))
+            assert res_rec["success"] is True
+            assert res_rec["tools_called"] == ["recall_memory"]
+            assert "9090" in res_rec["response"]
+
+            res_forget = asyncio.run(agent.run_step("Forget that my deploy port is 9090."))
+            assert res_forget["success"] is True
+            assert res_forget["tools_called"] == ["forget_memory"]
+            assert isolated_store.list_facts() == []
+    assert temp_log.is_file() and '"expected_tool": "remember_fact"' in temp_log.read_text(encoding="utf-8")
+
+
+def test_v11_standby_action_and_compound_standby():
+    from backend.agent.task_controller import task_controller
+    from backend.server.websocket_manager import ws_manager
+    from backend.voice.kokoro_tts import kokoro_tts
+
+    agent = FridayAgentCore()
+
+    async def fake_standby_completion(snapshot=None, **kwargs):
+        msg = MagicMock()
+        msg.content = '[{"tool":"standby","args":{}}]'
+        msg.tool_calls = None
+        choice = MagicMock()
+        choice.message = msg
+        resp = MagicMock()
+        resp.choices = [choice]
+        return resp
+
+    with patch.object(agent, "_is_neural_intent_model", return_value=True), \
+         patch.object(agent, "_create_chat_completion", side_effect=fake_standby_completion):
+        res_single = asyncio.run(agent.run_step("mute your mic and pause listening"))
+    assert res_single["success"] is True
+    assert res_single["action"] == "standby"
+    assert res_single["tools_called"] == ["standby"]
+
+    # Compound tool + trailing standby from v11-omni executes primary tool AND enters standby
+    async def fake_compound_standby(snapshot=None, **kwargs):
+        msg = MagicMock()
+        msg.content = '[{"tool":"media_play_pause","args":{}},{"tool":"standby","args":{}}]'
+        msg.tool_calls = None
+        choice = MagicMock()
+        choice.message = msg
+        resp = MagicMock()
+        resp.choices = [choice]
+        return resp
+
+    mock_exec = AsyncMock(return_value={"success": True, "executed_actions": ["media_play_pause"], "task_id": "t_sb"})
+    with patch.object(agent, "_is_neural_intent_model", return_value=True), \
+         patch.object(agent, "_create_chat_completion", side_effect=fake_compound_standby), \
+         patch.object(task_controller, "execute_task", mock_exec):
+        res_comp = asyncio.run(agent.run_step("pause playback then rest"))
+    assert res_comp["success"] is True
+    assert res_comp["action"] == "standby"
+    assert "media_play_pause" in res_comp["tools_called"] and "standby" in res_comp["tools_called"]
+
+    # VoiceSessionManager locks standby mode when core returns action='standby'
+    from backend.voice import session as sess_mod
+    mgr = VoiceSessionManager()
+    mgr._standby_mode = False
+    mgr._last_wake_time = 9999999999.0
+    fake_mem = MagicMock()
+    with patch.object(FridayAgentCore, "run_step", AsyncMock(return_value={
+        "success": True, "action": "standby", "response": "Going on standby.", "tools_called": ["standby"]
+    })), \
+         patch.object(sess_mod, "memory_store", fake_mem), \
+         patch.object(ws_manager, "broadcast", AsyncMock()), \
+         patch.object(kokoro_tts, "speak_stream_async", AsyncMock()):
+        s_res = asyncio.run(mgr.handle_user_utterance("drop to standby", speak=False, source="voice"))
+    assert s_res["action"] == "standby"
+    assert mgr._standby_mode is True

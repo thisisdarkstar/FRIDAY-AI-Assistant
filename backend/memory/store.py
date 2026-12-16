@@ -236,93 +236,269 @@ class MemoryStore:
     # --- Facts & Episodic Memory ---
 
     def add_fact(self, content: str, category: str = "general", metadata: Optional[Dict[str, Any]] = None) -> int:
-        """Store an episodic memory or learned fact with hybrid vector indexing."""
+        """Store an episodic memory or learned fact with hybrid vector indexing (deduped case-insensitively)."""
+        clean_content = (content or "").strip()
+        if not clean_content:
+            return 0
         now = datetime.now(timezone.utc).isoformat()
         meta_str = json.dumps(metadata or {})
         with self._get_connection() as conn:
             cur = conn.cursor()
+            existing = cur.execute(
+                "SELECT id FROM facts WHERE LOWER(TRIM(content)) = LOWER(?) LIMIT 1",
+                (clean_content,),
+            ).fetchone()
+            if existing:
+                return int(existing["id"])
             cur.execute("""
                 INSERT INTO facts (category, content, metadata, created_at)
                 VALUES (?, ?, ?, ?)
-            """, (category, content, meta_str, now))
+            """, (category, clean_content, meta_str, now))
             fact_id = cur.lastrowid
             cur.execute("""
                 INSERT INTO facts_fts (content, category, content_rowid)
                 VALUES (?, ?, ?)
-            """, (content, category, fact_id))
+            """, (clean_content, category, fact_id))
             conn.commit()
 
         # Also index in LanceDB vector store
         try:
             from backend.memory.vector_store import vector_store
-            vector_store.add_memory(str(fact_id), content, category)
+            vector_store.add_memory(str(fact_id), clean_content, category)
         except Exception as e:
             logger.debug(f"LanceDB indexing note: {e}")
 
         return fact_id
 
+    @staticmethod
+    def _extract_memory_search_terms(query: str) -> List[str]:
+        """Extract clean search terms without punctuation/stopwords for FTS5 and LIKE queries."""
+        import re
+        stop = {
+            "a", "an", "and", "are", "about", "did", "do", "does", "for", "from", "have",
+            "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "remember", "say",
+            "tell", "that", "the", "this", "to", "told", "what", "when", "where", "which",
+            "who", "why", "with", "you", "your",
+        }
+        tokens = re.findall(r"[a-z0-9_]+", (query or "").lower())
+        meaningful = [t for t in tokens if len(t) >= 2 and t not in stop]
+        return meaningful[:8] if meaningful else [t for t in tokens if len(t) >= 2][:6]
+
     def search_memories(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         """Search memories using Hybrid Search (SQLite FTS5 + LanceDB Vector Cosine Similarity)."""
-        results_map = {}
-        
-        # 1. Full-Text Search
+        results_map: Dict[str, Dict[str, Any]] = {}
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return self.list_facts(limit=limit)
+
+        terms = self._extract_memory_search_terms(clean_q)
+        fts_query = " OR ".join(terms) if terms else ""
+
+        # 1. Full-Text Search / Safe LIKE Fallback
         with self._get_connection() as conn:
-            try:
-                rows = conn.cursor().execute("""
-                    SELECT f.id, f.category, f.content, f.metadata, f.created_at
-                    FROM facts_fts fts
-                    JOIN facts f ON fts.content_rowid = f.id
-                    WHERE facts_fts MATCH ?
-                    ORDER BY rank
-                    LIMIT ?
-                """, (query, limit)).fetchall()
-                for r in rows:
-                    item = {
-                        "id": r["id"],
-                        "category": r["category"],
-                        "content": r["content"],
-                        "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
-                        "created_at": r["created_at"],
-                        "source": "fts5"
-                    }
-                    results_map[r["id"]] = item
-            except sqlite3.OperationalError:
-                # If MATCH syntax fails, fallback to LIKE
-                rows = conn.cursor().execute("""
+            matched_sqlite = False
+            if fts_query:
+                try:
+                    rows = conn.cursor().execute("""
+                        SELECT f.id, f.category, f.content, f.metadata, f.created_at
+                        FROM facts_fts fts
+                        JOIN facts f ON fts.content_rowid = f.id
+                        WHERE facts_fts MATCH ?
+                        ORDER BY rank
+                        LIMIT ?
+                    """, (fts_query, limit)).fetchall()
+                    for r in rows:
+                        matched_sqlite = True
+                        results_map[str(r["id"])] = {
+                            "id": r["id"],
+                            "category": r["category"],
+                            "content": r["content"],
+                            "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
+                            "created_at": r["created_at"],
+                            "source": "fts5",
+                        }
+                except sqlite3.OperationalError:
+                    pass
+
+            if not matched_sqlite:
+                like_terms = terms[:5] if terms else [clean_q.lower()]
+                where_sql = " OR ".join(["LOWER(content) LIKE ?"] * len(like_terms))
+                params: List[Any] = [f"%{t}%" for t in like_terms] + [limit]
+                rows = conn.cursor().execute(f"""
                     SELECT id, category, content, metadata, created_at
                     FROM facts
-                    WHERE content LIKE ?
+                    WHERE {where_sql}
+                    ORDER BY id DESC
                     LIMIT ?
-                """, (f"%{query}%", limit)).fetchall()
+                """, params).fetchall()
                 for r in rows:
-                    item = {
+                    results_map[str(r["id"])] = {
                         "id": r["id"],
                         "category": r["category"],
                         "content": r["content"],
                         "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
                         "created_at": r["created_at"],
-                        "source": "like"
+                        "source": "like",
                     }
-                    results_map[r["id"]] = item
 
-        # 2. Dense Vector Semantic Search
+        # 2. Dense Vector Semantic Search (only if term check or semantic match needed)
         try:
             from backend.memory.vector_store import vector_store
-            semantic_results = vector_store.search_semantic(query, limit=limit)
+            semantic_results = vector_store.search_semantic(clean_q, limit=limit)
             for s in semantic_results:
-                sid = s.get("id")
+                sid = str(s.get("id") or "").strip()
+                # Skip very distant vector hits unless they match at least one term
+                dist = s.get("score")
+                text_val = str(s.get("text") or "")
+                has_term_hit = any(t in text_val.lower() for t in terms) if terms else False
+                if dist is not None and dist > 0.75 and not has_term_hit:
+                    continue
                 if sid and sid not in results_map:
                     results_map[sid] = {
                         "id": sid,
                         "category": s.get("category", "general"),
-                        "content": s.get("text", ""),
-                        "score": s.get("score"),
-                        "source": "vector"
+                        "content": text_val,
+                        "score": dist,
+                        "source": "vector",
                     }
         except Exception as e:
             logger.debug(f"Vector search note: {e}")
 
         return list(results_map.values())[:limit]
+
+    def list_facts(self, limit: int = 10, category: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List the most recently stored long-term memory facts."""
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            if category:
+                rows = cur.execute(
+                    "SELECT id, category, content, metadata, created_at FROM facts WHERE category = ? ORDER BY id DESC LIMIT ?",
+                    (category.strip(), limit),
+                ).fetchall()
+            else:
+                rows = cur.execute(
+                    "SELECT id, category, content, metadata, created_at FROM facts ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "category": r["category"],
+                "content": r["content"],
+                "metadata": json.loads(r["metadata"]) if r["metadata"] else {},
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def delete_facts_matching(self, query: str) -> int:
+        """Delete stored facts matching an exact ID or search phrase/terms from SQLite & FTS."""
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return 0
+        matched_ids: List[int] = []
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            if clean_q.isdigit():
+                row = cur.execute("SELECT id FROM facts WHERE id = ?", (int(clean_q),)).fetchone()
+                if row:
+                    matched_ids.append(int(row["id"]))
+            else:
+                terms = self._extract_memory_search_terms(clean_q)
+                rows = cur.execute(
+                    "SELECT id, content FROM facts WHERE LOWER(content) LIKE ? ORDER BY id DESC LIMIT 10",
+                    (f"%{clean_q.lower()}%",),
+                ).fetchall()
+                if not rows and terms:
+                    and_sql = " AND ".join(["LOWER(content) LIKE ?"] * len(terms[:4]))
+                    params = [f"%{t}%" for t in terms[:4]]
+                    rows = cur.execute(
+                        f"SELECT id, content FROM facts WHERE {and_sql} ORDER BY id DESC LIMIT 10",
+                        params,
+                    ).fetchall()
+                matched_ids = [int(r["id"]) for r in rows]
+
+            if not matched_ids:
+                return 0
+            placeholders = ",".join(["?"] * len(matched_ids))
+            cur.execute(f"DELETE FROM facts_fts WHERE content_rowid IN ({placeholders})", matched_ids)
+            cur.execute(f"DELETE FROM facts WHERE id IN ({placeholders})", matched_ids)
+            conn.commit()
+
+        try:
+            from backend.memory.vector_store import vector_store
+            if vector_store.table is not None:
+                id_list = ", ".join(f"'{fid}'" for fid in matched_ids)
+                vector_store.table.delete(f"id IN ({id_list})")
+        except Exception as e:
+            logger.debug(f"Vector delete note: {e}")
+
+        return len(matched_ids)
+
+    def search_conversation_history(
+        self,
+        query: str,
+        limit: int = 5,
+        session_id: Optional[str] = None,
+    ) -> List[Dict[str, str]]:
+        """Search episodic conversation turns matching terms (or recent turns when broad)."""
+        terms = self._extract_memory_search_terms(query)
+        with self._get_connection() as conn:
+            cur = conn.cursor()
+            if terms:
+                like_clauses = " OR ".join(["LOWER(content) LIKE ?"] * len(terms[:6]))
+                params: List[Any] = [f"%{t}%" for t in terms[:6]]
+                session_clause = " AND session_id = ?" if session_id else ""
+                if session_id:
+                    params.append(session_id)
+                params.append(max(limit * 3, 15))
+                rows = cur.execute(
+                    f"""
+                    SELECT role, content, intent, timestamp
+                    FROM conversation_history
+                    WHERE ({like_clauses}){session_clause}
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
+            else:
+                if session_id:
+                    rows = cur.execute(
+                        """
+                        SELECT role, content, intent, timestamp
+                        FROM conversation_history
+                        WHERE session_id = ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """,
+                        (session_id, max(limit * 3, 15)),
+                    ).fetchall()
+                else:
+                    rows = cur.execute(
+                        """
+                        SELECT role, content, intent, timestamp
+                        FROM conversation_history
+                        ORDER BY id DESC
+                        LIMIT ?
+                        """,
+                        (max(limit * 3, 15),),
+                    ).fetchall()
+
+        cleaned: List[Dict[str, str]] = []
+        for r in rows:
+            c = (r["content"] or "").strip()
+            if not c or c.startswith("<") or (c.startswith("{") and "arguments" in c):
+                continue
+            cleaned.append({
+                "role": r["role"],
+                "content": c,
+                "intent": r["intent"],
+                "timestamp": r["timestamp"],
+            })
+            if len(cleaned) >= limit:
+                break
+        return list(reversed(cleaned))
 
     # --- Conversation History ---
 

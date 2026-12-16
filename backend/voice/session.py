@@ -273,17 +273,20 @@ class VoiceSessionManager:
             logger.info(f"[VoiceSession] Woke up from standby via '{clean_text}'.")
             await ws_manager.broadcast("voice_mode", {"standby": False})
 
-        # 0.5 VOICE CONFIRMATION Gate (Handles "yes" / "no" or explicit repeat when a destructive action is awaiting approval)
+        # 0.5 VOICE CONFIRMATION Gate (Handles "yes" / "yes, yes" / "no" or explicit repeat when a destructive action is awaiting approval)
         if self._pending_confirmation and (time.time() - self._pending_confirmation_at) <= 45.0:
-            yes_set = {"yes", "yeah", "yep", "confirm", "proceed", "go ahead", "do it", "yes please", "ok", "okay", "sure"}
+            yes_set = {"yes", "yeah", "yep", "confirm", "proceed", "go ahead", "do it", "yes please", "ok", "okay", "sure", "confirm it", "proceed with it"}
             no_set = {"no", "nope", "cancel", "don't", "do not", "abort", "never mind", "nevermind"}
+            confirm_norm = re.sub(r"[^\w'\s]", " ", clean_lower)
+            confirm_norm = re.sub(r"\s+", " ", confirm_norm).strip()
+            confirm_norm = re.sub(r"^(yes|yeah|yep|yup|no|nope)(?:\s+\1)+$", r"\1", confirm_norm)
             pending = self._pending_confirmation
             p_tool = pending.get("tool", "")
             _explicit_repeat_confirm = (
                 p_tool == "close_app"
                 and bool(re.search(r"\bclose\b.*\b(chrome|edge|msedge|brave|firefox|browser)\b", clean_lower))
             )
-            if clean_lower in yes_set or _explicit_repeat_confirm:
+            if confirm_norm in yes_set or _explicit_repeat_confirm:
                 self._pending_confirmation = None
                 tool_name = p_tool
                 tool_args = dict(pending.get("arguments") or {})
@@ -292,14 +295,28 @@ class VoiceSessionManager:
                 from backend.tools.mcp_bridge import mcp_bridge
                 c_res = await mcp_bridge.call_tool(tool_name, tool_args)
                 ack = (c_res.get("message") or ("Done." if c_res.get("success") else c_res.get("error") or "Action failed.")) if isinstance(c_res, dict) else "Done."
+                try:
+                    memory_store.log_interaction(role="user", content=clean_text, session_id=session_id)
+                    memory_store.log_interaction(role="assistant", content=ack, session_id=session_id)
+                except Exception:
+                    pass
+                if isinstance(c_res, dict) and c_res.get("success"):
+                    friday_agent._last_executed_action = {"tool": tool_name, "args": tool_args}
+                    friday_agent._last_pending_action = None
                 await ws_manager.broadcast("agent_response", {"text": ack, "tools_called": [tool_name], "source": source})
                 if speak and ack:
                     asyncio.create_task(kokoro_tts.speak_stream_async(ack))
                 await ws_manager.broadcast("status", {"state": "idle"})
                 return {"success": bool(isinstance(c_res, dict) and c_res.get("success", True)), "response": ack, "tools_called": [tool_name]}
-            if clean_lower in no_set:
+            if confirm_norm in no_set:
                 self._pending_confirmation = None
+                friday_agent._last_pending_action = None
                 ack = "Okay, cancelled."
+                try:
+                    memory_store.log_interaction(role="user", content=clean_text, session_id=session_id)
+                    memory_store.log_interaction(role="assistant", content=ack, session_id=session_id)
+                except Exception:
+                    pass
                 await ws_manager.broadcast("agent_response", {"text": ack, "source": source})
                 if speak:
                     asyncio.create_task(kokoro_tts.speak_stream_async(ack))
@@ -602,20 +619,28 @@ class VoiceSessionManager:
             ans = res.get("response", "")
             tools_called = res.get("tools_called", [])
 
-            if _standby_after and not res.get("requires_confirmation"):
+            should_standby = bool(_standby_after or res.get("action") == "standby")
+            if should_standby and not res.get("requires_confirmation"):
                 if ans and "stand" not in ans.lower():
                     ans = f"{ans.rstrip('.!?')}. Standing by."
                 elif not ans:
                     ans = "Standing by, Boss."
                 self._standby_mode = True
                 self._last_wake_time = 0.0
+                if not _standby_after:
+                    await ws_manager.broadcast("voice_mode", {"standby": True})
 
             # Register assistant speech into echo filter immediately BEFORE playback begins
             if ans:
                 echo_filter.record_speech(ans)
 
             try:
-                memory_store.log_interaction(role="assistant", content=ans, session_id=session_id)
+                mem_ans = ans
+                if res.get("requires_confirmation") and res.get("pending_confirmation"):
+                    import json as _json
+                    pc = res["pending_confirmation"]
+                    mem_ans = f"{ans} [Pending action: {pc.get('tool')} {_json.dumps(pc.get('arguments') or {})}]"
+                memory_store.log_interaction(role="assistant", content=mem_ans, session_id=session_id)
             except Exception as e:
                 logger.warning(f"[VoiceSession] Failed to log assistant response to memory: {e}")
 
@@ -630,7 +655,7 @@ class VoiceSessionManager:
             if speak and ans:
                 asyncio.create_task(kokoro_tts.speak_stream_async(ans))
 
-            if not _standby_after or res.get("requires_confirmation"):
+            if not should_standby or res.get("requires_confirmation"):
                 self._last_wake_time = time.time()
             await ws_manager.broadcast("status", {"state": "idle"})
 
@@ -643,7 +668,7 @@ class VoiceSessionManager:
                 "query": clean_text,
                 "response": ans,
                 "tools_called": tools_called,
-                "action": "completed",
+                "action": "standby" if should_standby else "completed",
                 "terminal_verified": res.get("terminal_verified", False),
             }
 

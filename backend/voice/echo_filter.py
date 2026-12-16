@@ -55,6 +55,15 @@ def _stems_match(w1: str, w2: str) -> bool:
     return False
 
 
+def _is_confirmation_prompt_text(norm_text: str) -> bool:
+    """Return True when normalized speech is confirmation-prompt boilerplate (full or split sentence)."""
+    return (
+        "say yes to confirm" in norm_text
+        or "are you sure you want me to proceed" in norm_text
+        or "to confirm or no to cancel" in norm_text
+    )
+
+
 class AcousticEchoFilter:
     """
     Dual-layer speech classifier:
@@ -136,29 +145,47 @@ class AcousticEchoFilter:
                 else:
                     return False
 
+        # Explicit confirmation/denial replies (e.g. "Yes", "Yes, yes", "Proceed", "No") must never be
+        # dropped as speaker echo of confirmation prompts ("Say yes to confirm or no to cancel").
+        if re.match(
+            r"^(?:(?:yes|yeah|yep|yup|no|nope)(?:\s+(?:yes|yeah|yep|yup|no|nope|please))?|confirm|proceed|do it|go ahead|cancel|abort|never\s*mind|ok|okay|ok yes|yes please)$",
+            norm_input,
+        ):
+            return False
+
         input_tokens = _get_meaningful_tokens(norm_input)
         if not input_tokens:
             return False
+        unique_input_tokens = list(dict.fromkeys(input_tokens))
+        input_is_prompt_echo = (
+            _is_confirmation_prompt_text(norm_input)
+            or "are you sure you want" in norm_input
+        )
 
         # Phase 8 — Protect short commands from false echo suppression:
-        # Commands with <= 3 meaningful words (e.g. "open youtube", "stop", "cancel", "status", "who are you")
+        # Commands with <= 3 meaningful words (e.g. "open youtube", "stop", "cancel", "what time is it")
         # should NEVER be rejected based merely on sharing 1-2 words with assistant speech.
-        is_short_command = len(input_tokens) <= 3
+        is_short_command = len(unique_input_tokens) <= 3
+        action_words = {
+            "open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute", "close",
+            "what", "how", "who", "time", "send", "message", "proceed", "confirm", "launch",
+            "decrease", "increase", "move", "yes", "no",
+        }
         if is_short_command:
-            # Common short command action words
-            action_words = {"open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute", "close", "what", "how", "who", "time"}
-            if any(w in action_words for w in input_tokens):
-                # Only mark as echo if exact substring match (>= 12 chars) OR all 3 tokens stem-match
-                # a recent assistant phrase (e.g. "open the application for you" vs "opened the application for you").
-                if self._check_exact_substring(norm_input, min_len=12):
-                    return True
-                if len(input_tokens) == 3:
-                    now_sc = time.time()
-                    for _, s_tokens, _, _, _, s_ts in self._spoken_history:
-                        if (now_sc - s_ts) <= 4.0 and len(s_tokens) >= 3:
-                            if all(any(_stems_match(it, st) for st in s_tokens) for it in input_tokens):
-                                logger.info(f"[EchoClassifier] Short-phrase stemmed echo suppressed: '{norm_input}'")
-                                return True
+            if any(w in action_words for w in unique_input_tokens):
+                # Only mark as echo if exact non-prompt substring match (>= 12 chars) or all tokens stem-match active speech within 4s
+                now_sc = time.time()
+                for s_norm, s_tokens, _, _, _, s_ts in self._spoken_history:
+                    if (now_sc - s_ts) > 4.0:
+                        continue
+                    if _is_confirmation_prompt_text(s_norm) and not input_is_prompt_echo:
+                        continue
+                    if len(norm_input) >= 12 and norm_input in s_norm:
+                        return True
+                    if len(unique_input_tokens) == 3 and len(s_tokens) >= 3:
+                        if all(any(_stems_match(it, st) for st in s_tokens) for it in unique_input_tokens):
+                            logger.info(f"[EchoClassifier] Short-phrase stemmed echo suppressed: '{norm_input}'")
+                            return True
                 return False
 
         now = time.time()
@@ -193,13 +220,15 @@ class AcousticEchoFilter:
         if active_chunk:
             active_norm = _normalize_text(active_chunk)
             if active_norm and len(norm_input) >= 6:
-                if norm_input in active_norm:
+                if not (_is_confirmation_prompt_text(active_norm) and not input_is_prompt_echo) and norm_input in active_norm:
                     logger.info(f"[EchoClassifier] Instant echo match against currently playing chunk: '{norm_input}'")
                     return True
 
         for spoken_norm, spoken_tokens, spoken_token_set, spoken_bigrams, spoken_trigrams, spoken_time in self._spoken_history:
+            if _is_confirmation_prompt_text(spoken_norm) and not input_is_prompt_echo:
+                continue
+
             # 1. Direct Substring Check:
-            # Is the transcribed text contained within the spoken sentence?
             if len(norm_input) >= 8 and norm_input in spoken_norm:
                 logger.info(
                     f"[EchoClassifier] Echo detected via substring match "
@@ -214,8 +243,8 @@ class AcousticEchoFilter:
                 # Only suppress if verbatim sentence equality or near-complete token match (>= 85%)
                 if norm_input == spoken_norm:
                     return True
-                matches = sum(1 for t in input_tokens if t in spoken_token_set)
-                if matches / float(len(input_tokens)) >= 0.85:
+                matches = sum(1 for t in unique_input_tokens if t in spoken_token_set)
+                if matches / float(len(unique_input_tokens)) >= 0.85 and len(unique_input_tokens) >= 2:
                     return True
                 continue
 
@@ -246,18 +275,15 @@ class AcousticEchoFilter:
                 continue
 
             matches = 0
-            for t in input_tokens:
+            for t in unique_input_tokens:
                 if t in spoken_token_set:
                     matches += 1
                 else:
                     if any(_stems_match(t, st) for st in spoken_token_set):
                         matches += 1
 
-            overlap_ratio = matches / float(len(input_tokens))
-            has_action_word = any(
-                w in {"open", "play", "stop", "cancel", "pause", "resume", "mute", "unmute", "close", "what", "how", "who", "time"}
-                for w in input_tokens
-            )
+            overlap_ratio = matches / float(len(unique_input_tokens))
+            has_action_word = any(w in action_words for w in unique_input_tokens)
             if is_short_command:
                 req_overlap = 0.60
                 req_matches = 2

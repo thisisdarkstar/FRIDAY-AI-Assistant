@@ -13,8 +13,22 @@ const STOP_WORDS = new Set([
 ]);
 
 const ACTION_WORDS = new Set([
-  'open', 'play', 'stop', 'cancel', 'pause', 'resume', 'mute', 'unmute', 'close', 'what', 'how', 'who', 'time'
+  'open', 'play', 'stop', 'cancel', 'pause', 'resume', 'mute', 'unmute', 'close',
+  'what', 'how', 'who', 'time', 'send', 'message', 'proceed', 'confirm', 'launch',
+  'search', 'check', 'tell', 'read', 'decrease', 'increase', 'lower', 'raise',
+  'scroll', 'move', 'minimize', 'maximize', 'snap', 'yes', 'no'
 ]);
+
+const CONFIRMATION_RE =
+  /^(?:(?:yes|yeah|yep|yup|no|nope)(?:\s+(?:yes|yeah|yep|yup|no|nope|please))?|confirm|proceed|do it|go ahead|cancel|abort|never\s*mind|ok|okay|ok yes|yes please)$/;
+
+function isConfirmationPromptText(normText: string): boolean {
+  return (
+    normText.includes('say yes to confirm') ||
+    normText.includes('are you sure you want me to proceed') ||
+    normText.includes('to confirm or no to cancel')
+  );
+}
 
 export class EchoDetector {
   private spokenHistory: SpokenEntry[] = [];
@@ -91,21 +105,10 @@ export class EchoDetector {
       }
     }
 
-    const inputTokens = this.getMeaningfulTokens(norm);
-    if (inputTokens.length === 0) {
-      return { isEcho: false, reason: 'no_tokens', confidence: 0 };
-    }
-
-    // Short-command shield: Protect quick user commands (e.g. "open youtube", "stop", "cancel")
-    const isShortCommand = inputTokens.length <= 3;
-    if (isShortCommand && inputTokens.some((t) => ACTION_WORDS.has(t))) {
-      // Only suppress if exact verbatim match of at least 12 chars in recent speech
-      for (const entry of this.spokenHistory) {
-        if (norm.length >= 12 && entry.text.includes(norm)) {
-          return { isEcho: true, reason: 'exact_short_substring', confidence: 0.95 };
-        }
-      }
-      return { isEcho: false, reason: 'short_command_shield', confidence: 0 };
+    // Confirmation/denial replies (e.g. "Yes", "Yes, yes", "Proceed", "No") must never be silenced
+    // by prompt bleed like "Say yes to confirm or no to cancel".
+    if (CONFIRMATION_RE.test(norm)) {
+      return { isEcho: false, reason: 'explicit_confirmation_reply', confidence: 0 };
     }
 
     const now = Date.now();
@@ -118,19 +121,64 @@ export class EchoDetector {
       return { isEcho: false, reason: 'speaker_silent', confidence: 0 };
     }
 
-    const inputTokenSet = new Set(inputTokens);
+    const inputTokens = this.getMeaningfulTokens(norm);
+    if (inputTokens.length === 0) {
+      return { isEcho: false, reason: 'no_tokens', confidence: 0 };
+    }
+    const uniqueInputTokens = Array.from(new Set(inputTokens));
+    const inputIsPromptEcho =
+      isConfirmationPromptText(norm) || norm.includes('are you sure you want');
+
+    // Short-command shield: Protect quick user commands (e.g. "open youtube", "send whatsapp message", "stop")
+    const isShortCommand = uniqueInputTokens.length <= 3;
+    if (isShortCommand && uniqueInputTokens.some((t) => ACTION_WORDS.has(t))) {
+      // Only suppress short commands if matching active TTS chunk right now or verbatim non-prompt speech within 4s
+      if (isTtsPlaying && this.activeTtsChunk) {
+        const activeNorm = this.normalize(this.activeTtsChunk);
+        if (
+          activeNorm &&
+          norm.length >= 12 &&
+          !(isConfirmationPromptText(activeNorm) && !inputIsPromptEcho) &&
+          activeNorm.includes(norm)
+        ) {
+          return { isEcho: true, reason: 'exact_short_substring', confidence: 0.95 };
+        }
+      }
+      for (const entry of this.spokenHistory) {
+        if (
+          now - entry.timestamp < 4000 &&
+          norm.length >= 12 &&
+          !(isConfirmationPromptText(entry.text) && !inputIsPromptEcho) &&
+          entry.text.includes(norm)
+        ) {
+          return { isEcho: true, reason: 'exact_short_substring', confidence: 0.95 };
+        }
+      }
+      return { isEcho: false, reason: 'short_command_shield', confidence: 0 };
+    }
+
+    const inputTokenSet = new Set(uniqueInputTokens);
     const inputBigrams = this.extractBigrams(inputTokens);
 
     // 1. Check against active TTS chunk playing right now
     if (isTtsPlaying && this.activeTtsChunk) {
       const activeNorm = this.normalize(this.activeTtsChunk);
-      if (activeNorm && norm.length >= 6 && activeNorm.includes(norm)) {
+      if (
+        activeNorm &&
+        norm.length >= 6 &&
+        !(isConfirmationPromptText(activeNorm) && !inputIsPromptEcho) &&
+        activeNorm.includes(norm)
+      ) {
         return { isEcho: true, reason: 'active_tts_chunk_match', confidence: 0.98 };
       }
     }
 
     // 2. Check spoken history entries
     for (const entry of this.spokenHistory) {
+      if (isConfirmationPromptText(entry.text) && !inputIsPromptEcho) {
+        continue;
+      }
+
       // Substring check
       if (norm.length >= 8 && entry.text.includes(norm)) {
         return { isEcho: true, reason: 'history_substring', confidence: 0.9 };
@@ -147,9 +195,9 @@ export class EchoDetector {
         }
       }
 
-      // Token overlap + Stem/Phonetic alignment
+      // Token overlap + Stem/Phonetic alignment over deduplicated tokens
       let tokenMatches = 0;
-      for (const t of inputTokens) {
+      for (const t of uniqueInputTokens) {
         if (entry.tokenSet.has(t)) {
           tokenMatches++;
         } else {
@@ -163,8 +211,8 @@ export class EchoDetector {
         }
       }
 
-      const ratio = tokenMatches / inputTokens.length;
-      const hasActionWord = inputTokens.some((t) => ACTION_WORDS.has(t));
+      const ratio = tokenMatches / uniqueInputTokens.length;
+      const hasActionWord = uniqueInputTokens.some((t) => ACTION_WORDS.has(t));
       const minMatches = isShortCommand || !hasActionWord ? 2 : 3;
       const threshold = isShortCommand ? 0.50 : (!hasActionWord ? 0.48 : 0.38);
 

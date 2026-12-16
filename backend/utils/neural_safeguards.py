@@ -125,6 +125,25 @@ TOOL_CANONICAL_MAP = {
     # Multi-Monitor Screenshots
     "capture_monitor_screenshot": "capture_monitor_screenshot",
     "monitor_screenshot": "capture_monitor_screenshot",
+    # Long-Term Memory & Recall
+    "save_memory": "remember_fact",
+    "store_memory": "remember_fact",
+    "save_fact": "remember_fact",
+    "store_fact": "remember_fact",
+    "add_memory": "remember_fact",
+    "add_fact": "remember_fact",
+    "remember": "remember_fact",
+    "search_memory": "recall_memory",
+    "search_memories": "recall_memory",
+    "get_memory": "recall_memory",
+    "query_memory": "recall_memory",
+    "retrieve_memory": "recall_memory",
+    "recall": "recall_memory",
+    "memory_search": "recall_memory",
+    "delete_memory": "forget_memory",
+    "forget_fact": "forget_memory",
+    "remove_memory": "forget_memory",
+    "forget": "forget_memory",
 }
 
 APP_CANONICAL_MAP = {
@@ -171,6 +190,98 @@ ACTION_PATTERNS = [
     (r"\bpress\s+(?:the\s+)?([a-zA-Z0-9_\-]+)\s+key\b", "press_key", lambda m: {"key": m.group(1).strip().lower()}),
     (r"\b(?:lock\s+(?:the\s+)?(?:screen|pc|workstation|computer))\b", "lock_workstation", lambda m: {}),
 ]
+
+
+def normalize_memory_tool_args(tool_name: str, raw_args: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize memory-tool argument aliases into exact MCP parameter names."""
+    args = raw_args if isinstance(raw_args, dict) else {}
+    if tool_name == "remember_fact":
+        fact_val = args.get("fact") or args.get("content") or args.get("text") or args.get("memory") or args.get("value") or ""
+        out: Dict[str, Any] = {"fact": str(fact_val).strip()} if fact_val else {}
+        if args.get("category"):
+            out["category"] = str(args["category"]).strip()
+        return out
+    if tool_name == "recall_memory":
+        q_val = args.get("query") or args.get("topic") or args.get("q") or args.get("keyword") or args.get("subject") or ""
+        out = {"query": str(q_val).strip()}
+        if args.get("limit") is not None:
+            try:
+                out["limit"] = int(args["limit"])
+            except Exception:
+                pass
+        return out
+    if tool_name == "forget_memory":
+        f_val = args.get("query") or args.get("fact") or args.get("topic") or args.get("text") or args.get("memory") or ""
+        return {"query": str(f_val).strip()} if f_val else {}
+    return args
+
+
+def extract_explicit_memory_action(user_query: str) -> Optional[Dict[str, Any]]:
+    """Extract deterministic remember_fact / recall_memory / forget_memory calls from explicit user phrasing."""
+    raw = (user_query or "").strip()
+    if not raw:
+        return None
+    # Do not hijack multi-action compound utterances ("remember my IP and open brave")
+    if re.search(
+        r"\b(?:and\s+(?:then|open|launch|close|play|search|send|write|create|take|set)|then)\b",
+        raw,
+        re.IGNORECASE,
+    ):
+        return None
+
+    q = re.sub(
+        r"^(?:(?:okay|ok|alright|hey|hi|friday|please|now|so|well|um|uh|can\s+you|could\s+you)[\s,]+)+",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
+    q_low = q.lower()
+
+    # 1. Explicit forget ("forget that...", "forget my...", "delete memory about...")
+    forget_patterns = (
+        r"^(?:forget|erase|delete|remove|clear)\s+(?:the\s+)?(?:fact|memory|memories)\s+(?:about|of|matching|that)\s+(.+)$",
+        r"^forget\s+(?:what\s+i\s+(?:said|told\s+you)\s+about\s+|that\s+)?(.+)$",
+    )
+    for pat in forget_patterns:
+        m = re.match(pat, q, re.IGNORECASE)
+        if m:
+            target = m.group(1).strip(" .!?\"'")
+            if target and target.lower() not in ("it", "that", "this", "everything"):
+                return {"tool": "forget_memory", "args": {"query": target}}
+
+    # 2. Explicit remember fact ("remember that...", "remember my...", "save to memory that...")
+    # Never catch task reminders ("remember to call mom") or behavioral rules ("remember always to...")
+    if not re.match(r"^(?:don'?t\s+forget|remember)\s+to\b", q_low):
+        remember_patterns = (
+            r"^(?:remember|note\s+down|keep\s+in\s+mind|don'?t\s+forget)\s+(?:that\s+)?(.+)$",
+            r"^(?:save|store|add)\s+(?:this\s+)?(?:to|in)\s+(?:your\s+|my\s+)?memory(?:\s+that)?\s*:?\s*(.+)$",
+        )
+        for pat in remember_patterns:
+            m = re.match(pat, q, re.IGNORECASE)
+            if m:
+                fact = m.group(1).strip(" .!?\"'")
+                # Ensure "remember my/i/the/that ..." is declarative, not a question ("remember what/when/how...")
+                if fact and not re.match(r"^(?:what|when|where|who|why|how|if|whether|about)\b", fact, re.IGNORECASE):
+                    if re.match(r"^(?:my|i|i'm|i\s+am|our|the|this|that|there|we|he|she|it|[a-z0-9_]+\s+is)\b", fact, re.IGNORECASE) or "that " in q_low[:16] or "memory" in q_low[:28]:
+                        return {"tool": "remember_fact", "args": {"fact": fact}}
+
+    # 3. Explicit long-term recall ("what do you remember about X", "do you remember my X", "did I tell you about X")
+    if re.match(r"^(?:what\s+do\s+you\s+(?:know|remember)\s+about\s+me|list\s+(?:my\s+|all\s+)?memories)\s*\??$", q_low):
+        return {"tool": "recall_memory", "args": {"query": "about me"}}
+
+    recall_patterns = (
+        r"^(?:what\s+do\s+you\s+remember|what\s+can\s+you\s+remember|do\s+you\s+remember)(?:\s+(?:about|for|of))?\s*(.+)$",
+        r"^(?:what\s+did\s+i|did\s+i(?:\s+ever)?)\s+(?:tell\s+you|say|mention)\s+(?:about\s+)(.+)$",
+        r"^(?:recall|retrieve|check|search)\s+(?:(?:in|from)\s+)?(?:your\s+|my\s+)?(?:memor(?:y|ies)|saved\s+facts?)\s*(?:about|for|of|matching)?\s*(.*)$",
+        r"^recall\s+(?:what\s+i\s+(?:said|told\s+you)\s+about\s+|about\s+)?(.+)$",
+    )
+    for pat in recall_patterns:
+        m = re.match(pat, q, re.IGNORECASE)
+        if m:
+            topic = (m.group(1) or "").strip(" .!?\"'")
+            return {"tool": "recall_memory", "args": {"query": topic}}
+
+    return None
 
 
 # =============================================================================
@@ -272,6 +383,8 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
 
         if clean_tool == "type_text" and "content" in args and "text" not in args:
             args["text"] = args["content"]
+        elif clean_tool in ("remember_fact", "recall_memory", "forget_memory"):
+            args = normalize_memory_tool_args(clean_tool, args)
 
         # Media Key Disambiguation vs Audio Volume Muting
         q_low = user_query.lower()
@@ -357,8 +470,12 @@ def apply_safeguards(raw_calls: Optional[List[Dict[str, Any]]], user_query: str)
                     c["tool"] = "close_app"
                     c["args"] = {"name": "task manager"}
 
-    # Safeguard 3: Action-over-Chitchat Precedence Check
-    # If the model ONLY output chat_response, but the prompt clearly contains an imperative command:
+    # Safeguard 3: Explicit Memory or Action-over-Chitchat Precedence Check
+    # If the model output nothing or ONLY chat_response, recover explicit memory or imperative commands:
+    if not safeguarded_calls or (len(safeguarded_calls) == 1 and safeguarded_calls[0]["tool"] == "chat_response"):
+        mem_action = extract_explicit_memory_action(user_query)
+        if mem_action:
+            return [mem_action]
     if len(safeguarded_calls) == 1 and safeguarded_calls[0]["tool"] == "chat_response":
         q_lower = user_query.lower()
         extracted_actions = []

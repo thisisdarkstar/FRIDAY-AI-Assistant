@@ -308,7 +308,7 @@ class VoicePipelineEngine:
                     no_sp = getattr(seg, "no_speech_prob", 0.0) or 0.0
                     avg_lp = getattr(seg, "avg_logprob", 0.0) or 0.0
                     max_no_speech = max(max_no_speech, no_sp)
-                    if no_sp > 0.6 or avg_lp < -1.0:
+                    if no_sp > 0.6 or avg_lp < -0.85:
                         continue
                     txt = (seg.text or "").strip()
                     if txt:

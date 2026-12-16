@@ -185,6 +185,7 @@ class FridayAgentCore:
         self._last_good_provider: Optional[ModelSnapshot] = None
         self._failed_providers: Dict[str, float] = {}
         self._last_executed_action: Optional[Dict[str, Any]] = None
+        self._last_pending_action: Optional[Dict[str, Any]] = None
         self._last_turn_summary: Optional[Dict[str, Any]] = None
         self._reasoning_api_cooldown_until: float = 0.0
         if hasattr(self, "model_name") and self.model_name:
@@ -318,6 +319,7 @@ class FridayAgentCore:
             "set_brightness", "change_brightness",
             "get_battery_status", "get_system_info", "get_detailed_hardware_stats",
             "take_screenshot", "create_timer", "take_note",
+            "remember_fact", "recall_memory", "forget_memory",
             "press_shortcut", "type_text", "click_mouse",
             "send_whatsapp_message", "send_telegram_message", "compose_email",
             "create_directory", "delete_file", "copy_file", "move_file",
@@ -346,6 +348,7 @@ class FridayAgentCore:
             "set_brightness", "change_brightness", "get_volume_status",
             "get_battery_status", "get_system_info", "get_detailed_hardware_stats",
             "take_screenshot", "create_timer", "take_note",
+            "remember_fact", "recall_memory", "forget_memory",
             "press_shortcut", "type_text", "click_mouse", "press_hotkey", "press_key",
             "send_whatsapp_message", "send_telegram_message", "compose_email",
             "create_directory", "delete_file", "copy_file", "move_file",
@@ -426,6 +429,7 @@ CORE CAPABILITIES & TOOLS AVAILABLE:
     - On-Screen Visual Pointer & Annotation Overlay: `highlight_screen_region` (draws a glowing ring/box/arrow on screen), `point_at_text_on_screen` (finds on-screen text and rings it visually without clicking), `clear_screen_annotations`.
     - Second Brain (Markdown Vault): `configure_second_brain`, `search_second_brain`, `read_second_brain`, `write_second_brain` (persists notes & research; `_raw/` is read-only).
     - Core Undo, Learned Rules & Window Context: `undo_last_action` (reverses last reversible OS/file action), `add_learned_rule`, `list_learned_rules`, `remove_learned_rule`, `get_active_window_info`.
+    - Long-Term Episodic & Fact Memory: `remember_fact` (persists explicit personal facts/details across sessions), `recall_memory` (searches saved facts, learned preferences, and past conversations), `forget_memory` (removes saved facts).
 11. Coding & Git Development:
     - IDE & Execution: `open_project_in_editor` (opens folder/file in VS Code, Cursor, PyCharm, Sublime, etc.), `run_terminal_command`, `execute_python_code`.
     - Git: `git_quick_action` (one-call 'commit_all', 'pull', 'push', 'sync', 'stash', 'pop_stash', 'status'), `git_status`, `git_diff`, `git_commit`, `git_log`, `git_branch`.
@@ -505,7 +509,11 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     c["arguments"] = args
 
                 # Safeguard 1: Normalize tool aliases
-                from backend.utils.neural_safeguards import TOOL_CANONICAL_MAP, APP_CANONICAL_MAP
+                from backend.utils.neural_safeguards import (
+                    APP_CANONICAL_MAP,
+                    TOOL_CANONICAL_MAP,
+                    normalize_memory_tool_args,
+                )
                 clean_tool = TOOL_CANONICAL_MAP.get(t_name, t_name)
                 c["name"] = clean_tool
 
@@ -532,6 +540,8 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         args["level"] = max(0, min(100, lvl))
                     except Exception:
                         pass
+                elif clean_tool in ("remember_fact", "recall_memory", "forget_memory"):
+                    c["arguments"] = normalize_memory_tool_args(clean_tool, args)
             return raw_calls
 
         # 1. Native OpenAI / Ollama structured tool_calls
@@ -1209,6 +1219,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         # 0b. Tools with explicit human-friendly result messages
         direct_message_tools = {
             "calculate", "take_note", "list_notes", "search_notes", "morning_brief",
+            "remember_fact", "recall_memory", "forget_memory",
             "open_project_workspace", "create_project_workspace", "list_project_workspaces",
             "arrange_workspace_preset", "save_workspace_profile", "load_workspace_profile", "delete_workspace_profile",
             "change_brightness", "increase_brightness", "decrease_brightness",
@@ -1340,8 +1351,22 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             logger.info(f"[Privacy] Redacted {red_count} sensitive item(s) before cloud reasoning call.")
         prompt = safe_prompt
 
+        sys_reason = "You are FRIDAY, an advanced AI assistant. Provide a helpful, clear, and concise answer to the user."
+        try:
+            fact_hits = memory_store.search_memories(prompt, limit=4)
+            if fact_hits:
+                safe_facts = []
+                for fh in fact_hits[:4]:
+                    txt, _ = redact_sensitive_data(str(fh.get("content") or ""))
+                    if txt.strip():
+                        safe_facts.append(f"- {txt.strip()}")
+                if safe_facts:
+                    sys_reason += "\n\nSAVED USER FACTS:\n" + "\n".join(safe_facts)
+        except Exception:
+            pass
+
         reason_messages = [
-            {"role": "system", "content": "You are FRIDAY, an advanced AI assistant. Provide a helpful, clear, and concise answer to the user."}
+            {"role": "system", "content": sys_reason}
         ]
         if history_messages:
             for m in history_messages[-4:]:
@@ -1449,6 +1474,8 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         "write_file",
         "edit_file",
         "remember_fact",
+        "recall_memory",
+        "forget_memory",
         "send_email",
         "send_message",
     })
@@ -1503,6 +1530,75 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
         "analyze", "compare", " and then ", "step by step", "from my notes", "in my notes",
         "find out about",
     )
+
+    @classmethod
+    def _should_escalate_memory_followup(cls, user_query: str, history_entries: List[Dict[str, str]]) -> bool:
+        """Return True when a short conversational follow-up depends on prior dialogue memory."""
+        if not history_entries:
+            return False
+        lower_q = (user_query or "").strip().lower()
+        if not lower_q:
+            return False
+        if re.search(
+            r"\b(?:earlier|before|previous|previously|prior|just\s+told|told\s+you|asked\s+you|"
+            r"i\s+said|you\s+said|what\s+did\s+(?:i|you)|what'?s\s+the\s+request|"
+            r"proceed\s+with|go\s+ahead\s+with|continue\s+with|finish\s+that|about\s+that|"
+            r"which\s+one|what\s+do\s+you\s+mean|why\s+did\s+you|that\s+message|the\s+message|"
+            r"same\s+contact|same\s+app|to\s+him|to\s+her|to\s+them)\b",
+            lower_q,
+        ):
+            return True
+        last_asst = next(
+            (str(m.get("content") or "").strip() for m in reversed(history_entries) if m.get("role") == "assistant"),
+            "",
+        )
+        if last_asst.endswith("?"):
+            # Only treat as clarification reply if not already an explicit standalone desktop action
+            if not re.match(
+                r"^(?:open|close|launch|play|pause|resume|mute|unmute|scroll|move|snap|take\s+a\s+screenshot|set\s+(?:timer|alarm|volume|brightness)|decrease|increase)\b",
+                lower_q,
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _splice_history_messages(
+        messages: List[Dict[str, Any]], history_entries: List[Dict[str, str]]
+    ) -> List[Dict[str, Any]]:
+        """Insert session history between system message and active user query if not already present."""
+        if not history_entries or len(messages) > 2:
+            return messages
+        return [messages[0]] + list(history_entries) + [messages[-1]]
+
+    @staticmethod
+    def _has_grounded_messaging_recipient(
+        tool_name: str,
+        arguments: Dict[str, Any],
+        user_query: str,
+        history_entries: List[Dict[str, str]],
+        pending_action: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Reject hallucinated recipients (e.g. 'Alice' invented on bare 'WhatsApp') not present in context."""
+        if tool_name not in ("send_whatsapp_message", "send_telegram_message", "compose_email"):
+            return True
+        recipient = str(
+            arguments.get("contact")
+            or arguments.get("recipient")
+            or arguments.get("to")
+            or arguments.get("phone_number")
+            or ""
+        ).strip().lower()
+        if not recipient:
+            return False
+        haystack = " ".join(
+            [user_query.lower()]
+            + [str(m.get("content") or "").lower() for m in (history_entries or [])]
+            + [json.dumps(pending_action or {}).lower()]
+        )
+        if recipient in haystack:
+            return True
+        tokens = [t for t in re.findall(r"[a-z0-9]+", recipient) if len(t) >= 3]
+        return bool(tokens and any(t in haystack for t in tokens))
 
     @classmethod
     def _should_escalate_complex_task(cls, user_query: str) -> bool:
@@ -1607,67 +1703,66 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             {"role": "system", "content": sys_content}
         ]
         
-        # Context Isolation: For simple GREETINGS or DesktopIntent neural router, do not inject prior task history to avoid topic contamination
-        if history is None:
-            if intent == "GREETING" or is_intent_init:
-                # DesktopIntent operates strictly on single-turn intent routing with 2-turn action-conditioning
-                # injected via effective_query below. Do not inject multi-turn conversational chat history from SQLite.
-                pass
-            else:
-                # Retrieve relevant + recent conversation context for strong episodic recall
-                raw_history = memory_store.get_relevant_context(
-                    user_query,
-                    session_id=session_id or "default",
-                    recent_limit=8,
-                    relevant_limit=3,
-                )
-                if not raw_history:
-                    raw_history = memory_store.get_recent_history(limit=8, session_id=None)
+        # Load session episodic memory (kept in history_entries; injected on reasoning/full-tool turns and memory follow-ups)
+        history_entries: List[Dict[str, str]] = []
+        if history is None and intent != "GREETING":
+            raw_history = memory_store.get_relevant_context(
+                user_query,
+                session_id=session_id or "default",
+                recent_limit=8,
+                relevant_limit=3,
+            )
+            if not raw_history:
+                raw_history = memory_store.get_recent_history(limit=8, session_id=None)
 
-                history_entries = []
-                from datetime import datetime, timezone
-                now = datetime.now(timezone.utc)
-                for r in raw_history:
-                    r_role = r.get("role")
-                    r_content = (r.get("content") or "").strip()
-                    r_time_str = r.get("timestamp")
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            for r in raw_history:
+                r_role = r.get("role")
+                r_content = (r.get("content") or "").strip()
+                r_time_str = r.get("timestamp")
 
-                    # Filter out messages from previous sessions (> 2 hours old)
-                    if r_time_str:
-                        try:
-                            r_time = datetime.fromisoformat(r_time_str)
-                            if r_time.tzinfo is None:
-                                r_time = r_time.replace(tzinfo=timezone.utc)
-                            if (now - r_time).total_seconds() > 7200:
-                                continue
-                        except Exception:
-                            pass
-
-                    if r_role in ["user", "assistant"] and r_content:
-                        # Ignore tool call markup or JSON leaked into history
-                        if r_content.startswith("<") or (r_content.startswith("{") and "name" in r_content and "arguments" in r_content):
+                # Filter out messages from previous sessions (> 2 hours old)
+                if r_time_str:
+                    try:
+                        r_time = datetime.fromisoformat(r_time_str)
+                        if r_time.tzinfo is None:
+                            r_time = r_time.replace(tzinfo=timezone.utc)
+                        if (now - r_time).total_seconds() > 7200:
                             continue
-                        # Avoid repeating current query if it was pre-logged
-                        if r_role == "user" and r_content == user_query.strip():
-                            continue
-                        history_entries.append({"role": r_role, "content": r_content})
-                messages.extend(history_entries)
-        elif history and not is_intent_init:
+                    except Exception:
+                        pass
+
+                if r_role in ["user", "assistant"] and r_content:
+                    # Ignore raw tool JSON leaked into history
+                    if r_content.startswith("<") or (r_content.startswith("{") and "name" in r_content and "arguments" in r_content):
+                        continue
+                    # Avoid repeating exact trailing current query if already logged
+                    if r_role == "user" and r_content == user_query.strip():
+                        continue
+                    history_entries.append({"role": r_role, "content": r_content})
+        elif history:
             for h in history:
                 h_role = h.get("role")
                 h_content = (h.get("content") or "").strip()
-                if h_role == "user" and h_content == user_query.strip():
-                    continue
-                messages.append({"role": h_role, "content": h_content})
+                if h_role in ["user", "assistant"] and h_content and not (h_role == "user" and h_content == user_query.strip()):
+                    history_entries.append({"role": h_role, "content": h_content})
+
+        if not is_intent_init and intent != "GREETING" and history_entries:
+            messages.extend(history_entries)
 
         # Ensure the current user query is explicitly at the end of the messages list
         effective_query = user_query.strip()
-        # 2-Turn Anaphora & Coreference Resolution Conditioning for DesktopIntent
-        if is_intent_init and self._last_executed_action and intent != "GREETING":
-            if self._is_anaphoric_query(effective_query):
-                prior_str = f"[Prior Action: {json.dumps(self._last_executed_action)}]"
-                effective_query = f"{prior_str}\n{effective_query}"
-                logger.info(f"[FridayAgentCore] Injected 2-turn context for DesktopIntent anaphora: {prior_str}")
+        # 2-Turn Anaphora & Pending Action Conditioning for DesktopIntent
+        if is_intent_init and intent != "GREETING" and (self._is_anaphoric_query(effective_query) or self._should_escalate_memory_followup(effective_query, history_entries)):
+            context_tags = []
+            if self._last_pending_action:
+                context_tags.append(f"[Pending Confirmation Action: {json.dumps(self._last_pending_action)}]")
+            if self._last_executed_action:
+                context_tags.append(f"[Prior Executed Action: {json.dumps(self._last_executed_action)}]")
+            if context_tags:
+                effective_query = f"{' '.join(context_tags)}\n{effective_query}"
+                logger.info(f"[FridayAgentCore] Injected 2-turn context for DesktopIntent anaphora: {' '.join(context_tags)}")
         elif not is_intent_init and intent != "GREETING":
             try:
                 from backend.utils.window_context import format_window_context_tag
@@ -2074,6 +2169,39 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     "terminal_verified": bool(c_res.get("success", False)),
                 }
 
+        # Fast-Path Explicit Long-Term Memory Operations (remember_fact / recall_memory / forget_memory)
+        if intent != "GREETING":
+            from backend.utils.neural_safeguards import extract_explicit_memory_action
+            _mem_act = extract_explicit_memory_action(user_query)
+            if _mem_act:
+                from backend.memory.refinement_log import record_refinement_case
+                from backend.tools.core_tools import remember_fact, recall_memory, forget_memory
+                _m_tool = _mem_act["tool"]
+                _m_args = _mem_act.get("args") or {}
+                record_refinement_case(
+                    user_query,
+                    "fast_path_rescue",
+                    expected_tool=_m_tool,
+                    model_name=snap_init.model_name,
+                    details=json.dumps(_m_args, ensure_ascii=False)[:180],
+                )
+                if _m_tool == "remember_fact":
+                    m_res = remember_fact(**_m_args)
+                elif _m_tool == "recall_memory":
+                    m_res = recall_memory(**_m_args)
+                else:
+                    m_res = forget_memory(**_m_args)
+                self._last_executed_action = {"tool": _m_tool, "args": _m_args}
+                self._last_pending_action = None
+                total_time = int((time.time() - start_time) * 1000)
+                return {
+                    "success": bool(m_res.get("success", True)),
+                    "response": m_res.get("message") or m_res.get("error") or "Done.",
+                    "tools_called": [_m_tool],
+                    "latency_ms": total_time,
+                    "terminal_verified": bool(m_res.get("success", True)),
+                }
+
         # Fast-Path Voice Switching Command Detection (Instant Zero-Latency Execution)
         voice_switch_match = re.match(
             r'^(?:please\s+)?(?:change|switch|set|use)\s+(?:the\s+|your\s+|assistant\s+)?(?:tts\s+)?voice\s+(?:to\s+)?(.+)$',
@@ -2268,6 +2396,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
         if is_desktop_intent and (
             self._should_escalate_complex_task(user_query)
+            or self._should_escalate_memory_followup(user_query, history_entries)
             or any(s.escalate for s in matched_skills)
         ):
             snap = self._escalate_tool_snapshot(snap)
@@ -2275,8 +2404,9 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             max_turns = 5
             if messages and messages[0].get("role") == "system":
                 messages[0]["content"] = self._build_system_prompt()
+            messages = self._splice_history_messages(messages, history_entries)
             logger.info(
-                f"[FridayAgentCore] Escalated complex multi-step query to {snap.provider}:{snap.model_name} (max_turns={max_turns})"
+                f"[FridayAgentCore] Escalated complex/contextual query to {snap.provider}:{snap.model_name} (max_turns={max_turns}, history_msgs={len(history_entries)})"
             )
 
         if not is_desktop_intent and matched_skills and messages and messages[0].get("role") == "system":
@@ -2287,6 +2417,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
         try:
             last_task_res: Optional[Dict[str, Any]] = None
+            standby_requested = False
 
             for turn in range(max_turns):
                 turn_start = time.time()
@@ -2345,7 +2476,9 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                             logger.info(
                                 f"[FridayAgentCore] Empty/generic chat_response for non-greeting query '{user_query}'; delegating to reasoning model."
                             )
-                            ans_reason = await self._execute_reasoning_model(user_query, messages)
+                            ans_reason = await self._execute_reasoning_model(
+                                user_query, self._splice_history_messages(messages, history_entries)
+                            )
                             total_time = int((time.time() - start_time) * 1000)
                             return {
                                 "success": True,
@@ -2381,7 +2514,9 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 if delegate_call:
                     reason_prompt = delegate_call.get("arguments", {}).get("prompt") or user_query
                     logger.info(f"[FridayAgentCore] Delegating reasoning to reasoning model: '{reason_prompt}'")
-                    ans_reason = await self._execute_reasoning_model(reason_prompt, messages)
+                    ans_reason = await self._execute_reasoning_model(
+                        reason_prompt, self._splice_history_messages(messages, history_entries)
+                    )
                     total_time = int((time.time() - start_time) * 1000)
                     return {
                         "success": True,
@@ -2423,11 +2558,29 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     return {
                         "success": True,
                         "response": final_text or "Done.",
-                        "tools_called": list(dict.fromkeys(executed_tools)),
+                        "tools_called": list(dict.fromkeys(executed_tools + (["standby"] if standby_requested else []))),
+                        "action": "standby" if standby_requested else None,
                         "latency_ms": total_time,
                         "terminal_verified": True,
                         "task_id": last_task_res.get("task_id") if last_task_res else None,
                     }
+
+                # Handle v11 router 'standby' action natively (standalone or trailing after another tool)
+                has_standby = any(tc.get("name") == "standby" for tc in extracted_calls)
+                non_standby_calls = [tc for tc in extracted_calls if tc.get("name") != "standby"]
+                if has_standby:
+                    standby_requested = True
+                    if not non_standby_calls:
+                        total_time = int((time.time() - start_time) * 1000)
+                        logger.info(f"=== NEURAL STANDBY ACTIVATED ({total_time}ms) ===")
+                        return {
+                            "success": True,
+                            "action": "standby",
+                            "response": "Going on standby. Say 'Hey Friday' whenever you need me.",
+                            "tools_called": list(dict.fromkeys(executed_tools + ["standby"])),
+                            "latency_ms": total_time,
+                            "terminal_verified": True,
+                        }
 
                 # Tool Calls Proposed: Convert proposal to TaskPlan and route through TaskController (Item 1.1)
                 from backend.agent.planner import task_planner
@@ -2435,12 +2588,12 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
                 # Filter out hallucinated tools not registered in tool bridge (delegate to reasoning model)
                 registered_calls = [
-                    tc for tc in extracted_calls
+                    tc for tc in non_standby_calls
                     if tc.get("name") in self.tool_bridge.tools
                 ]
 
                 if not registered_calls:
-                    proposed_names = [tc.get("name") for tc in extracted_calls]
+                    proposed_names = [tc.get("name") for tc in non_standby_calls]
                     from backend.memory.refinement_log import record_refinement_case
                     record_refinement_case(
                         user_query,
@@ -2449,7 +2602,9 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         model_name=snap.model_name,
                     )
                     logger.info(f"[FridayAgentCore] Proposed tool(s) {proposed_names} not in catalog. Delegating to reasoning model...")
-                    ans_reason = await self._execute_reasoning_model(user_query, messages)
+                    ans_reason = await self._execute_reasoning_model(
+                        user_query, self._splice_history_messages(messages, history_entries)
+                    )
                     total_time = int((time.time() - start_time) * 1000)
                     return {
                         "success": True,
@@ -2458,6 +2613,24 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                         "latency_ms": total_time,
                         "terminal_verified": True
                     }
+
+                # Guard against hallucinated messaging recipients (e.g. "Alice" when user only said "WhatsApp")
+                for tc in registered_calls:
+                    if not self._has_grounded_messaging_recipient(
+                        tc.get("name") or "",
+                        tc.get("arguments") or {},
+                        user_query,
+                        history_entries,
+                        self._last_pending_action,
+                    ):
+                        total_time = int((time.time() - start_time) * 1000)
+                        return {
+                            "success": True,
+                            "response": "Who would you like to message, and what should I say?",
+                            "tools_called": ["clarification_required"],
+                            "latency_ms": total_time,
+                            "terminal_verified": True,
+                        }
 
                 # Check repeated tool calls circuit breaker (Item 1.6)
                 new_calls = []
@@ -2496,6 +2669,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
 
                 # Handle confirmation gate
                 if task_res.get("requires_confirmation"):
+                    self._last_pending_action = dict(task_res.get("pending_confirmation") or {})
                     total_time = int((time.time() - start_time) * 1000)
                     prompt_text = task_res.get("pending_confirmation", {}).get(
                         "prompt", f"This action requires your confirmation before I proceed."
@@ -2542,6 +2716,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 if new_calls:
                     c = new_calls[-1]
                     self._last_executed_action = {"tool": c.get("name"), "args": c.get("arguments", {})}
+                    self._last_pending_action = None
                     if turn == 0 and self._is_cacheable_command(user_query, new_calls, task_res):
                         memory_store.save_cached_command(user_query, new_calls)
 
@@ -2549,18 +2724,23 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                 # Synthesize verified final confirmation text immediately with 0ms LLM overhead!
                 if is_desktop_intent:
                     ans_text = self._synthesize_autonomous_response(user_query, task_res)
+                    if standby_requested and "stand" not in ans_text.lower():
+                        ans_text = f"{ans_text.rstrip('.!?')}. Going on standby."
                     total_time = int((time.time() - start_time) * 1000)
                     logger.info(f"=== NEURAL AGENT RUN COMPLETE ({total_time}ms | Tools: {executed_tools}) ===")
                     logger.info(f"Agent Response: '{ans_text}'")
-                    return {
+                    ret_payload: Dict[str, Any] = {
                         "success": True,
                         "response": ans_text,
-                        "tools_called": list(dict.fromkeys(executed_tools)),
+                        "tools_called": list(dict.fromkeys(executed_tools + (["standby"] if standby_requested else []))),
                         "latency_ms": total_time,
                         "terminal_verified": True,
                         "task_id": task_res.get("task_id"),
                         "recovery_history": task_res.get("recovery_history", []),
                     }
+                    if standby_requested:
+                        ret_payload["action"] = "standby"
+                    return ret_payload
 
                 # Normalize assistant message into history
                 assistant_dict: Dict[str, Any] = {

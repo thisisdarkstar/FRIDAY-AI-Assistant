@@ -718,7 +718,7 @@ export class VoiceSessionController {
         }
 
         const activeThreshold = this.session.ttsPlaying ? TTS_RMS_THRESHOLD : BASE_RMS_THRESHOLD;
-        const silenceMs = this.session.ttsPlaying ? 380 : this.isAwake ? 450 : 420;
+        const silenceMs = this.session.ttsPlaying ? 380 : this.isAwake ? 720 : 420;
 
         // 2. Continuous Hands-Free Mode: Duration-accurate RMS speech detection with pre-roll
         if (level > activeThreshold) {
