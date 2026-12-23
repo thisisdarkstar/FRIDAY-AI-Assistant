@@ -1,6 +1,6 @@
 """
 FRIDAY Self-Critique & Correction Gate
-Detects natural user corrections at 0ms cost, records them to v10_refinement_log.jsonl,
+Detects natural user corrections at 0ms cost, records them to v11_refinement_log.jsonl,
 and distills a behavioral lesson into Learned Rules in the background.
 """
 
@@ -60,7 +60,7 @@ async def process_user_correction_bg(
     prior_response: str = "",
     prior_tool: Optional[str] = None,
 ) -> None:
-    """Record correction to v10_refinement_log and distill a concise Learned Rule in background."""
+    """Record correction to v11_refinement_log and distill a concise Learned Rule in background."""
     try:
         if prior_query:
             record_refinement_case(

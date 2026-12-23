@@ -11,7 +11,8 @@ interface CapsuleBarProps {
   latestReply?: string;
   isPopupOpen: boolean;
   currentVoice?: string;
-  onCycleVoice?: () => void;
+  isVoicePickerOpen?: boolean;
+  onToggleVoicePicker?: () => void;
   onToggleMic: () => void;
   onPttHold: () => void;
   onPttRelease: () => void;
@@ -43,7 +44,8 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
   latestReply = '',
   isPopupOpen,
   currentVoice,
-  onCycleVoice,
+  isVoicePickerOpen = false,
+  onToggleVoicePicker,
   onToggleMic,
   onPttHold,
   onPttRelease,
@@ -205,16 +207,20 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
           </button>
         )}
 
-        {onCycleVoice && (
+        {onToggleVoicePicker && (
           <button
             type="button"
-            onClick={onCycleVoice}
-            title={`Switch voice (current: ${
+            onClick={onToggleVoicePicker}
+            title={`Select voice (current: ${
               (currentVoice || 'en-GB-SoniaNeural')
                 .replace(/^en-[A-Z]{2}-/, '')
                 .replace(/MultilingualNeural|ExpressiveNeural|Neural/, '')
             })`}
-            className="p-2 rounded-full bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-emerald-300 hover:border-emerald-500/50 transition-colors"
+            className={`p-2 rounded-full border transition-colors ${
+              isVoicePickerOpen
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                : 'bg-slate-900/90 border-slate-700 text-slate-300 hover:text-emerald-300 hover:border-emerald-500/50'
+            }`}
           >
             <Volume2 className="w-3.5 h-3.5" />
           </button>

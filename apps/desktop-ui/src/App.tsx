@@ -4,6 +4,7 @@ import { CapsuleBar } from './components/CapsuleBar';
 import { ChatDrawer } from './components/ChatDrawer';
 import { QuickActions } from './components/QuickActions';
 import { ModelSelector } from './components/ModelSelector';
+import { VoiceSelector } from './components/VoiceSelector';
 import { ConfirmActionModal, PendingConfirmation } from './components/ConfirmActionModal';
 import { ErrorToast } from './components/ErrorToast';
 import { GuideOverlay } from './components/GuideOverlay';
@@ -28,6 +29,7 @@ export const App: React.FC = () => {
   pendingRegionRef.current = pendingRegion;
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isDailySettingsOpen, setIsDailySettingsOpen] = useState(false);
+  const [isVoicePickerOpen, setIsVoicePickerOpen] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<{ category: string; preview: string; content: string } | null>(null);
   const [isStandby, setIsStandby] = useState(false);
   const [capsuleReply, setCapsuleReply] = useState<string>('');
@@ -76,21 +78,14 @@ export const App: React.FC = () => {
     [setCurrentVoice]
   );
 
-  const handleCycleVoice = useCallback(() => {
-    const quickVoices = [
-      'en-GB-SoniaNeural',
-      'en-US-AvaMultilingualNeural',
-      'en-US-AndrewMultilingualNeural',
-      'en-US-AriaNeural',
-      'en-IN-NeerjaExpressiveNeural',
-      'en-IN-PrabhatNeural',
-      'en-GB-RyanNeural',
-    ];
-    const idx = quickVoices.indexOf(currentVoice);
-    const nextVoice = quickVoices[(idx + 1) % quickVoices.length];
-    selectVoice(nextVoice);
-    localStorage.setItem('friday_selected_voice', nextVoice);
-  }, [currentVoice, selectVoice]);
+  const handleToggleVoicePicker = useCallback(() => {
+    if (uiMode === 'capsule') {
+      setUiMode('popup');
+      setIsVoicePickerOpen(true);
+      return;
+    }
+    setIsVoicePickerOpen((open) => !open);
+  }, [uiMode]);
 
   const [isVoiceActive, setIsVoiceActive] = useState<boolean>(() => {
     try {
@@ -686,6 +681,19 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {uiMode === 'popup' && isVoicePickerOpen && (
+          <div className="relative w-[424px] flex justify-end pr-2 z-50">
+            <VoiceSelector
+              currentVoice={currentVoice}
+              onSelectVoice={handleVoiceSwitched}
+              defaultOpen
+              placement="up"
+              hideTrigger
+              onClose={() => setIsVoicePickerOpen(false)}
+            />
+          </div>
+        )}
+
         <CapsuleBar
           state={state}
           isVoiceActive={isVoiceActive}
@@ -695,7 +703,8 @@ export const App: React.FC = () => {
           latestReply={capsuleReply}
           isPopupOpen={uiMode === 'popup'}
           currentVoice={currentVoice}
-          onCycleVoice={handleCycleVoice}
+          isVoicePickerOpen={isVoicePickerOpen}
+          onToggleVoicePicker={handleToggleVoicePicker}
           onToggleMic={toggleMicrophone}
           onPttHold={pttHold}
           onPttRelease={pttRelease}

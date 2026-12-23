@@ -14,6 +14,10 @@ export interface VoiceOption {
 interface VoiceSelectorProps {
   currentVoice?: string;
   onSelectVoice?: (voiceId: string) => void;
+  defaultOpen?: boolean;
+  placement?: 'down' | 'up';
+  hideTrigger?: boolean;
+  onClose?: () => void;
 }
 
 const getApiBase = (): string => {
@@ -28,8 +32,12 @@ const getApiBase = (): string => {
 export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
   currentVoice,
   onSelectVoice,
+  defaultOpen = false,
+  placement = 'down',
+  hideTrigger = false,
+  onClose,
 }) => {
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [activeVoice, setActiveVoice] = useState<string>(
     () => currentVoice || localStorage.getItem('friday_selected_voice') || 'en-US-AriaNeural'
@@ -64,11 +72,12 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setIsOpen(false);
+        onClose?.();
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [onClose]);
 
   const handleVoiceSwitch = async (voiceId: string) => {
     try {
@@ -79,6 +88,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
       }
       await apiPost('/api/tts/voice/switch', { voice_id: voiceId });
       setIsOpen(false);
+      onClose?.();
     } catch (err) {
       console.error('Error switching voice:', err);
     }
@@ -98,6 +108,7 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
   return (
     <div className="relative font-mono select-none" ref={dropdownRef}>
       {/* Trigger Button */}
+      {!hideTrigger && (
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
@@ -116,10 +127,15 @@ export const VoiceSelector: React.FC<VoiceSelectorProps> = ({
           }`}
         />
       </button>
+      )}
 
       {/* Floating Dropdown Menu */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 rounded-2xl bg-slate-950/95 border border-emerald-500/30 shadow-2xl backdrop-blur-2xl p-2.5 z-50 animate-in fade-in zoom-in-95 duration-150 text-xs">
+        <div
+          className={`absolute right-0 ${
+            placement === 'up' ? 'bottom-full mb-2' : 'mt-2'
+          } w-80 rounded-2xl bg-slate-950/95 border border-emerald-500/30 shadow-2xl backdrop-blur-2xl p-2.5 z-50 animate-in fade-in zoom-in-95 duration-150 text-xs`}
+        >
           {/* Header */}
           <div className="px-2 py-1 text-[10px] font-bold tracking-widest text-slate-400 uppercase border-b border-slate-800/80 mb-2 flex items-center justify-between">
             <div className="flex items-center gap-1.5">
