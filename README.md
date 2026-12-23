@@ -30,7 +30,7 @@
 
 ## ⚡ Overview
 
-**FRIDAY AI 2.0** is a local-first autonomous Windows desktop assistant combining a **frameless floating Electron Capsule & Minimal Popup UI**, an **ultra-low-latency 16kHz AudioWorklet + `faster-whisper` (`small.en`) voice pipeline**, **natural sentence-streaming Edge-TTS / Kokoro-82M speech**, and **`friday:v10-definitive`** neural routing across **233 MCP tools**.
+**FRIDAY AI 2.0** is a local-first autonomous Windows desktop assistant combining a **frameless floating Electron Capsule & Minimal Popup UI**, an **ultra-low-latency 16kHz AudioWorklet + `faster-whisper` (`small.en`) voice pipeline**, **session-locked sentence-streaming Edge-TTS / Kokoro-82M speech**, and **`friday:v11-omni`** neural routing across **248+ MCP tools**.
 
 <div align="center">
 
@@ -46,10 +46,10 @@
 
 ### 💊 1. Floating Electron Capsule, Minimal Popup & Tray Control
 - **Compact Floating Capsule (`368 × 88` px)**: Frameless, transparent, always-on-top pill anchored at bottom-center with a live audio-reactive orb & 5-bar waveform (`idle`, `listening`, `thinking`, `speaking`), leaving the rest of your desktop 100% clickable.
-- **Minimal Popup (`440 × 580` px) & Full HUD**: Click the orb/chevron or press **`Ctrl+Shift+F`** to expand chat history, text input, active timers, model selector, and 1-click workstation preset pills (`Coding`, `Research`, `Focus`, `D:\Projects`).
+- **Minimal Popup (`440 × 580` px) & Full HUD**: Click the orb/chevron or press **`Ctrl+Alt+F`** to expand chat history, text input, active timers, model selector, and 1-click workstation preset pills (`Coding`, `Research`, `Focus`, `D:\Projects`).
 - **Native Launcher & System Tray**:
   - Launch silently with **`FRIDAY.exe`** (or from the Windows Start Menu) with zero console/PowerShell windows.
-  - System tray menu for **Show / Hide Capsule**, **Toggle Popup (`Ctrl+Shift+F`)**, **Toggle Voice (`Ctrl+Shift+Space`)**, **Reload UI**, and **Quit FRIDAY** (cleanly stops both Electron and the Python backend).
+  - System tray menu for **Emergency Stop (`Ctrl+Shift+Esc`)**, **Show / Hide Capsule (`Ctrl+Alt+S`)**, **Toggle Popup (`Ctrl+Alt+F`)**, **Toggle Voice (`Ctrl+Alt+Space`)**, **Region-to-Ask (`Ctrl+Alt+A`)**, **Reload UI**, and **Quit FRIDAY** (cleanly stops both Electron and the Python backend).
 
 ### 🎙️ 2. Ultra-Low-Latency Voice Pipeline & Standby Wake Word
 - **Zero-Transcoding Audio Capture (`PcmAudioWorklet.ts`)**: Streams 16kHz mono Int16 PCM directly on the Web Audio thread with a **3-frame pre-roll buffer (~350ms)** so opening syllables (`"Fri-day"`) are never clipped, packaged into an in-memory 44-byte RIFF WAV (`< 0.1ms`, zero `ffmpeg` subprocesses).
@@ -66,7 +66,7 @@
   - `"list projects"` — lists all projects in `D:\Projects`.
 - **Layout Presets & Saved Profiles**: `arrange_workspace_preset` (`coding`, `research`, `dual_screen_coding`, `focus`), plus `save_workspace_profile`, `load_workspace_profile`, `list_workspace_profiles`, and `delete_workspace_profile`.
 
-### 🛠️ 4. 233 MCP Tools (100% Aligned with `friday:v10-definitive`)
+### 🛠️ 4. 248+ MCP Tools (Aligned with `friday:v11-omni`)
 - **Productivity & Scheduling**: `calculate` (AST math & percentages), `take_note`, `list_notes`, `search_notes`, `set_timer`, `cancel_timer`, `pause_timer`, `resume_timer`, `set_alarm`, `cancel_alarm`, `set_reminder`.
 - **System, Display & Power**: `set_volume`, `change_volume`, `mute_audio`, `set_brightness`, `change_brightness`, `increase_brightness`, `decrease_brightness`, `toggle_night_light`, `toggle_wifi`, `toggle_bluetooth`, `set_system_theme`, `minimize_all_windows`, `restore_all_windows`, `lock_workstation`, and **confirmation-gated** `shutdown_system`, `restart_system`, `sleep_system`, `hibernate_system`.
 - **GUI & Semantic UIA**: `type_text` (atomic clipboard paste for corruption-free Windows 11 Notepad entry + automatic `Ctrl+N` new tab), `press_shortcut` (`select_all`, `copy`, `paste`, `cut`, `save`, `undo`, `redo`, etc.), `click_mouse`, `scroll_screen`, `click_ui_element_by_name`, `click_text_on_screen` (OCR).
@@ -80,7 +80,7 @@
 - **Windows 10 / 11**
 - **Python 3.10+**
 - **Node.js 18+** (for Electron & React UI)
-- **[Ollama](https://ollama.com/)** (`friday:v10-definitive` / `friday:latest` — auto-started on launch if not running)
+- **[Ollama](https://ollama.com/)** (`friday:v11-omni` / `friday:latest` — auto-started on launch if not running)
 
 ### 2. Installation
 ```powershell
