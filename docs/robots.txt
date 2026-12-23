@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://thisisdarkstar.github.io/FRIDAY-AI-Assistant/sitemap.xml
