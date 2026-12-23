@@ -49,17 +49,29 @@ def check_imports() -> List[Dict[str, str]]:
 
 def check_tesseract() -> Dict[str, str]:
     tess = shutil.which("tesseract")
+    if not tess and platform.system() == "Windows":
+        for candidate in (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe"),
+            os.path.expandvars(r"%LOCALAPPDATA%\Tesseract-OCR\tesseract.exe"),
+        ):
+            if os.path.isfile(candidate):
+                tess = candidate
+                break
     if not tess:
-        return _row("tesseract", "Tesseract OCR", "WARN", "not found on PATH", "Install Tesseract OCR and add it to PATH.")
+        return _row("tesseract", "Tesseract OCR", "WARN", "not found on PATH or standard install paths", "Install Tesseract OCR and add it to PATH.")
     try:
         proc = subprocess.run([tess, "--list-langs"], capture_output=True, text=True, timeout=4)
         langs = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and not ln.startswith("List of available")]
         has_eng = "eng" in langs
+        src = "PATH" if shutil.which("tesseract") else tess
+        detail = f"langs: {', '.join(langs[:6])} ({src})" if langs else f"installed ({src})"
         return _row(
             "tesseract",
             "Tesseract OCR",
             "OK" if has_eng else "WARN",
-            f"langs: {', '.join(langs[:6])}" if langs else "installed",
+            detail,
             "" if has_eng else "Install the English ('eng') traineddata pack.",
         )
     except Exception as e:
