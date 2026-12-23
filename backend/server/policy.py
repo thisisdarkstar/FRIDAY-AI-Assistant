@@ -55,8 +55,24 @@ class SafetyPolicyEngine:
         "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe"
     }
 
+    SAFE_NAVIGATION_KEYS = {
+        "tab", "shift+tab", "escape", "esc",
+        "left", "right", "up", "down",
+        "home", "end", "pageup", "pagedown",
+        "ctrl+tab", "ctrl+shift+tab",
+    }
+
+    MESSAGING_COMPOSER_WINDOWS = (
+        "whatsapp", "telegram", "slack", "discord", "signal", "messages", "outlook", "gmail",
+    )
+
     def __init__(self, workspace_root: Optional[str] = None):
         self.workspace_root = os.path.abspath(workspace_root or os.getcwd()).lower()
+
+    def is_safe_navigation_key(self, key: str) -> bool:
+        """True if `key` is a non-destructive navigation shortcut (mirrors Opensky's safeKey allowlist)."""
+        norm = str(key or "").strip().lower().replace(" ", "")
+        return norm in self.SAFE_NAVIGATION_KEYS
 
     def is_protected_directory(self, path: str) -> bool:
         """Check if path falls under protected Windows system directories or drive roots."""

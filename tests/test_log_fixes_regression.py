@@ -458,11 +458,17 @@ def test_memory_safeguards_and_agent_routing_without_dirtying_logs():
 
 
 def test_v11_standby_action_and_compound_standby():
+    from backend.agent import core as core_mod
     from backend.agent.task_controller import task_controller
     from backend.server.websocket_manager import ws_manager
     from backend.voice.kokoro_tts import kokoro_tts
 
     agent = FridayAgentCore()
+    fake_mem_core = MagicMock()
+    fake_mem_core.normalize_command_query.side_effect = lambda q: (q or "").strip().lower().rstrip(".!?")
+    fake_mem_core.get_cached_command.return_value = None
+    fake_mem_core.get_relevant_context.return_value = []
+    fake_mem_core.get_recent_history.return_value = []
 
     async def fake_standby_completion(snapshot=None, **kwargs):
         msg = MagicMock()
@@ -474,14 +480,15 @@ def test_v11_standby_action_and_compound_standby():
         resp.choices = [choice]
         return resp
 
-    with patch.object(agent, "_is_neural_intent_model", return_value=True), \
+    with patch.object(core_mod, "memory_store", fake_mem_core), \
+         patch.object(agent, "_is_neural_intent_model", return_value=True), \
          patch.object(agent, "_create_chat_completion", side_effect=fake_standby_completion):
         res_single = asyncio.run(agent.run_step("mute your mic and pause listening"))
     assert res_single["success"] is True
     assert res_single["action"] == "standby"
     assert res_single["tools_called"] == ["standby"]
 
-    # Compound tool + trailing standby from v11-omni executes primary tool AND enters standby
+    # Compound tool + trailing standby from v11-omni executes primary tool AND enters standby (and is NOT cached without standby)
     async def fake_compound_standby(snapshot=None, **kwargs):
         msg = MagicMock()
         msg.content = '[{"tool":"media_play_pause","args":{}},{"tool":"standby","args":{}}]'
@@ -493,16 +500,17 @@ def test_v11_standby_action_and_compound_standby():
         return resp
 
     mock_exec = AsyncMock(return_value={"success": True, "executed_actions": ["media_play_pause"], "task_id": "t_sb"})
-    with patch.object(agent, "_is_neural_intent_model", return_value=True), \
+    with patch.object(core_mod, "memory_store", fake_mem_core), \
+         patch.object(agent, "_is_neural_intent_model", return_value=True), \
          patch.object(agent, "_create_chat_completion", side_effect=fake_compound_standby), \
          patch.object(task_controller, "execute_task", mock_exec):
         res_comp = asyncio.run(agent.run_step("pause playback then rest"))
     assert res_comp["success"] is True
     assert res_comp["action"] == "standby"
     assert "media_play_pause" in res_comp["tools_called"] and "standby" in res_comp["tools_called"]
+    fake_mem_core.save_cached_command.assert_not_called()
 
     # VoiceSessionManager locks standby mode when core returns action='standby'
-    from backend.voice import session as sess_mod
     mgr = VoiceSessionManager()
     mgr._standby_mode = False
     mgr._last_wake_time = 9999999999.0
@@ -510,7 +518,7 @@ def test_v11_standby_action_and_compound_standby():
     with patch.object(FridayAgentCore, "run_step", AsyncMock(return_value={
         "success": True, "action": "standby", "response": "Going on standby.", "tools_called": ["standby"]
     })), \
-         patch.object(sess_mod, "memory_store", fake_mem), \
+         patch("backend.memory.store.memory_store", fake_mem), \
          patch.object(ws_manager, "broadcast", AsyncMock()), \
          patch.object(kokoro_tts, "speak_stream_async", AsyncMock()):
         s_res = asyncio.run(mgr.handle_user_utterance("drop to standby", speak=False, source="voice"))

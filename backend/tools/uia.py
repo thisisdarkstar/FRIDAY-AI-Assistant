@@ -229,8 +229,9 @@ def click_ui_element_by_name(
                 return {
                     "success": True,
                     "provider": "probe_click",
-                    "message": f"Clicked UI element '{clean_name}' at ({cx}, {cy})",
-                    "element_name": clean_name
+                    "message": f"Clicked '{clean_name}'.",
+                    "element_name": clean_name,
+                    "coordinates": [cx, cy],
                 }
     except Exception as probe_click_err:
         logger.debug(f"[UIA] Probe click fallback: {probe_click_err}")
@@ -383,5 +384,32 @@ def register_uia_tools(bridge: Any) -> None:
         description="Get information about the control that currently holds system keyboard focus",
         input_schema={"type": "object", "properties": {}},
         handler=get_focused_ui_control,
+        server_name="uia"
+    )
+    from backend.tools.som import show_numbered_controls, click_control_number
+    bridge.register_manual_tool(
+        name="show_numbered_controls",
+        description="Overlay Set-of-Mark numbered badges (1..48) on interactive controls in the active window for accurate visual grounding.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "max_controls": {"type": "integer", "description": "Maximum number of controls to label (default 48)"},
+                "duration_ms": {"type": "integer", "description": "Overlay display duration in milliseconds (default 8000)"},
+            },
+        },
+        handler=show_numbered_controls,
+        server_name="uia"
+    )
+    bridge.register_manual_tool(
+        name="click_control_number",
+        description="Click a control by its Set-of-Mark tag number from show_numbered_controls after verifying the active window did not change.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "tag": {"type": "integer", "description": "Tag number (1..48) shown on screen"},
+            },
+            "required": ["tag"],
+        },
+        handler=click_control_number,
         server_name="uia"
     )

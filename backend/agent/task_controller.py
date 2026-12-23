@@ -59,8 +59,17 @@ class TaskController:
 
         self.tasks: Dict[str, TaskContext] = {}
         self.active_task: Optional[TaskContext] = None
+        self.execution_mode: str = "drive"  # "dry_run" | "guide" | "drive"
         self._lock: Optional[asyncio.Lock] = None
         self._cancel_event: Optional[asyncio.Event] = None
+
+    def set_execution_mode(self, mode: str) -> str:
+        """Switch TaskController execution mode: 'dry_run', 'guide', or 'drive'."""
+        norm = str(mode or "drive").strip().lower()
+        if norm not in ("dry_run", "guide", "drive"):
+            raise ValueError(f"Invalid execution_mode '{mode}'. Expected 'dry_run', 'guide', or 'drive'.")
+        self.execution_mode = norm
+        return self.execution_mode
 
     @property
     def lock(self) -> asyncio.Lock:
@@ -238,6 +247,18 @@ class TaskController:
         except Exception:
             pass
 
+        # Respect TaskController execution_mode ('dry_run' never dispatches OS input)
+        if self.execution_mode == "dry_run":
+            sim_result = {
+                "success": True,
+                "verified": True,
+                "dry_run": True,
+                "message": f"[dry_run] Simulated {action_name} with args {arguments}",
+                "data": {"action": action_name, "arguments": arguments},
+            }
+            step.result = sim_result
+            return sim_result
+
         tool_task = asyncio.create_task(mcp_bridge.call_tool(action_name, arguments))
         cancel_waiter = asyncio.create_task(self.cancel_event.wait())
 
@@ -291,6 +312,11 @@ class TaskController:
             self.active_task = task
             self.cancel_event.clear()
             task.started_at = time.time()
+            try:
+                from backend.utils.input_guard import input_guard
+                input_guard.begin_session()
+            except Exception:
+                pass
 
             try:
                 # Wrap the entire workflow in task-level timeout

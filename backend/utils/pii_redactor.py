@@ -31,3 +31,19 @@ def redact_sensitive_data(text: str) -> Tuple[str, int]:
         out, n = pat.subn(repl, out)
         total += n
     return out, total
+
+
+def summarize_typed_text(text: str, is_password: bool = False) -> str:
+    """
+    Format typed text safely for logs, task history, and refinement datasets.
+    Inspired by Freefall's SECURITY.md: never log raw passwords or secret values.
+    """
+    raw = "" if text is None else str(text)
+    if is_password:
+        return f"[typed {len(raw)} chars: password]"
+    redacted, count = redact_sensitive_data(raw)
+    if count > 0:
+        return f"[typed {len(raw)} chars: redacted ({count} match(es))]"
+    if len(redacted) > 80:
+        return f"{redacted[:80]}... ({len(raw)} chars)"
+    return redacted

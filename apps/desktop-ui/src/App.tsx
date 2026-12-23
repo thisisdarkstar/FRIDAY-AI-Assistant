@@ -76,6 +76,22 @@ export const App: React.FC = () => {
     [setCurrentVoice]
   );
 
+  const handleCycleVoice = useCallback(() => {
+    const quickVoices = [
+      'en-GB-SoniaNeural',
+      'en-US-AvaMultilingualNeural',
+      'en-US-AndrewMultilingualNeural',
+      'en-US-AriaNeural',
+      'en-IN-NeerjaExpressiveNeural',
+      'en-IN-PrabhatNeural',
+      'en-GB-RyanNeural',
+    ];
+    const idx = quickVoices.indexOf(currentVoice);
+    const nextVoice = quickVoices[(idx + 1) % quickVoices.length];
+    selectVoice(nextVoice);
+    localStorage.setItem('friday_selected_voice', nextVoice);
+  }, [currentVoice, selectVoice]);
+
   const [isVoiceActive, setIsVoiceActive] = useState<boolean>(() => {
     try {
       return localStorage.getItem('friday_voice_mode') === 'true';
@@ -678,6 +694,8 @@ export const App: React.FC = () => {
           transcript={voiceTranscript}
           latestReply={capsuleReply}
           isPopupOpen={uiMode === 'popup'}
+          currentVoice={currentVoice}
+          onCycleVoice={handleCycleVoice}
           onToggleMic={toggleMicrophone}
           onPttHold={pttHold}
           onPttRelease={pttRelease}

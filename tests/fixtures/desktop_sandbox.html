@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FRIDAY Desktop Practice &amp; Benchmark Sandbox</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      margin: 0;
+      padding: 24px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); gap: 16px; max-width: 780px; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    button {
+      background: #0284c7;
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 14px;
+      margin: 4px;
+      cursor: pointer;
+    }
+    button.danger { background: #dc2626; }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #f8fafc;
+      margin-top: 6px;
+      box-sizing: border-box;
+    }
+    #toast {
+      display: none;
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: #f59e0b;
+      color: #0f172a;
+      font-weight: 600;
+    }
+    #log { margin-top: 16px; font-family: Consolas, monospace; font-size: 13px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <h1>FRIDAY Desktop Sandbox</h1>
+  <div id="toast">Layout shifted! Notification appeared.</div>
+  <div class="grid">
+    <div class="card">
+      <h3>Primary Controls</h3>
+      <button id="btn-save" onclick="logEvent('save')">Save</button>
+      <button id="btn-submit" onclick="logEvent('submit')">Submit</button>
+      <button id="btn-delete" class="danger" onclick="logEvent('delete')">Delete</button>
+      <button onclick="triggerToast()">Show Toast</button>
+    </div>
+    <div class="card">
+      <h3>Duplicate Labels</h3>
+      <button id="btn-open-1" onclick="logEvent('open-1')">Open</button>
+      <button id="btn-open-2" onclick="logEvent('open-2')">Open</button>
+      <label><input type="checkbox" id="chk-sync" onchange="logEvent('sync=' + this.checked)" /> Enable Sync</label>
+    </div>
+    <div class="card">
+      <h3>Sensitive Input (Privacy Mask Target)</h3>
+      <label>Draft note <input type="text" id="inp-note" placeholder="Safe text..." /></label>
+      <label>Password <input type="password" id="inp-password" value="s3cr3t-pw!" /></label>
+    </div>
+    <div class="card">
+      <h3>Event Log</h3>
+      <div id="log">Ready.</div>
+    </div>
+  </div>
+  <script>
+    function logEvent(msg) {
+      document.getElementById('log').textContent = `[${new Date().toISOString()}] ${msg}`;
+    }
+    function triggerToast() {
+      const t = document.getElementById('toast');
+      t.style.display = t.style.display === 'block' ? 'none' : 'block';
+      logEvent('toast toggled');
+    }
+  </script>
+</body>
+</html>

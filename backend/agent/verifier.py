@@ -285,5 +285,39 @@ class GoalVerifier:
         return False
 
 
+def expected_toggle_state(role: str, before_state: Optional[bool]) -> Optional[bool]:
+    """
+    Predict expected post-click state for stateful UIA controls (mirrors Opensky's expectedState).
+    Radio/tab clicks expect True; checkbox/switch/menuitem clicks expect a boolean flip.
+    """
+    if not isinstance(before_state, bool):
+        return None
+    norm = (role or "").strip().lower().replace("control", "")
+    if norm in ("radio", "radiobutton", "tab", "tabitem"):
+        return True
+    if norm in ("checkbox", "switch", "toggleswitch", "menuitem"):
+        return not before_state
+    return None
+
+
+def verify_control_state_change(
+    role: str,
+    before_state: Optional[bool],
+    after_state: Optional[bool],
+) -> Dict[str, Any]:
+    """Verify whether a click on a stateful control produced the expected state delta."""
+    expected = expected_toggle_state(role, before_state)
+    if expected is None or not isinstance(after_state, bool):
+        return {"verified": False, "expected": expected, "reason": "No boolean state available for comparison"}
+    matched = after_state is expected
+    return {
+        "verified": matched,
+        "expected": expected,
+        "before": before_state,
+        "after": after_state,
+        "reason": "State matched expected toggle" if matched else "No visible state change; inspect before retrying",
+    }
+
+
 # Global verifier instance
 goal_verifier = GoalVerifier()

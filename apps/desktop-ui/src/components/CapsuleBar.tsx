@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Mic, MicOff, ChevronUp, ChevronDown, Square, Maximize2 } from 'lucide-react';
+import { Mic, MicOff, ChevronUp, ChevronDown, Square, Maximize2, Volume2 } from 'lucide-react';
 import { AssistantState } from './OrbVisualizer';
 
 interface CapsuleBarProps {
@@ -10,6 +10,8 @@ interface CapsuleBarProps {
   transcript: string;
   latestReply?: string;
   isPopupOpen: boolean;
+  currentVoice?: string;
+  onCycleVoice?: () => void;
   onToggleMic: () => void;
   onPttHold: () => void;
   onPttRelease: () => void;
@@ -40,6 +42,8 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
   transcript,
   latestReply = '',
   isPopupOpen,
+  currentVoice,
+  onCycleVoice,
   onToggleMic,
   onPttHold,
   onPttRelease,
@@ -198,6 +202,21 @@ export const CapsuleBar: React.FC<CapsuleBarProps> = ({
             className="p-2 rounded-full bg-rose-500/20 border border-rose-500/50 text-rose-300 hover:bg-rose-500/30 transition-colors"
           >
             <Square className="w-3.5 h-3.5 fill-current" />
+          </button>
+        )}
+
+        {onCycleVoice && (
+          <button
+            type="button"
+            onClick={onCycleVoice}
+            title={`Switch voice (current: ${
+              (currentVoice || 'en-GB-SoniaNeural')
+                .replace(/^en-[A-Z]{2}-/, '')
+                .replace(/MultilingualNeural|ExpressiveNeural|Neural/, '')
+            })`}
+            className="p-2 rounded-full bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-emerald-300 hover:border-emerald-500/50 transition-colors"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
           </button>
         )}
 

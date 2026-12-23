@@ -605,6 +605,46 @@ async def clear_pending_session():
     return {"success": True, "cleared": True}
 
 
+@agent_router.post("/api/agent/abort", dependencies=[Depends(verify_security_token)])
+async def abort_active_agent(request: Request):
+    """Emergency stop: abort active TaskController task, release held keys/buttons, broadcast status."""
+    from backend.utils.input_guard import input_guard
+    from backend.agent.task_controller import task_controller
+
+    reason = "Emergency stop triggered"
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("reason"):
+            reason = str(body["reason"])[:160]
+    except Exception:
+        pass
+
+    guard_status = input_guard.abort(reason=reason)
+    task_controller.cancel_event.set()
+    if task_controller.active_task is not None:
+        task_controller.active_task.cancel_requested = True
+        task_controller.active_task.cancellation_reason = reason
+
+    await ws_manager.broadcast("status", {"state": "aborted", "reason": reason})
+    return {"success": True, "guard": guard_status}
+
+
+@agent_router.post("/api/agent/resume", dependencies=[Depends(verify_security_token)])
+async def resume_agent_guard():
+    """Clear emergency stop or user-takeover pause state."""
+    from backend.utils.input_guard import input_guard
+    guard_status = input_guard.resume()
+    await ws_manager.broadcast("status", {"state": "idle"})
+    return {"success": True, "guard": guard_status}
+
+
+@agent_router.get("/api/agent/guard-status")
+async def get_agent_guard_status():
+    """Return current InputGuard emergency-stop / takeover state."""
+    from backend.utils.input_guard import input_guard
+    return {"success": True, "guard": input_guard.status()}
+
+
 class RegionRect(BaseModel):
     x: int
     y: int

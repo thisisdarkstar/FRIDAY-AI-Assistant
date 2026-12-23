@@ -1511,8 +1511,10 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
             return False
         if cls._is_anaphoric_query(q):
             return False
+        if "standby" in q.lower() or "stand by" in q.lower():
+            return False
         _skip_cache_tools = set(cls._NON_CACHEABLE_TOOLS) | {
-            "take_screenshot", "capture_monitor_screenshot", "start_screen_recording"
+            "take_screenshot", "capture_monitor_screenshot", "start_screen_recording", "standby"
         }
         for tc in tool_calls:
             name = (tc.get("name") or "").strip()
@@ -2717,7 +2719,7 @@ OPERATIONAL PRINCIPLES & CRITICAL SAFETY RULES:
                     c = new_calls[-1]
                     self._last_executed_action = {"tool": c.get("name"), "args": c.get("arguments", {})}
                     self._last_pending_action = None
-                    if turn == 0 and self._is_cacheable_command(user_query, new_calls, task_res):
+                    if turn == 0 and not standby_requested and self._is_cacheable_command(user_query, new_calls, task_res):
                         memory_store.save_cached_command(user_query, new_calls)
 
                 # For DesktopIntent / local neural router:

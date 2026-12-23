@@ -273,6 +273,15 @@ function createWindow() {
     console.debug('Global Ctrl+Alt+S shortcut note:', err.message);
   }
 
+  // Global Emergency Stop Shortcut (Ctrl+Shift+Esc — halts active automation & releases held keys)
+  try {
+    globalShortcut.register('CommandOrControl+Shift+Escape', () => {
+      triggerEmergencyStop('Global Ctrl+Shift+Esc hotkey');
+    });
+  } catch (err) {
+    console.debug('Global Ctrl+Shift+Escape shortcut note:', err.message);
+  }
+
   ipcMain.on('overlay-command', (_e, payload) => {
     handleOverlayCommand(payload);
   });
@@ -556,6 +565,29 @@ function toggleMainWindowVisibility() {
   }
 }
 
+async function triggerEmergencyStop(reason = 'Emergency stop') {
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    try {
+      const tokRes = await fetch(`${BACKEND_URL}/api/session/token`);
+      if (tokRes.ok) {
+        const tokData = await tokRes.json();
+        if (tokData && tokData.token) {
+          headers['X-Friday-Token'] = tokData.token;
+        }
+      }
+    } catch (_) {}
+    await fetch(`${BACKEND_URL}/api/agent/abort`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ reason }),
+    });
+  } catch (_) {}
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('emergency-stop', { reason });
+  }
+}
+
 function createTray() {
   try {
     const iconPath = path.join(__dirname, 'tray-icon.png');
@@ -567,6 +599,13 @@ function createTray() {
     tray = new Tray(icon);
     const contextMenu = Menu.buildFromTemplate([
       { label: 'FRIDAY AI Assistant', enabled: false },
+      { type: 'separator' },
+      {
+        label: 'Emergency Stop (Ctrl+Shift+Esc)',
+        click: () => {
+          triggerEmergencyStop('Tray Emergency Stop');
+        },
+      },
       { type: 'separator' },
       {
         label: 'Show / Hide Capsule (Ctrl+Alt+S)',

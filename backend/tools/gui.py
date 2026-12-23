@@ -166,6 +166,12 @@ def click_mouse(
 ) -> Dict[str, Any]:
     """Click mouse at current position or specified screen coordinates (supports multi-monitor DPI normalization)."""
     try:
+        from backend.utils.input_guard import input_guard, InputGuardError
+        try:
+            input_guard.assert_can_act("click_mouse")
+        except InputGuardError as guard_err:
+            return {"success": False, "verified": False, "error": guard_err.reason, "message": guard_err.reason, "error_code": guard_err.code, "data": None}
+
         x_val = x if x is not None else kwargs.get("x_pos")
         y_val = y if y is not None else kwargs.get("y_pos")
         btn = button.lower() if button else "left"
@@ -183,11 +189,13 @@ def click_mouse(
                     logger.debug(f"[GUI] Coordinate normalization fallback: {ex}")
 
             pyautogui.click(x=int(x_val), y=int(y_val), clicks=clicks, button=btn)
-            msg = f"Clicked {btn} button at ({x_val}, {y_val}) {clicks} time(s)"
+            input_guard.record_cursor(int(x_val), int(y_val))
+            msg = "Double-clicked." if clicks == 2 else ("Right-clicked." if btn == "right" else "Clicked.")
         else:
             pyautogui.click(clicks=clicks, button=btn)
             cur_x, cur_y = pyautogui.position()
-            msg = f"Clicked {btn} button at cursor ({cur_x}, {cur_y}) {clicks} time(s)"
+            input_guard.record_cursor(int(cur_x), int(cur_y))
+            msg = "Double-clicked." if clicks == 2 else ("Right-clicked." if btn == "right" else "Clicked.")
         return {"success": True, "verified": True, "message": msg, "data": {"x": x_val, "y": y_val, "button": btn, "clicks": clicks}, "error_code": None}
     except Exception as e:
         logger.error(f"Error clicking mouse: {e}")
@@ -397,10 +405,20 @@ def type_text(
 ) -> Dict[str, Any]:
     """Type or paste text into the active application window with target window assertion."""
     try:
+        from backend.utils.input_guard import input_guard, InputGuardError
+        from backend.utils.pii_redactor import summarize_typed_text
+        try:
+            input_guard.assert_can_act("type_text", check_takeover=False)
+        except InputGuardError as guard_err:
+            return {"success": False, "verified": False, "error": guard_err.reason, "message": guard_err.reason, "error_code": guard_err.code}
+
         val = text if text is not None else kwargs.get("message", kwargs.get("content", kwargs.get("string", "")))
         val = str(val)
         if not val:
             return {"success": False, "verified": False, "error": "No text provided to type", "message": "No text provided to type", "error_code": "EMPTY_TEXT"}
+
+        is_pw = bool(kwargs.get("is_password", False))
+        logger.info(f"[GUI] type_text summary: {summarize_typed_text(val, is_password=is_pw)}")
 
         # Item 2.2 & 2.4: Assert active target window before dispatching keystrokes
         active_win = _get_active_window()

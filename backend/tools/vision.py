@@ -42,7 +42,7 @@ def _encode_pil_base64(img: Any, max_dimension: int = 768) -> str:
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
-def _capture_monitor_bbox(bounds: Dict[str, int], max_dimension: int = 1024) -> str:
+def _capture_monitor_bbox(bounds: Dict[str, int], max_dimension: int = 1024, for_cloud: bool = True) -> str:
     """Capture a specific monitor bounding box (supports negative/secondary Windows coordinates)."""
     _attach_interactive_desktop()
     bbox = (
@@ -55,27 +55,45 @@ def _capture_monitor_bbox(bounds: Dict[str, int], max_dimension: int = 1024) -> 
         screenshot = ImageGrab.grab(bbox=bbox, all_screens=True)
     except Exception:
         screenshot = ImageGrab.grab(bbox=bbox)
+    try:
+        from backend.utils.screen_privacy import mask_sensitive_regions
+        screenshot, meta = mask_sensitive_regions(screenshot, monitor_bounds=bounds, for_cloud=for_cloud)
+        if meta.get("blocked"):
+            raise PermissionError(meta.get("reason", "Password manager window blocked from cloud capture"))
+    except PermissionError:
+        raise
+    except Exception as e:
+        logger.debug(f"[Vision] Privacy mask check skipped: {e}")
     return _encode_pil_base64(screenshot, max_dimension=max_dimension)
 
 
-def capture_screen_base64(max_dimension: int = 768, monitor_index: Optional[int] = None) -> str:
+def capture_screen_base64(max_dimension: int = 768, monitor_index: Optional[int] = None, for_cloud: bool = True) -> str:
     """Capture current screen (or a specific monitor_index) and return as base64 JPEG string."""
     _attach_interactive_desktop()
     if monitor_index is not None:
         from backend.tools.display import get_monitors_info
         mons = get_monitors_info().get("monitors", [])
         if 0 <= monitor_index < len(mons):
-            return _capture_monitor_bbox(mons[monitor_index]["bounds"], max_dimension=max_dimension)
+            return _capture_monitor_bbox(mons[monitor_index]["bounds"], max_dimension=max_dimension, for_cloud=for_cloud)
     try:
         screenshot = ImageGrab.grab()
     except Exception as e:
         logger.debug(f"ImageGrab failed ({e}), creating virtual display image fallback.")
         from PIL import Image
         screenshot = Image.new("RGB", (800, 600), color=(20, 24, 33))
+    try:
+        from backend.utils.screen_privacy import mask_sensitive_regions
+        screenshot, meta = mask_sensitive_regions(screenshot, for_cloud=for_cloud)
+        if meta.get("blocked"):
+            raise PermissionError(meta.get("reason", "Password manager window blocked from cloud capture"))
+    except PermissionError:
+        raise
+    except Exception as e:
+        logger.debug(f"[Vision] Privacy mask check skipped: {e}")
     return _encode_pil_base64(screenshot, max_dimension=max_dimension)
 
 
-def capture_region_base64(x: int, y: int, width: int, height: int, max_dimension: int = 1024) -> str:
+def capture_region_base64(x: int, y: int, width: int, height: int, max_dimension: int = 1024, for_cloud: bool = True) -> str:
     """Capture a specific screen rectangle [x, y, width, height] as a base64 JPEG string."""
     _attach_interactive_desktop()
     left = max(0, int(x))
@@ -83,6 +101,20 @@ def capture_region_base64(x: int, y: int, width: int, height: int, max_dimension
     right = left + max(12, int(width))
     bottom = top + max(12, int(height))
     crop = ImageGrab.grab(bbox=(left, top, right, bottom))
+    try:
+        from backend.utils.screen_privacy import mask_sensitive_regions
+        crop, meta = mask_sensitive_regions(
+            crop,
+            monitor_bounds={"left": left, "top": top, "right": right, "bottom": bottom},
+            origin=(left, top),
+            for_cloud=for_cloud,
+        )
+        if meta.get("blocked"):
+            raise PermissionError(meta.get("reason", "Password manager window blocked from cloud capture"))
+    except PermissionError:
+        raise
+    except Exception as e:
+        logger.debug(f"[Vision] Region privacy mask check skipped: {e}")
     return _encode_pil_base64(crop, max_dimension=max_dimension)
 
 
@@ -652,7 +684,7 @@ def click_text_on_screen(
                 "match_index": target_idx,
                 "double_click": bool(double_click),
                 "scale_factor": scale,
-                "message": f"Clicked '{target['text']}' on screen {mon.get('id', 0) + 1} at ({click_x}, {click_y})",
+                "message": f"Clicked '{target['text']}'.",
                 "error_code": None
             }
 

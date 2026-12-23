@@ -245,10 +245,18 @@ class KokoroTTSEngine:
             return "am_adam"
         return "af_sarah"
 
-    async def synthesize(self, text: str, voice: Optional[str] = None) -> Tuple[Optional[np.ndarray], int]:
+    async def synthesize(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        locked_provider: Optional[str] = None,
+        _state: Optional[Dict[str, str]] = None,
+    ) -> Tuple[Optional[np.ndarray], int]:
         """
         Synthesize text to raw audio samples (float32 array) and sample rate.
         Supports Kokoro ONNX, Edge-TTS with dynamic voice, and offline Windows SAPI fallback.
+        When `_state` is passed by speak_stream_async, the winning provider is locked for the
+        entire utterance so a single reply never switches voices mid-sentence.
         Emits tts_error event to HUD on network/synthesis failure.
         """
         clean_text = self._clean_speech_text(text)
@@ -329,52 +337,69 @@ class KokoroTTSEngine:
                     logger.debug(f"[TTS Cache] Write error: {cache_write_err}")
             return samples, sample_rate
 
-        # 1. Try local Kokoro-82M if voice_id explicitly specifies a Kokoro voice
-        if self.kokoro is not None and voice_id.startswith(("af_", "am_", "bf_", "bm_")):
+        provider = locked_provider or (_state.get("provider") if _state else None)
+
+        # 1. Try local Kokoro-82M if voice_id explicitly specifies a Kokoro voice (or session locked to kokoro)
+        if self.kokoro is not None and (provider == "kokoro" or (provider is None and voice_id.startswith(("af_", "am_", "bf_", "bm_")))):
             try:
                 loop = asyncio.get_running_loop()
                 samples, sample_rate = await loop.run_in_executor(
                     None,
-                    lambda: self.kokoro.create(clean_text, voice=voice_id, speed=self.speed)
+                    lambda: self.kokoro.create(clean_text, voice=self._map_to_kokoro_voice(voice_id), speed=self.speed)
                 )
                 if samples is not None and len(samples) > 0:
+                    if _state is not None:
+                        _state["provider"] = "kokoro"
                     return await _save_cache(samples, sample_rate)
             except Exception as e:
-                logger.warning(f"Explicit Kokoro voice synthesis failed: {e}. Falling back to Edge-TTS.")
+                logger.warning(f"Kokoro voice synthesis failed: {e}.")
+                if provider == "kokoro":
+                    return None, 24000
 
-        # 2. Try Edge-TTS with dynamic voice
-        try:
-            import edge_tts
+        # 2. Try Edge-TTS with dynamic voice (retry once on transient blip to keep voice consistent)
+        if provider in (None, "edge"):
             import io
-            import soundfile as sf
-            
-            edge_voice = voice_id if "Neural" in voice_id else "en-US-AriaNeural"
-            
-            communicate = edge_tts.Communicate(clean_text, edge_voice, rate=tts_rate, pitch=tts_pitch)
-            audio_data = b""
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    audio_data += chunk["data"]
-                    
-            if audio_data:
-                with io.BytesIO(audio_data) as f:
-                    samples, sample_rate = sf.read(f, dtype="float32")
-                return await _save_cache(samples, sample_rate)
-        except Exception as e:
-            logger.error(f"Edge-TTS synthesis error with voice '{voice_id}': {e}")
+            edge_voice = voice_id if "Neural" in voice_id else self.default_voice
+            if "Neural" not in edge_voice:
+                edge_voice = "en-GB-SoniaNeural"
+            last_err = None
+            for attempt in range(2):
+                try:
+                    import edge_tts
+                    import soundfile as sf
+                    communicate = edge_tts.Communicate(clean_text, edge_voice, rate=tts_rate, pitch=tts_pitch)
+                    audio_data = b""
+                    async for chunk in communicate.stream():
+                        if chunk["type"] == "audio":
+                            audio_data += chunk["data"]
+                    if audio_data:
+                        with io.BytesIO(audio_data) as f:
+                            samples, sample_rate = sf.read(f, dtype="float32")
+                        if _state is not None:
+                            _state["provider"] = "edge"
+                        return await _save_cache(samples, sample_rate)
+                    last_err = RuntimeError("Edge-TTS returned empty audio stream")
+                except Exception as e:
+                    last_err = e
+                if attempt == 0:
+                    await asyncio.sleep(0.18)
+
+            logger.error(f"Edge-TTS synthesis error with voice '{edge_voice}': {last_err}")
             try:
                 from backend.server.websocket_manager import ws_manager
                 await ws_manager.broadcast("tts_error", {
-                    "voice": voice_id,
-                    "error": str(e),
+                    "voice": edge_voice,
+                    "error": str(last_err),
                     "offline_fallback": True,
                 })
             except Exception:
                 pass
+            # If the session was already locked to Edge-TTS, do not switch to a different voice mid-utterance.
+            if provider == "edge":
+                return None, 24000
 
         # 3. Offline Resilience Fallback: Kokoro (Item 3.3)
-        # Fix the af_/am_ gating so default voices fall back to working offline Kokoro
-        if self.kokoro is not None:
+        if self.kokoro is not None and provider in (None, "kokoro"):
             offline_voice = self._map_to_kokoro_voice(voice_id)
             try:
                 loop = asyncio.get_running_loop()
@@ -383,14 +408,20 @@ class KokoroTTSEngine:
                     lambda: self.kokoro.create(clean_text, voice=offline_voice, speed=self.speed)
                 )
                 if samples is not None and len(samples) > 0:
+                    if _state is not None:
+                        _state["provider"] = "kokoro"
                     logger.info(f"Synthesized offline using Kokoro fallback voice '{offline_voice}'.")
                     return await _save_cache(samples, sample_rate)
             except Exception as k_err:
                 logger.warning(f"Kokoro offline fallback failed ({k_err}).")
 
         # 4. Secondary Offline Resilience Fallback: Windows SAPI (Never cache low-quality SAPI audio)
-        sapi_samples, sapi_rate = await self._synthesize_offline_sapi(clean_text)
-        return sapi_samples, sapi_rate
+        if provider in (None, "sapi"):
+            sapi_samples, sapi_rate = await self._synthesize_offline_sapi(clean_text)
+            if sapi_samples is not None and len(sapi_samples) > 0 and _state is not None:
+                _state["provider"] = "sapi"
+            return sapi_samples, sapi_rate
+        return None, 24000
 
     def get_cache_stats(self) -> Dict[str, Any]:
         """Return statistics on disk-cached audio snippets."""
@@ -549,13 +580,16 @@ class KokoroTTSEngine:
         audio_queue: asyncio.Queue = asyncio.Queue(maxsize=3)
         synthesis_done = asyncio.Event()
 
-        # Producer Task: Pre-synthesizes audio chunks concurrently
+        # Producer Task: Pre-synthesizes audio chunks concurrently using ONE locked voice/provider per session
+        session_voice = voice or self.current_voice or self.default_voice
+        session_state: Dict[str, str] = {}
+
         async def synthesis_producer():
             try:
                 for chunk in chunks:
                     if session.is_cancelled or not self.is_speaking:
                         break
-                    samples, sample_rate = await self.synthesize(chunk, voice)
+                    samples, sample_rate = await self.synthesize(chunk, session_voice, _state=session_state)
                     if samples is not None and len(samples) > 0 and not session.is_cancelled:
                         await audio_queue.put((samples, sample_rate, chunk))
             except Exception as e:
