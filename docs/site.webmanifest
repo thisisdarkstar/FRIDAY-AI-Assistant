@@ -1,0 +1,21 @@
+{
+  "name": "F.R.I.D.A.Y. AI 2.0",
+  "short_name": "FRIDAY 2.0",
+  "description": "Open-source, local-first Windows voice & desktop AI assistant.",
+  "start_url": "/FRIDAY-AI-Assistant/",
+  "display": "standalone",
+  "background_color": "#04070f",
+  "theme_color": "#04070f",
+  "icons": [
+    {
+      "src": "assets/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/favicon.ico",
+      "sizes": "any",
+      "type": "image/x-icon"
+    }
+  ]
+}
