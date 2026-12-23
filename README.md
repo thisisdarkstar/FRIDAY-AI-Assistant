@@ -10,8 +10,8 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-Async_Core-009688?style=for-the-badge&logo=fastapi&logoColor=white)]()
 [![Electron](https://img.shields.io/badge/Desktop-Electron_Capsule_UI-47848F?style=for-the-badge&logo=electron&logoColor=white)]()
 [![React](https://img.shields.io/badge/Frontend-React_18_%2B_Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)]()
-[![MCP](https://img.shields.io/badge/Tools-233_MCP_Tools-8A2BE2?style=for-the-badge)]()
-[![LLM](https://img.shields.io/badge/Router-friday%3Av10--definitive-FF6B6B?style=for-the-badge&logo=ollama&logoColor=white)]()
+[![MCP](https://img.shields.io/badge/Tools-248%2B_MCP_Tools-8A2BE2?style=for-the-badge)]()
+[![LLM](https://img.shields.io/badge/Router-friday%3Av11--omni-FF6B6B?style=for-the-badge&logo=ollama&logoColor=white)]()
 
 <br/>
 
@@ -102,8 +102,7 @@ cd ../..
 ```
 
 ### 3. Launch FRIDAY
-- **Desktop / Start Menu (Recommended)**: Double-click **`FRIDAY.exe`** (or launch **FRIDAY AI Assistant** from the Windows Start Menu) — starts silently with no console window and places FRIDAY in your system tray.
-- **Silent VBS / Console Batch**: `FRIDAY.vbs` (silent) or `FRIDAY.bat` (with console logs).
+- **Desktop / Start Menu (Recommended)**: Double-click **`FRIDAY.exe`** — starts silently with no console window and places FRIDAY in your system tray.
 - **CLI Modes**:
   ```powershell
   .\venv\Scripts\python.exe main.py      # Server + Electron Capsule UI (default)
@@ -111,11 +110,45 @@ cd ../..
   .\venv\Scripts\python.exe main.py -v   # Standalone Voice Mode
   ```
 
+### 4. Diagnostics & Compiling
+
+**Run the health check CLI:**
+```powershell
+.\venv\Scripts\python.exe scripts\doctor.py
+```
+
+**Rebuild the React / Electron Desktop UI (`apps/desktop-ui/dist/`):**
+```powershell
+cd apps\desktop-ui
+npm install
+npm run build
+cd ..\..
+```
+
+**Compile `FRIDAY.exe` from `scripts/FridayLauncher.cs`:**
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
+  /target:winexe `
+  /out:FRIDAY.exe `
+  /win32icon:apps\desktop-ui\electron\friday.ico `
+  /r:System.Windows.Forms.dll `
+  scripts\FridayLauncher.cs
+```
+
+**Run the unit tests & offline desktop guard benchmark:**
+```powershell
+.\venv\Scripts\python.exe -m unittest tests\test_skydive_upgrades.py -v
+.\venv\Scripts\python.exe scripts\bench_desktop.py
+```
+
 ### Keyboard Shortcuts
 | Shortcut | Action |
 | :--- | :--- |
-| **`Ctrl + Shift + Space`** | Global Voice Toggle |
-| **`Ctrl + Shift + F`** | Expand / Collapse Minimal Popup |
+| **`Ctrl + Alt + Space`** | Global Voice Toggle |
+| **`Ctrl + Alt + F`** | Expand / Collapse Minimal Popup |
+| **`Ctrl + Alt + A`** | Region-to-Ask Screen Snip |
+| **`Ctrl + Alt + S`** | Show / Hide Capsule |
+| **`Ctrl + Shift + Esc`** | Emergency Stop (halts automation & releases held keys) |
 | **Hold Mic Button** | Push-to-Talk (`0ms` silence wait) |
 
 ---
@@ -124,12 +157,12 @@ cd ../..
 
 ```ini
 LLM_PROVIDER=ollama
-LLM_MODEL=friday:v10-definitive
-ROUTER_MODEL=friday:v10-definitive
+LLM_MODEL=friday:v11-omni
+ROUTER_MODEL=friday:v11-omni
 OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
 
 TTS_PROVIDER=edge
-TTS_DEFAULT_VOICE=en-US-AriaNeural
+TTS_DEFAULT_VOICE=en-GB-SoniaNeural
 FRIDAY_WHISPER_MODEL=small.en
 FRIDAY_PROJECTS_DIR=D:\Projects
 FRIDAY_USE_ELECTRON=1
@@ -155,16 +188,17 @@ FRIDAY-AI-Assistant/
 │       │   └── index.css            # Transparent shell & Cyberpunk glassmorphism
 │       └── dist/                    # Pre-built production bundle
 ├── backend/
-│   ├── agent/                       # core.py, planner.py, task_controller.py, verifier.py
-│   ├── memory/                      # SQLite WAL + FTS5 memory & workspace profiles
+│   ├── agent/                       # core.py, planner.py, task_controller.py, verifier.py, stream_guard.py
+│   ├── memory/                      # SQLite WAL + FTS5 memory, workspace profiles & v11 refinement log
 │   ├── server/                      # FastAPI app, app_window.py, policy.py, routers/
-│   ├── tools/                       # 233 MCP tools (workspace, productivity, dev_media, desktop, gui, apps, uia, etc.)
-│   ├── utils/                       # neural_safeguards.py
-│   └── voice/                       # faster-whisper STT, Edge-TTS / Kokoro-82M, barge-in
+│   ├── tools/                       # 248+ MCP tools (workspace, productivity, dev_media, desktop, gui, uia, som, etc.)
+│   ├── utils/                       # input_guard.py, screen_privacy.py, screen_diff.py, pii_redactor.py
+│   └── voice/                       # faster-whisper STT, Edge-TTS (session-locked) / Kokoro-82M, barge-in
 ├── scripts/
-│   └── FridayLauncher.cs            # Source for native FRIDAY.exe launcher
+│   ├── FridayLauncher.cs            # Source for native FRIDAY.exe launcher
+│   ├── doctor.py                    # Self-check diagnostics CLI
+│   └── bench_desktop.py             # Offline guard/privacy/SoM benchmark
 ├── FRIDAY.exe                       # 1-click native Windows launcher
-├── FRIDAY.vbs / FRIDAY.bat          # Silent VBS & console batch launchers
 ├── main.py                          # Master entrypoint (Ollama safeguard + FastAPI + UI)
 └── requirements.txt
 ```
