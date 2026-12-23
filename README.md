@@ -81,6 +81,8 @@
 - **Python 3.10+**
 - **Node.js 18+** (for Electron & React UI)
 - **[Ollama](https://ollama.com/)** (`friday:v11-omni` / `friday:latest` — auto-started on launch if not running)
+  - **Model (GGUF)**: [`ThisisDarkstar/friday-v11-omni-gguf`](https://huggingface.co/ThisisDarkstar/friday-v11-omni-gguf) (`ollama run hf.co/ThisisDarkstar/friday-v11-omni-gguf`)
+  - **Dataset (`v11_blend`)**: [`ThisisDarkstar/friday-v11-tool-routing`](https://huggingface.co/datasets/ThisisDarkstar/friday-v11-tool-routing) (`40,798` train / `4,997` val)
 
 ### 2. Installation
 ```powershell
